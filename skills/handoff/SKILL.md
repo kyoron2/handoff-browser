@@ -61,13 +61,15 @@ claude mcp add handoff -- handoff mcp-server
 ```
 
 `handoff mcp-server` includes a **stateless multi-account Playwright MCP router**:
-- **6 Core Handoff Tools**:
-  - `list_accounts`: list all isolated profiles, running status, and active CDP ports.
-  - `open_account(account, enable_cdp=True, url=None)`: start/reuse a profile with localhost CDP and return `cdp_http` / `cdp_ws`.
+- **8 Core Handoff Tools**:
+  - `list_accounts`: list all isolated profiles, running status, active CDP ports, and available playbooks.
+  - `open_account(account, enable_cdp=True, url=None)`: start/reuse a profile with localhost CDP and return `cdp_http` / `cdp_ws` + `available_playbooks`.
   - `stop_account(account)`: cleanly close the profile's browser and its pooled MCP worker.
   - `list_tabs(account)`: list open tabs (`id`, `title`, `url`) via localhost CDP.
   - `open_url_in_account(account, url)`: open a URL directly inside that account's isolated browser.
   - `get_totp(account)`: return the current 6-digit 2FA code + remaining seconds (never returns raw secret or password).
+  - `get_playbooks(account, name=None)`: list reusable web playbooks for this account/site (omit `name` for compact metadata, pass `name` for full steps/JS). **Always check `get_playbooks` before exploring a familiar site from scratch.**
+  - `save_playbook(account, name, description, content, site=None, scope="account")`: after solving a repeatable web workflow, save verified Markdown steps + stable role/text selectors (never ephemeral refs like `e12`) as a draft playbook for future sessions and other agents.
 - **Direct Web Automation (`browser_*(account="...")`)**:
   - Every official `@playwright/mcp` `browser_*` tool (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_take_screenshot`, etc.) is exposed with a required `account` parameter (accepts account ID, display label like `"Work"` or `"抖音"`, or email).
   - Simply call `browser_navigate(account="Work", url="https://...")` directly — Handoff lazily starts that account's isolated browser + Playwright MCP worker on demand, strips `account`, and routes the call with zero cross-account state pollution.

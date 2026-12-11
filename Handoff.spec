@@ -20,6 +20,7 @@ hiddenimports = [
     "hub.launcher",
     "hub.mcp_proxy",
     "hub.mcp_server",
+    "hub.playbooks",
     "hub.router",
     "hub.server",
     "hub.store",

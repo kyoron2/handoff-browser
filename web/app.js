@@ -57,13 +57,14 @@
   // Cloud auto-sync switch state
   let syncAutoLocal = false;
 
-  // Drawer state (single-page edit + on-demand secret reveal)
+  // Drawer state (single-page edit + on-demand secret reveal + playbooks)
   let drawerAccountId = null;
   let drawerSecretsCache = null;
   let drawerPassVisible = false;
   let drawerBackupVisible = false;
   let drawerExtraVisible = false;
   let drawerBackdropMouseDown = false;
+  let drawerPlaybooksCache = [];
 
   // Official login state (2-phase: configure -> launch -> user-confirmed save)
   let olProfileId = null;
@@ -604,6 +605,7 @@
             <span class="meta-chip">${esc(browserLabel)}</span>
             <span class="meta-chip">${esc(proxyLabel)}</span>
             <span class="meta-chip">${a.size_mb ?? 0} MB</span>
+            ${a.playbooks_count > 0 ? `<button class="meta-chip pb-chip" type="button" data-action="open-playbooks" data-id="${esc(a.id)}" title="${esc(t('pb.card_badge_title'))}">📘 ${a.playbooks_count}</button>` : ''}
             ${tags.map((tg) => `<span class="tag-pill">${esc(tg)}</span>`).join('')}
           </div>
 
@@ -957,7 +959,20 @@
     $('drawerBackupActions').style.display = acc && acc.has_backup_codes ? 'inline-flex' : 'none';
     $('drawerExtraActions').style.display = acc && acc.has_extra_keys ? 'inline-flex' : 'none';
 
-    // 3. Storage & Maintenance Section
+    // 3. Playbooks Collapsible Section (Only for existing accounts)
+    const pbDetails = $('drawerPlaybooksDetails');
+    if (acc) {
+      pbDetails.style.display = 'block';
+      const pbCount = Number(acc.playbooks_count || 0);
+      $('drawerPlaybooksBadges').innerHTML = pbCount > 0
+        ? `<span class="pill-tag running">📘 ${pbCount}</span>`
+        : '';
+      if (pbDetails.open) renderDrawerPlaybooksList();
+    } else {
+      pbDetails.style.display = 'none';
+    }
+
+    // 4. Storage & Maintenance Section
     const maintSec = $('drawerMaintSection');
     if (acc) {
       maintSec.style.display = 'block';
@@ -1032,7 +1047,139 @@
     }
   }
 
-  function openAccountDrawer(acc) {
+  function renderDrawerPlaybooksList() {
+    const wrap = $('pbList');
+    if (!wrap) return;
+    if (!drawerPlaybooksCache || drawerPlaybooksCache.length === 0) {
+      wrap.innerHTML = `<div class="pb-empty">${esc(t('pb.empty'))}</div>`;
+      return;
+    }
+    wrap.innerHTML = drawerPlaybooksCache.map((pb) => {
+      const isVerified = pb.status === 'verified';
+      const statusBadge = isVerified
+        ? `<span class="pill-tag running">${esc(t('pb.badge_verified'))}</span>`
+        : `<span class="pill-tag hot">${esc(t('pb.badge_draft'))}</span>`;
+      const scopeBadge = pb.scope === 'all'
+        ? `<span class="pill-tag">${esc(t('pb.badge_all'))}</span>`
+        : '';
+      const siteChip = pb.site && pb.site !== 'general'
+        ? `<span class="meta-chip mono">${esc(pb.site)}</span>`
+        : '';
+      const riskHtml = Array.isArray(pb.warnings) && pb.warnings.length > 0
+        ? `<div class="pb-risk-banner">${esc(t('pb.risk_prefix'))}${esc(pb.warnings.join(', '))}</div>`
+        : '';
+      return `
+        <div class="pb-item">
+          <div class="pb-item-head">
+            <div class="pb-item-title-row">
+              <span class="pb-item-name">${esc(pb.name)}</span>
+              ${statusBadge}
+              ${scopeBadge}
+              ${siteChip}
+            </div>
+          </div>
+          ${pb.description ? `<div class="pb-item-desc">${esc(pb.description)}</div>` : ''}
+          ${riskHtml}
+          <div class="pb-item-actions">
+            <button class="btn btn-sm" type="button" data-pb-edit="${esc(pb.id)}">${esc(t('pb.btn_edit'))}</button>
+            ${!isVerified ? `<button class="btn btn-sm btn-primary" type="button" data-pb-verify="${esc(pb.id)}">${esc(t('pb.btn_verify'))}</button>` : ''}
+            <button class="btn btn-sm btn-danger" type="button" data-pb-delete="${esc(pb.id)}" data-pb-name="${esc(pb.name)}">${esc(t('pb.btn_delete'))}</button>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  async function loadDrawerPlaybooks(accId) {
+    if (!accId) return;
+    try {
+      const res = await api(`/api/accounts/${accId}/playbooks`);
+      if (drawerAccountId !== accId) return;
+      drawerPlaybooksCache = (res && res.playbooks) || [];
+      $('drawerPlaybooksBadges').innerHTML = drawerPlaybooksCache.length > 0
+        ? `<span class="pill-tag running">📘 ${drawerPlaybooksCache.length}</span>`
+        : '';
+      renderDrawerPlaybooksList();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  function openPlaybookForm(pb = null) {
+    $('pbEditSlug').value = pb ? pb.slug : '';
+    $('pbName').value = pb ? pb.name : '';
+    $('pbSite').value = pb ? (pb.site === 'general' ? '' : pb.site) : '';
+    $('pbDesc').value = pb ? pb.description : '';
+    $('pbScope').value = pb ? (pb.scope || 'account') : 'account';
+    $('pbContent').value = pb ? pb.content : '';
+    $('pbForm').style.display = 'block';
+    $('pbName').focus();
+  }
+
+  function closePlaybookForm() {
+    $('pbForm').style.display = 'none';
+    $('pbEditSlug').value = '';
+  }
+
+  async function saveDrawerPlaybook() {
+    if (!drawerAccountId) return;
+    const name = $('pbName').value.trim();
+    const content = $('pbContent').value.trim();
+    if (!name || !content) return toast(t('pb.need_fields'), 'error');
+    const payload = {
+      slug: $('pbEditSlug').value.trim() || undefined,
+      name,
+      site: $('pbSite').value.trim() || undefined,
+      description: $('pbDesc').value.trim(),
+      scope: $('pbScope').value,
+      content,
+    };
+    try {
+      await api(`/api/accounts/${drawerAccountId}/playbooks`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      closePlaybookForm();
+      toast(t('pb.toast_saved'), 'success');
+      await loadDrawerPlaybooks(drawerAccountId);
+      refreshState();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function verifyDrawerPlaybook(pbId) {
+    const parts = String(pbId || '').split('/');
+    if (parts.length !== 2) return;
+    try {
+      await api(`/api/playbooks/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}/verify`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      toast(t('pb.toast_verified'), 'success');
+      await loadDrawerPlaybooks(drawerAccountId);
+      refreshState();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function deleteDrawerPlaybook(pbId, name) {
+    if (!confirm(t('pb.confirm_delete', { name }))) return;
+    const parts = String(pbId || '').split('/');
+    if (parts.length !== 2) return;
+    try {
+      await api(`/api/playbooks/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}`, {
+        method: 'DELETE',
+      });
+      toast(t('pb.toast_deleted'), 'success');
+      await loadDrawerPlaybooks(drawerAccountId);
+      refreshState();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  function openAccountDrawer(acc, options = {}) {
     drawerAccountId = acc ? acc.id : null;
     const isCreate = !acc;
 
@@ -1042,15 +1189,23 @@
     $('drawerAvatar').style.background = acc ? (acc.color || '#2563eb') : '#2563eb';
 
     resetDrawerRevealState();
+    drawerPlaybooksCache = [];
+    closePlaybookForm();
     populateEditForm(acc);
     $('drawerSecretsDetails').open = false;
+    $('drawerPlaybooksDetails').open = Boolean(!isCreate && options.expandPlaybooks);
     refreshDrawerDynamicMeta(acc);
     $('accountDrawer').classList.add('open');
+    if (!isCreate && options.expandPlaybooks) {
+      loadDrawerPlaybooks(acc.id);
+    }
   }
 
   function closeDrawer() {
     $('accountDrawer').classList.remove('open');
     drawerAccountId = null;
+    drawerPlaybooksCache = [];
+    closePlaybookForm();
     resetDrawerRevealState();
   }
 
@@ -1838,6 +1993,10 @@
         const acc = state.accounts.find((a) => a.id === id);
         if (acc) openAccountDrawer(acc);
       }
+      if (action === 'open-playbooks') {
+        const acc = state.accounts.find((a) => a.id === id);
+        if (acc) openAccountDrawer(acc, { expandPlaybooks: true });
+      }
     });
 
     // Close overflow menu on outside click
@@ -1870,6 +2029,26 @@
     $('drawerClearCacheBtn').addEventListener('click', (e) => {
       if (!drawerAccountId) return;
       withButtonBusy(e.currentTarget, t('common.busy_starting'), () => clearCache(drawerAccountId));
+    });
+    $('drawerPlaybooksDetails').addEventListener('toggle', (e) => {
+      if (e.currentTarget.open && drawerAccountId) {
+        loadDrawerPlaybooks(drawerAccountId);
+      }
+    });
+    $('pbNewBtn').addEventListener('click', () => openPlaybookForm(null));
+    $('pbCancelBtn').addEventListener('click', closePlaybookForm);
+    $('pbSaveBtn').addEventListener('click', saveDrawerPlaybook);
+    $('pbList').addEventListener('click', (e) => {
+      const editBtn = e.target.closest('[data-pb-edit]');
+      if (editBtn) {
+        const pb = drawerPlaybooksCache.find((p) => p.id === editBtn.dataset.pbEdit);
+        if (pb) openPlaybookForm(pb);
+        return;
+      }
+      const verBtn = e.target.closest('[data-pb-verify]');
+      if (verBtn) return verifyDrawerPlaybook(verBtn.dataset.pbVerify);
+      const delBtn = e.target.closest('[data-pb-delete]');
+      if (delBtn) return deleteDrawerPlaybook(delBtn.dataset.pbDelete, delBtn.dataset.pbName || '');
     });
     document.querySelectorAll('[data-url-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {

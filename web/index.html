@@ -691,6 +691,57 @@
             </div>
           </details>
 
+          <!-- Collapsible AI Playbooks (Reusable Web SOPs & Scripts) -->
+          <details class="settings-details drawer-playbooks-details" id="drawerPlaybooksDetails" style="display:none">
+            <summary>
+              <span class="drawer-secrets-summary-text" id="drawerPlaybooksSummaryText" data-i18n="pb.summary_title">AI 操作手册（跨 Agent 复用步骤与脚本）</span>
+              <span class="drawer-secrets-badges" id="drawerPlaybooksBadges"></span>
+            </summary>
+            <div class="settings-details-body">
+              <div class="pb-toolbar">
+                <p class="drawer-secrets-hint" style="margin:0;flex:1" data-i18n="pb.hint">把重复操作网页的步骤或数据提取脚本存到该身份下，所有 Agent（Claude Code / Cursor / Antigravity）接管时自动可见并复用。</p>
+                <button class="btn btn-sm btn-primary" id="pbNewBtn" type="button" data-i18n="pb.new_btn">+ 新建手册</button>
+              </div>
+
+              <div class="pb-form" id="pbForm" style="display:none">
+                <input type="hidden" id="pbEditSlug" />
+                <div class="form-grid" style="margin-bottom:10px">
+                  <label class="field">
+                    <span class="field-label" data-i18n="pb.field_name">手册名称 *</span>
+                    <input class="input" id="pbName" data-i18n-placeholder="pb.field_name_ph" placeholder="例如：导出创作者昨日数据" />
+                  </label>
+                  <label class="field">
+                    <span class="field-label" data-i18n="pb.field_site">所属网站域名</span>
+                    <input class="input" id="pbSite" placeholder="douyin.com / mail.google.com" />
+                  </label>
+                </div>
+                <div class="form-grid" style="margin-bottom:10px">
+                  <label class="field">
+                    <span class="field-label" data-i18n="pb.field_desc">何时使用（一句话说明）</span>
+                    <input class="input" id="pbDesc" data-i18n-placeholder="pb.field_desc_ph" placeholder="例如：查看昨天播放量与互动数据时使用" />
+                  </label>
+                  <label class="field">
+                    <span class="field-label" data-i18n="pb.field_scope">复用范围</span>
+                    <select class="input" id="pbScope">
+                      <option value="account" data-i18n="pb.scope_account">仅当前账号</option>
+                      <option value="all" data-i18n="pb.scope_all">同网站所有账号通用</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="field" style="margin-bottom:10px">
+                  <span class="field-label" data-i18n="pb.field_content">操作步骤 / 脚本（Markdown） *</span>
+                  <textarea class="input pb-textarea" id="pbContent" rows="6" data-i18n-placeholder="pb.field_content_ph" placeholder="1. 打开 https://creator.douyin.com/...&#10;2. 点击左侧「数据中心」按钮&#10;3. 可附只读提取 JS 片段"></textarea>
+                </label>
+                <div class="pb-form-actions">
+                  <button class="btn btn-sm" id="pbCancelBtn" type="button" data-i18n="common.cancel">取消</button>
+                  <button class="btn btn-sm btn-primary" id="pbSaveBtn" type="button" data-i18n="pb.save_btn">保存手册</button>
+                </div>
+              </div>
+
+              <div id="pbList" class="pb-list"></div>
+            </div>
+          </details>
+
           <!-- Storage & Maintenance (Only for existing accounts) -->
           <div class="drawer-maint-section" id="drawerMaintSection" style="display:none">
             <div class="drawer-section-title" data-i18n="drawer.sec_maint">存储与维护</div>

@@ -25,6 +25,7 @@ from hub.flclash import (
 )
 from hub.importer import clone_local_profile, scan_local_browser_profiles
 from hub.launcher import BrowserLauncher, build_agent_snippets, detect_browsers
+from hub.playbooks import PlaybookStore
 from hub.router import (
     is_router_registered,
     launch_test_picker,
@@ -139,7 +140,10 @@ def make_handler(
     launcher: BrowserLauncher,
     on_accounts_changed: Any = None,
     on_show_window: Any = None,
+    playbooks: PlaybookStore | None = None,
 ):
+    pb_store = playbooks or PlaybookStore()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -190,6 +194,9 @@ def make_handler(
                         cport = cdp_ports.get(acc["id"])
                         acc["cdp_port"] = cport
                         acc["cdp_http"] = f"http://127.0.0.1:{cport}" if cport else None
+                        acc_pbs = pb_store.list_for_account(acc["id"], account_url=acc.get("app_url", ""))
+                        acc["playbooks_count"] = len(acc_pbs)
+                        acc["playbook_names"] = [p["name"] for p in acc_pbs]
                     fl_ok = check_flclash_port(
                         settings.get("flclash_host", "127.0.0.1"),
                         int(settings.get("flclash_port", "7890") or "7890"),
@@ -251,6 +258,15 @@ def make_handler(
                     secrets = store.get_account_secrets(acc_id)
                     totp_info = generate_totp(secrets["totp_secret"]) if secrets["totp_secret"] else None
                     self._send_json({**secrets, "totp": totp_info})
+                    return
+
+                if path.startswith("/api/accounts/") and path.endswith("/playbooks"):
+                    acc_id = path.split("/")[3]
+                    acc = store.get_account(acc_id)
+                    if not acc:
+                        raise KeyError("账号不存在")
+                    items = pb_store.list_for_account(acc_id, account_url=acc.get("app_url", ""))
+                    self._send_json({"ok": True, "playbooks": items})
                     return
 
                 if path.startswith("/api/official-login/poll/"):
@@ -600,6 +616,31 @@ def make_handler(
                         self._send_json(res)
                         return
 
+                    if action == "playbooks":
+                        acc = store.get_account(acc_id)
+                        if not acc:
+                            raise KeyError("账号不存在")
+                        saved = pb_store.save(
+                            name=str(body.get("name") or ""),
+                            description=str(body.get("description") or ""),
+                            content=str(body.get("content") or ""),
+                            account_id=acc_id,
+                            site=body.get("site") or None,
+                            url=body.get("url") or acc.get("app_url") or None,
+                            scope=str(body.get("scope") or "account"),
+                            source="user",
+                            slug=body.get("slug") or None,
+                        )
+                        self._send_json({"ok": True, "playbook": saved}, status=201)
+                        return
+
+                if len(parts) == 5 and parts[0] == "api" and parts[1] == "playbooks" and parts[4] == "verify":
+                    site = unquote(parts[2])
+                    slug = unquote(parts[3])
+                    updated = pb_store.verify(site, slug)
+                    self._send_json({"ok": True, "playbook": updated})
+                    return
+
                 self._send_json({"error": "Not Found"}, status=404)
             except (ValueError, KeyError) as exc:
                 self._send_json({"error": str(exc)}, status=400)
@@ -637,6 +678,16 @@ def make_handler(
                         on_accounts_changed()
                     self._send_json({"ok": True})
                     return
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "playbooks":
+                    site = unquote(parts[2])
+                    slug = unquote(parts[3])
+                    deleted = pb_store.delete(site, slug)
+                    if not deleted:
+                        self._send_json({"error": "Playbook not found"}, status=404)
+                        return
+                    self._send_json({"ok": True, "deleted": True})
+                    return
+
                 self._send_json({"error": "Not Found"}, status=404)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=500)
