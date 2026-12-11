@@ -8,6 +8,7 @@ project_root = Path(SPECPATH).resolve()
 
 datas = [
     (str(project_root / "web"), "web"),
+    (str(project_root / "skills"), "skills"),
 ]
 binaries = []
 hiddenimports = [
@@ -17,6 +18,7 @@ hiddenimports = [
     "hub.flclash",
     "hub.importer",
     "hub.launcher",
+    "hub.mcp_proxy",
     "hub.mcp_server",
     "hub.router",
     "hub.server",
