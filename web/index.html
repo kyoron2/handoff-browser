@@ -202,8 +202,8 @@
               </div>
 
               <div class="router-actions">
-                <button class="btn btn-primary" id="routerRegisterBtn" type="button">1. 注册为系统浏览器</button>
-                <button class="btn" id="routerOpenSettingsBtn" type="button">2. 打开 Windows 默认应用设置</button>
+                <button class="btn btn-primary" id="routerRegisterBtn" type="button">1. 加入系统浏览器列表</button>
+                <button class="btn" id="routerOpenSettingsBtn" type="button">2. 去系统设置将 Handoff 设为默认</button>
                 <button class="btn" id="routerTestBtn" type="button">测试选号浮窗</button>
                 <button class="btn btn-danger" id="routerUnregisterBtn" type="button" disabled>取消注册</button>
               </div>
@@ -219,7 +219,7 @@
               </div>
               <label class="field" style="margin-bottom:14px">
                 <span class="field-label">拦截弹窗匹配规则 <span class="field-hint">（每行一条关键词，不区分大小写，# 开头为注释）</span></span>
-                <textarea class="input" id="setRouterPatterns" rows="4" placeholder="accounts.google.com/o/oauth2&#10;accounts.google.com/v3/signin&#10;accounts.google.com/ServiceLogin"></textarea>
+                <textarea class="input" id="setRouterPatterns" rows="4" placeholder="accounts.google.com/o/oauth2&#10;accounts.google.com/ServiceLogin&#10;github.com/login/oauth&#10;login.microsoftonline.com"></textarea>
               </label>
               <button class="btn btn-primary" id="saveRouterSettingsBtn" type="button">保存路由规则</button>
             </div>

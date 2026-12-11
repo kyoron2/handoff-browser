@@ -28,10 +28,8 @@ APP_DISPLAY_NAME = "Handoff"
 CAPABILITIES_PATH = rf"Software\Clients\StartMenuInternet\{APP_KEY_NAME}\Capabilities"
 
 SAMPLE_OAUTH_TEST_URL = (
-    "https://accounts.google.com/o/oauth2/v2/auth"
-    "?client_id=local-cli-demo"
-    "&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback"
-    "&response_type=code&scope=openid%20email"
+    "https://accounts.google.com/ServiceLogin"
+    "?continue=https%3A%2F%2Fmyaccount.google.com%2F"
 )
 
 
@@ -305,7 +303,7 @@ def show_picker_popup(url: str, store: VaultStore, launcher: BrowserLauncher) ->
     if not visible_accounts:
         tk.Label(
             container,
-            text="暂无已保存的独立账号，请先在 Google Account Hub 中添加。",
+            text="暂无已保存的独立账号，请先在 Handoff 中添加。",
             font=("Segoe UI", 9),
             fg=text_muted,
             bg=bg,
@@ -313,13 +311,22 @@ def show_picker_popup(url: str, store: VaultStore, launcher: BrowserLauncher) ->
         ).pack(fill="x")
     else:
         for idx, acc in enumerate(visible_accounts, start=1):
-            tier_tag = "常驻" if acc.get("tier") == "hot" else "冷备"
-            btn_text = f"[{idx}]  {acc['label']}   ({acc['email']})   · {tier_tag}"
+            label = str(acc.get("label") or "").strip()
+            email = str(acc.get("email") or "").strip()
+            name_part = label if (not email or label == email) else f"{label}   ({email})"
+            tags = acc.get("tags") or []
+            suffix_parts = []
+            if acc.get("pinned"):
+                suffix_parts.append("★ 置顶")
+            if tags:
+                suffix_parts.append(" / ".join(str(t) for t in tags[:2]))
+            suffix = f"   · {' · '.join(suffix_parts)}" if suffix_parts else ""
+            btn_text = f"[{idx}]  {name_part}{suffix}"
             btn = tk.Button(
                 container,
                 text=btn_text,
                 font=("Segoe UI", 10),
-                fg=hot_fg if acc.get("tier") == "hot" else text_primary,
+                fg=hot_fg if acc.get("pinned") else text_primary,
                 bg=surface,
                 activebackground=surface_hover,
                 activeforeground=text_primary,
