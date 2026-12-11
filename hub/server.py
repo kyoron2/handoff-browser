@@ -446,6 +446,43 @@ def make_handler(
 
                 if path == "/api/vault/export":
                     bundle = store.export_portable(body.get("passphrase", ""))
+                    if body.get("save_to_disk"):
+                        from datetime import date
+
+                        downloads_dir = Path.home() / "Downloads"
+                        if not downloads_dir.exists():
+                            downloads_dir = Path.home()
+                        downloads_dir.mkdir(parents=True, exist_ok=True)
+                        stem = f"handoff_backup_{date.today().isoformat()}"
+                        target = downloads_dir / f"{stem}.ghub"
+                        idx = 1
+                        while target.exists():
+                            target = downloads_dir / f"{stem}_{idx}.ghub"
+                            idx += 1
+                        tmp_path = target.with_suffix(".ghub.tmp")
+                        tmp_path.write_text(
+                            json.dumps(bundle, ensure_ascii=False, indent=2),
+                            encoding="utf-8",
+                        )
+                        os.replace(tmp_path, target)
+                        if body.get("reveal", True):
+                            try:
+                                if sys.platform == "win32":
+                                    subprocess.Popen(["explorer.exe", f"/select,{target}"])
+                                elif sys.platform == "darwin":
+                                    subprocess.Popen(["open", "-R", str(target)])
+                                else:
+                                    subprocess.Popen(["xdg-open", str(target.parent)])
+                            except Exception:
+                                pass
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "saved_path": str(target),
+                                "bundle": bundle,
+                            }
+                        )
+                        return
                     self._send_json(bundle)
                     return
 

@@ -120,6 +120,8 @@ def main() -> None:
     if not args.no_window and not args.browser:
         import webview
 
+        webview.settings["ALLOW_DOWNLOADS"] = True
+
         if not args.no_tray:
             from hub.tray import TrayController
 

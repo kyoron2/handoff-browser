@@ -1726,7 +1726,15 @@
     const passphrase = $('vaultPass').value;
     if (passphrase.length < 6) return toast(t('toast.pass_too_short'), 'error');
     try {
-      const bundle = await api('/api/vault/export', { method: 'POST', body: JSON.stringify({ passphrase }) });
+      const res = await api('/api/vault/export', {
+        method: 'POST',
+        body: JSON.stringify({ passphrase, save_to_disk: true, reveal: true }),
+      });
+      if (res && res.saved_path) {
+        toast(t('toast.exported_path', { path: res.saved_path }), 'success');
+        return;
+      }
+      const bundle = (res && res.bundle) || res;
       const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
