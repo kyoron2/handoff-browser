@@ -55,8 +55,8 @@ handoff login work         --->    data/profiles/<id>/    --->   handoff up work
 # 推荐通过 uv 安装
 uv tool install handoff-browser
 
-# 或从源码安装
-git clone https://github.com/your-org/handoff-browser.git
+# 从源码本地安装（开发推荐）
+git clone https://github.com/kyoron2/handoff-browser.git
 cd handoff-browser
 python -m venv .venv
 .\.venv\Scripts\activate      # macOS/Linux: source .venv/bin/activate
@@ -68,7 +68,11 @@ pip install -e . --no-build-isolation --no-deps
 让 Claude Code、Cursor、Antigravity 或 Codex 自动学会调用 Handoff：
 
 ```bash
-npx skills add <owner>/handoff-browser
+# 从当前本地仓库直接安装（立即可用）
+npx skills add .
+
+# 或从 GitHub 安装（仓库公开后）
+npx skills add kyoron2/handoff-browser
 ```
 
 （Skill 定义位于 [`skills/handoff/SKILL.md`](./skills/handoff/SKILL.md)。）

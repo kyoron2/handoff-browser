@@ -59,9 +59,10 @@
   let searchQuery = '';
   let openMenuAccId = null;
 
-  // Agent Unified MCP state
+  // Agent Unified MCP & Skill state
   let unifiedMcpData = null;
   let unifiedMcpTab = 'claude_code';
+  let skillTab = 'local'; // 'local' | 'github'
 
   // Cloud auto-sync switch state
   let syncAutoLocal = false;
@@ -563,6 +564,23 @@
     $('agentMcpPre').textContent = (unifiedMcpData && unifiedMcpData[tab]) || '（暂无配置模板）';
   }
 
+  function renderSkillTab(tab) {
+    skillTab = tab;
+    document.querySelectorAll('[data-skill-tab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.skillTab === tab);
+    });
+    const skill = (unifiedMcpData && unifiedMcpData.skill) || {};
+    const isLocal = tab === 'local';
+    $('skillTabHint').textContent = isLocal
+      ? '直接从当前本机目录安装 Skill 到 Claude Code / Cursor / Antigravity / Codex。'
+      : '仓库设为 Public 后，其他开发者可直接一行安装。';
+    $('skillCmdFilename').textContent = isLocal ? 'install-local.sh' : 'install-github.sh';
+    const cmd = isLocal
+      ? (skill.local_cmd || '正在加载本机安装命令...')
+      : (skill.github_cmd || 'npx skills add kyoron2/handoff-browser');
+    $('skillCmdPre').textContent = cmd;
+  }
+
   async function loadUnifiedMcp() {
     $('agentMcpLoading').style.display = 'flex';
     $('agentMcpError').style.display = 'none';
@@ -577,6 +595,7 @@
         return `<span class="mcp-tool-chip" title="${esc(desc)}">${esc(name)}</span>`;
       }).join('');
       renderUnifiedMcpTab(unifiedMcpTab || 'claude_code');
+      renderSkillTab(skillTab || 'local');
       $('agentMcpLoading').style.display = 'none';
       $('agentMcpReady').style.display = 'block';
     } catch (e) {
@@ -1762,8 +1781,15 @@
       const txt = (unifiedMcpData && unifiedMcpData[unifiedMcpTab]) || '';
       if (txt) copyPlainText(txt, '已复制统一 MCP 配置', e.currentTarget);
     });
+    document.querySelectorAll('[data-skill-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => renderSkillTab(btn.dataset.skillTab));
+    });
     $('copySkillCmdBtn').addEventListener('click', (e) => {
-      copyPlainText($('skillCmdPre').textContent, '已复制 Skill 安装命令', e.currentTarget);
+      const skill = (unifiedMcpData && unifiedMcpData.skill) || {};
+      const cmd = (skillTab === 'local' ? skill.local_cmd : skill.github_cmd) || $('skillCmdPre').textContent;
+      if (cmd && !cmd.startsWith('正在加载')) {
+        copyPlainText(cmd.trim(), '已复制 Skill 安装命令', e.currentTarget);
+      }
     });
     $('agentActiveCdpList').addEventListener('click', (e) => {
       const copyBtn = e.target.closest('[data-agent-copy-http]');

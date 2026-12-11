@@ -173,6 +173,9 @@ def build_unified_mcp_snippets(ghub_cmd: str | None = None) -> dict[str, Any]:
     }
     json_config = json.dumps(mcp_entry, indent=2, ensure_ascii=False)
 
+    project_root = Path(__file__).resolve().parent.parent
+    local_skill_dir = project_root / "skills" / "handoff"
+
     return {
         "server_name": "handoff",
         "command": cmd,
@@ -184,6 +187,11 @@ def build_unified_mcp_snippets(ghub_cmd: str | None = None) -> dict[str, Any]:
         "claude_code": f"claude mcp add handoff -- {quoted_cmd} mcp-server",
         "cursor_json": json_config,
         "antigravity_json": json_config,
+        "skill": {
+            "local_cmd": f'npx skills add "{project_root}"',
+            "github_cmd": "npx skills add kyoron2/handoff-browser",
+            "local_skill_dir": str(local_skill_dir),
+        },
     }
 
 

@@ -55,8 +55,8 @@ Requires **Python 3.10+** (Windows, macOS, or Linux) with **Microsoft Edge** or 
 # Recommended (via uv)
 uv tool install handoff-browser
 
-# Or from source
-git clone https://github.com/your-org/handoff-browser.git
+# From source (local dev install)
+git clone https://github.com/kyoron2/handoff-browser.git
 cd handoff-browser
 python -m venv .venv
 .\.venv\Scripts\activate      # macOS/Linux: source .venv/bin/activate
@@ -68,7 +68,11 @@ pip install -e . --no-build-isolation --no-deps
 Teach Claude Code, Cursor, Antigravity, or Codex how to drive Handoff automatically:
 
 ```bash
-npx skills add <owner>/handoff-browser
+# Install directly from a local clone
+npx skills add .
+
+# Or from GitHub (once public)
+npx skills add kyoron2/handoff-browser
 ```
 
 (The skill lives at [`skills/handoff/SKILL.md`](./skills/handoff/SKILL.md).)
