@@ -8,7 +8,7 @@
 
 | 目录 / 文件 | 职责说明 |
 | :--- | :--- |
-| `hub/` | Python 核心后端：本地加密存储（`store.py` / `dpapi.py`）、独立浏览器窗口管理与 CDP 桥接（`launcher.py` / `importer.py`）、本地 HTTP API（`server.py`）、CLI（`cli.py`）、统一 MCP stdio 服务（`mcp_server.py`）、Windows OAuth 链接路由（`router.py`）、代理规则预设（`flclash.py`）与托盘（`tray.py`）。 |
+| `hub/` | Python 核心后端：本地加密存储（`store.py` / `dpapi.py`）、独立浏览器窗口管理与 CDP 桥接（`launcher.py` / `importer.py`）、本地 HTTP API（`server.py`）、CLI（`cli.py`）、统一 MCP stdio 服务与无状态多账号 Playwright 路由代理（`mcp_server.py` / `mcp_proxy.py`）、Windows OAuth 链接路由（`router.py`）、代理规则预设（`flclash.py`）与托盘（`tray.py`）。 |
 | `web/` | 原生桌面窗口（WebView2）及浏览器前端静态资源（`index.html`、`styles.css`、`app.js`、`app.ico`、`favicon.svg`）。 |
 | `tests/` | 自动化测试套件，包含核心后端与 API 测试（`test_hub.py`）及 MCP 协议、打包配置与发布工作流测试（`test_mcp_and_features.py`）。 |
 | `skills/handoff/` | 面向 Claude Code、Cursor、Antigravity、Codex 等 AI Agent 生态的标准 Skill 定义与使用说明（`SKILL.md`）。 |
@@ -20,7 +20,7 @@
 1. **提交信息格式（严格执行）**：
    - 格式：`<动作名词>[<模块名称>]:<具体修改事项>`
    - **动作名词**仅限英文：`feat`、`fix`、`refactor`、`docs`、`test`、`chore`。
-   - **模块名称**与**具体修改事项**必须**全中文**，且整条提交信息总长度 **≤ 50 字**。
+   - **模块名称**与**具体修改事项**使用中文表述（常见技术专有名词如 `MCP`、`Agent`、`Skill`、`CDP`、`Playwright` 等可保留英文），且整条提交信息总长度 **≤ 50 字**。
    - 示例：`feat[账号总览]:新增置顶与标签筛选`
 2. **只提交，不推送**：
    - 每次改动在通过全部测试与验收后，自行在本地执行 `git commit`。
