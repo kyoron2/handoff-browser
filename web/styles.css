@@ -186,13 +186,6 @@ pre,
   margin-top: 1px;
 }
 
-.sidebar-cta {
-  margin: 2px 4px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .sidebar-nav {
   display: flex;
   flex-direction: column;

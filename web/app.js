@@ -10,7 +10,7 @@
   const VIEW_META = {
     accounts: {
       title: '账号',
-      subtitle: '你负责登录，Agent 负责干活 · 多账号独立浏览器桥接',
+      subtitle: '独立浏览器窗口与登录态管理',
     },
     agent: {
       title: 'Agent 接入',
@@ -1611,10 +1611,8 @@
       btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
 
-    // Primary CTAs
-    $('sidebarOfficialLoginBtn').addEventListener('click', openOfficialLoginModal);
+    // Primary CTAs (topbar)
     $('topbarOfficialLoginBtn').addEventListener('click', openOfficialLoginModal);
-    $('sidebarImportLocalBtn').addEventListener('click', openImportModal);
     $('topbarImportLocalBtn').addEventListener('click', openImportModal);
     $('manualAddBtn').addEventListener('click', () => openAccountDrawer(null, 'create'));
 
