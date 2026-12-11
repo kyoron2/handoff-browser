@@ -57,10 +57,13 @@
   // Cloud auto-sync switch state
   let syncAutoLocal = false;
 
-  // Drawer state
+  // Drawer state (single-page edit + on-demand secret reveal)
   let drawerAccountId = null;
-  let drawerMode = 'secrets'; // 'secrets' | 'edit' | 'create'
-  let revealedPassword = false;
+  let drawerSecretsCache = null;
+  let drawerPassVisible = false;
+  let drawerBackupVisible = false;
+  let drawerExtraVisible = false;
+  let drawerBackdropMouseDown = false;
 
   // Official login state (2-phase: configure -> launch -> user-confirmed save)
   let olProfileId = null;
@@ -289,9 +292,8 @@
       if (!acc) {
         $('drawerTitle').textContent = t('drawer.create_title');
         $('drawerSubtitle').textContent = t('drawer.create_sub');
-      } else if (drawerMode === 'secrets') {
-        loadSecretsIntoDrawer(acc.id);
       }
+      refreshDrawerDynamicMeta(acc);
     }
     if ($('cdpModal').classList.contains('open') && cdpData) {
       const acc = (state.accounts || []).find((a) => a.id === cdpAccountId);
@@ -560,26 +562,28 @@
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
                 </button>
                 <div class="dropdown-menu ${menuOpen ? 'open' : ''}">
-                  <button class="menu-item" type="button" data-action="open-secrets" data-id="${esc(a.id)}">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                    <span>${esc(t('card.menu_secrets'))}</span>
+                  <button class="menu-item" type="button" data-action="open-edit" data-id="${esc(a.id)}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                    <span>${esc(t('card.menu_edit'))}</span>
                   </button>
+                  ${a.has_totp ? `
+                  <button class="menu-item" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="totp">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                    <span>${esc(t('card.menu_copy_totp'))}</span>
+                  </button>` : ''}
                   ${a.has_password ? `
                   <button class="menu-item" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="password">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
                     <span>${esc(t('card.menu_copy_pass'))}</span>
                   </button>` : ''}
-                  <button class="menu-item" type="button" data-action="open-edit" data-id="${esc(a.id)}">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
-                    <span>${esc(t('card.menu_edit'))}</span>
+                  <div class="menu-divider"></div>
+                  <button class="menu-item" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="app">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>
+                    <span>${esc(t('card.menu_open_app'))}</span>
                   </button>
                   <button class="menu-item" type="button" data-action="shortcut" data-id="${esc(a.id)}">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                     <span>${esc(t('card.menu_shortcut'))}</span>
-                  </button>
-                  <button class="menu-item" type="button" data-action="clear-cache" data-id="${esc(a.id)}">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                    <span>${esc(t('card.menu_clear_cache'))}</span>
                   </button>
                   ${a.running ? `
                   <button class="menu-item" type="button" data-action="stop" data-id="${esc(a.id)}">
@@ -611,7 +615,6 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
               <span>${esc(t('card.open_window'))}</span>
             </button>
-            <button class="btn" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="app" title="${esc(t('card.app_mode_title'))}">${esc(t('card.app_mode'))}</button>
             <button class="btn btn-amber" type="button" data-action="reauth" data-id="${esc(a.id)}" title="${esc(t('card.reauth_title'))}">${esc(t('card.reauth'))}</button>
             ${a.running ? `
             <button class="btn btn-icon" type="button" data-action="stop" data-id="${esc(a.id)}" title="${esc(t('card.stop_title'))}">
@@ -756,6 +759,10 @@
 
       renderAccounts();
       if (activeView === 'agent') renderAgentActiveCdp();
+      if ($('accountDrawer').classList.contains('open') && drawerAccountId) {
+        const curAcc = (state.accounts || []).find((a) => a.id === drawerAccountId);
+        if (curAcc) refreshDrawerDynamicMeta(curAcc);
+      }
     } catch (err) {
       console.error('refreshState failed:', err);
     }
@@ -875,20 +882,8 @@
   }
 
   /* ------------------------------------------------------------------------
-     Slide-over Drawer (Secrets Vault & Edit / Create Account)
+     Slide-over Drawer (Single-Page Account Settings & Optional Credentials)
      ------------------------------------------------------------------------ */
-
-  function setDrawerTab(tab) {
-    drawerMode = tab;
-    document.querySelectorAll('.drawer-tab').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.drawerTab === tab);
-    });
-    const isEdit = tab === 'edit' || tab === 'create';
-    $('drawerPaneSecrets').style.display = isEdit ? 'none' : '';
-    $('drawerPaneEdit').style.display = isEdit ? '' : 'none';
-    $('drawerFooterEdit').style.display = isEdit ? 'flex' : 'none';
-    $('drawerFooterSecrets').style.display = isEdit ? 'none' : 'flex';
-  }
 
   function populateEditForm(acc) {
     $('accId').value = acc ? acc.id : '';
@@ -906,100 +901,157 @@
     renderColorSwatches(acc ? acc.color : '#2563eb');
   }
 
-  async function loadSecretsIntoDrawer(accId) {
-    const wrap = $('secretsContent');
-    wrap.innerHTML = `<div style="color:var(--text-muted);font-size:13px;padding:12px 0">${esc(t('drawer.secrets_loading'))}</div>`;
-    revealedPassword = false;
-    try {
-      const s = await api(`/api/accounts/${accId}/secrets`);
-      const hasPass = Boolean(s.password);
-      const hasTotp = Boolean(s.totp);
-      wrap.innerHTML = `
-        <div class="secret-card">
-          <div class="secret-card-head">
-            <span class="secret-card-label">${esc(t('drawer.secrets_email'))}</span>
-            <button class="btn btn-sm" type="button" data-drawer-copy="email">${esc(t('card.copy'))}</button>
-          </div>
-          <div class="secret-value">${esc(s.email)}</div>
-        </div>
+  function resetDrawerRevealState() {
+    drawerSecretsCache = null;
+    drawerPassVisible = false;
+    drawerBackupVisible = false;
+    drawerExtraVisible = false;
 
-        <div class="secret-card">
-          <div class="secret-card-head">
-            <span class="secret-card-label">${esc(t('drawer.secrets_pass'))}</span>
-            <div style="display:flex;gap:6px">
-              ${hasPass ? `<button class="btn btn-sm" type="button" id="togglePassVisBtn">${esc(t('drawer.show'))}</button>` : ''}
-              ${hasPass ? `<button class="btn btn-sm" type="button" data-drawer-copy="password">${esc(t('card.copy'))}</button>` : ''}
-            </div>
-          </div>
-          <div class="secret-value ${hasPass ? 'masked' : ''}" id="secretPassValue">${hasPass ? '••••••••••••' : esc(t('drawer.secrets_pass_empty'))}</div>
-        </div>
+    const passBox = $('drawerPassReveal');
+    if (passBox) { passBox.style.display = 'none'; passBox.textContent = ''; }
+    const backupBox = $('drawerBackupReveal');
+    if (backupBox) { backupBox.style.display = 'none'; backupBox.textContent = ''; }
+    const extraBox = $('drawerExtraReveal');
+    if (extraBox) { extraBox.style.display = 'none'; extraBox.textContent = ''; }
 
-        <div class="secret-card">
-          <div class="secret-card-head">
-            <span class="secret-card-label">${esc(t('drawer.secrets_totp'))}</span>
-            ${hasTotp ? `<button class="btn btn-sm" type="button" data-drawer-copy="totp">${esc(t('card.copy'))}</button>` : ''}
-          </div>
-          <div class="secret-value" style="font-size:18px;font-weight:700;color:var(--accent)">
-            ${hasTotp ? `${esc(formatTotp(s.totp.code))} <span style="font-size:12px;font-weight:500;color:var(--text-muted)">${esc(t('drawer.secrets_totp_rem', { sec: s.totp.remaining }))}</span>` : `<span style="font-size:13px;font-weight:400;color:var(--text-muted)">${esc(t('drawer.secrets_totp_empty'))}</span>`}
-          </div>
-        </div>
+    const togglePassBtn = $('drawerTogglePassBtn');
+    if (togglePassBtn) togglePassBtn.textContent = t('drawer.show');
+    const revBackupBtn = $('drawerRevealBackupBtn');
+    if (revBackupBtn) revBackupBtn.textContent = t('drawer.view_saved');
+    const revExtraBtn = $('drawerRevealExtraBtn');
+    if (revExtraBtn) revExtraBtn.textContent = t('drawer.view_saved');
+  }
 
-        <div class="secret-card">
-          <div class="secret-card-head">
-            <span class="secret-card-label">${esc(t('drawer.secrets_backup'))}</span>
-            ${s.backup_codes ? `<button class="btn btn-sm" type="button" data-drawer-copy="backup_codes">${esc(t('card.copy'))}</button>` : ''}
-          </div>
-          ${s.backup_codes ? `<pre class="secret-pre">${esc(s.backup_codes)}</pre>` : `<div style="font-size:12.5px;color:var(--text-muted)">${esc(t('drawer.secrets_empty'))}</div>`}
-        </div>
+  function refreshDrawerDynamicMeta(acc) {
+    // 1. Sticky Live 2FA Banner
+    const totpBanner = $('drawerTotpBanner');
+    const totpWidget = $('drawerTotpWidget');
+    if (acc && acc.has_totp && acc.totp) {
+      const rem = Math.max(0, (acc.totp.remaining || 0) - getElapsedSeconds());
+      const pct = Math.max(0, Math.min(100, (rem / 30) * 100));
+      totpBanner.style.display = 'block';
+      totpWidget.dataset.totpBase = String(acc.totp.remaining || 0);
+      $('drawerTotpCode').textContent = formatTotp(acc.totp.code);
+      $('drawerTotpSec').textContent = `${rem}s`;
+      const bar = $('drawerTotpBar');
+      bar.style.width = `${pct.toFixed(1)}%`;
+      bar.classList.toggle('danger', rem <= 4);
+      bar.classList.toggle('warn', rem > 4 && rem <= 8);
+    } else {
+      totpBanner.style.display = 'none';
+      if (totpWidget) totpWidget.dataset.totpBase = '0';
+    }
 
-        <div class="secret-card">
-          <div class="secret-card-head">
-            <span class="secret-card-label">${esc(t('drawer.secrets_extra'))}</span>
-            ${s.extra_keys ? `<button class="btn btn-sm" type="button" data-drawer-copy="extra_keys">${esc(t('card.copy'))}</button>` : ''}
-          </div>
-          ${s.extra_keys ? `<pre class="secret-pre">${esc(s.extra_keys)}</pre>` : `<div style="font-size:12.5px;color:var(--text-muted)">${esc(t('drawer.secrets_empty'))}</div>`}
-        </div>`;
+    // 2. Collapsible Credentials Summary & Inline Action Buttons
+    const hasAnyCred = Boolean(acc && (acc.has_totp || acc.has_password || acc.has_backup_codes || acc.has_extra_keys));
+    $('drawerSecretsSummaryText').textContent = hasAnyCred
+      ? t('drawer.secrets_summary_configured')
+      : t('drawer.secrets_summary_empty');
 
-      const toggleBtn = $('togglePassVisBtn');
-      if (toggleBtn && hasPass) {
-        toggleBtn.addEventListener('click', () => {
-          revealedPassword = !revealedPassword;
-          const valEl = $('secretPassValue');
-          valEl.textContent = revealedPassword ? s.password : '••••••••••••';
-          valEl.classList.toggle('masked', !revealedPassword);
-          toggleBtn.textContent = revealedPassword ? t('drawer.hide') : t('drawer.show');
-        });
-      }
-      wrap.querySelectorAll('[data-drawer-copy]').forEach((btn) => {
-        btn.addEventListener('click', () => copyAccountSecret(accId, btn.dataset.drawerCopy));
-      });
-    } catch (e) {
-      wrap.innerHTML = `<div style="color:var(--rose);font-size:13px">${esc(t('drawer.secrets_fail', { msg: e.message }))}</div>`;
+    const badges = [];
+    if (acc && acc.has_totp) badges.push(`<span class="pill-tag running">${esc(t('drawer.badge_totp'))}</span>`);
+    if (acc && acc.has_password) badges.push(`<span class="pill-tag">${esc(t('drawer.badge_pass'))}</span>`);
+    $('drawerSecretsBadges').innerHTML = badges.join('');
+
+    $('drawerPassActions').style.display = acc && acc.has_password ? 'inline-flex' : 'none';
+    $('drawerBackupActions').style.display = acc && acc.has_backup_codes ? 'inline-flex' : 'none';
+    $('drawerExtraActions').style.display = acc && acc.has_extra_keys ? 'inline-flex' : 'none';
+
+    // 3. Storage & Maintenance Section
+    const maintSec = $('drawerMaintSection');
+    if (acc) {
+      maintSec.style.display = 'block';
+      $('drawerDiskSizeText').textContent = t('drawer.maint_disk_size', { mb: acc.size_mb ?? 0 });
+    } else {
+      maintSec.style.display = 'none';
     }
   }
 
-  function openAccountDrawer(acc, initialTab = 'secrets') {
+  async function ensureDrawerSecretsLoaded() {
+    if (!drawerAccountId) return null;
+    if (drawerSecretsCache) return drawerSecretsCache;
+    try {
+      drawerSecretsCache = await api(`/api/accounts/${drawerAccountId}/secrets`);
+      return drawerSecretsCache;
+    } catch (e) {
+      toast(t('drawer.secrets_fail', { msg: e.message }), 'error');
+      return null;
+    }
+  }
+
+  async function toggleDrawerSecretField(field) {
+    if (field === 'password') {
+      drawerPassVisible = !drawerPassVisible;
+      const box = $('drawerPassReveal');
+      const btn = $('drawerTogglePassBtn');
+      if (!drawerPassVisible) {
+        box.style.display = 'none';
+        box.textContent = '';
+        btn.textContent = t('drawer.show');
+        return;
+      }
+      const s = await ensureDrawerSecretsLoaded();
+      if (!s) { drawerPassVisible = false; return; }
+      box.textContent = s.password || '';
+      box.style.display = s.password ? 'block' : 'none';
+      btn.textContent = t('drawer.hide');
+      return;
+    }
+    if (field === 'backup_codes') {
+      drawerBackupVisible = !drawerBackupVisible;
+      const box = $('drawerBackupReveal');
+      const btn = $('drawerRevealBackupBtn');
+      if (!drawerBackupVisible) {
+        box.style.display = 'none';
+        box.textContent = '';
+        btn.textContent = t('drawer.view_saved');
+        return;
+      }
+      const s = await ensureDrawerSecretsLoaded();
+      if (!s) { drawerBackupVisible = false; return; }
+      box.textContent = s.backup_codes || '';
+      box.style.display = s.backup_codes ? 'block' : 'none';
+      btn.textContent = t('drawer.hide_saved');
+      return;
+    }
+    if (field === 'extra_keys') {
+      drawerExtraVisible = !drawerExtraVisible;
+      const box = $('drawerExtraReveal');
+      const btn = $('drawerRevealExtraBtn');
+      if (!drawerExtraVisible) {
+        box.style.display = 'none';
+        box.textContent = '';
+        btn.textContent = t('drawer.view_saved');
+        return;
+      }
+      const s = await ensureDrawerSecretsLoaded();
+      if (!s) { drawerExtraVisible = false; return; }
+      box.textContent = s.extra_keys || '';
+      box.style.display = s.extra_keys ? 'block' : 'none';
+      btn.textContent = t('drawer.hide_saved');
+    }
+  }
+
+  function openAccountDrawer(acc) {
     drawerAccountId = acc ? acc.id : null;
     const isCreate = !acc;
 
-    $('drawerTabs').style.display = isCreate ? 'none' : 'flex';
     $('drawerTitle').textContent = isCreate ? t('drawer.create_title') : acc.label;
     $('drawerSubtitle').textContent = isCreate ? t('drawer.create_sub') : acc.email;
     $('drawerAvatar').textContent = (acc ? acc.label : '+')[0].toUpperCase();
     $('drawerAvatar').style.background = acc ? (acc.color || '#2563eb') : '#2563eb';
 
+    resetDrawerRevealState();
     populateEditForm(acc);
-    setDrawerTab(isCreate ? 'create' : initialTab);
+    $('drawerSecretsDetails').open = false;
+    refreshDrawerDynamicMeta(acc);
     $('accountDrawer').classList.add('open');
-
-    if (!isCreate && initialTab === 'secrets') {
-      loadSecretsIntoDrawer(acc.id);
-    }
   }
 
   function closeDrawer() {
     $('accountDrawer').classList.remove('open');
     drawerAccountId = null;
+    resetDrawerRevealState();
   }
 
   async function saveDrawerAccount() {
@@ -1763,7 +1815,7 @@
 
       if (action === 'official-login') return openOfficialLoginModal();
       if (action === 'import-local') return openImportModal();
-      if (action === 'manual-add') return openAccountDrawer(null, 'create');
+      if (action === 'manual-add') return openAccountDrawer(null);
       if (action === 'toggle-pin') return togglePinAccount(id);
       if (action === 'launch') return launchAccount(id, btn.dataset.mode || 'normal', btn);
       if (action === 'reauth') return reauthAccount(id, btn);
@@ -1774,13 +1826,9 @@
       if (action === 'shortcut') return createShortcut(id);
       if (action === 'clear-cache') return clearCache(id);
       if (action === 'delete') return deleteAccount(id, btn.dataset.label || '');
-      if (action === 'open-secrets') {
-        const acc = state.accounts.find((a) => a.id === id);
-        if (acc) openAccountDrawer(acc, 'secrets');
-      }
       if (action === 'open-edit') {
         const acc = state.accounts.find((a) => a.id === id);
-        if (acc) openAccountDrawer(acc, 'edit');
+        if (acc) openAccountDrawer(acc);
       }
     });
 
@@ -1792,12 +1840,29 @@
       }
     });
 
-    // Drawer controls
+    // Drawer controls (single-page edit + on-demand secret actions + cache cleanup)
     $('drawerCloseBtn').addEventListener('click', closeDrawer);
     $('drawerCancelBtn').addEventListener('click', closeDrawer);
-    $('drawerDoneBtn').addEventListener('click', closeDrawer);
     $('drawerSaveBtn').addEventListener('click', saveDrawerAccount);
-    $('drawerSwitchToEditBtn').addEventListener('click', () => setDrawerTab('edit'));
+    $('drawerCopyTotpBtn').addEventListener('click', () => {
+      if (drawerAccountId) copyAccountSecret(drawerAccountId, 'totp');
+    });
+    $('drawerTogglePassBtn').addEventListener('click', () => toggleDrawerSecretField('password'));
+    $('drawerCopyPassBtn').addEventListener('click', () => {
+      if (drawerAccountId) copyAccountSecret(drawerAccountId, 'password');
+    });
+    $('drawerRevealBackupBtn').addEventListener('click', () => toggleDrawerSecretField('backup_codes'));
+    $('drawerCopyBackupBtn').addEventListener('click', () => {
+      if (drawerAccountId) copyAccountSecret(drawerAccountId, 'backup_codes');
+    });
+    $('drawerRevealExtraBtn').addEventListener('click', () => toggleDrawerSecretField('extra_keys'));
+    $('drawerCopyExtraBtn').addEventListener('click', () => {
+      if (drawerAccountId) copyAccountSecret(drawerAccountId, 'extra_keys');
+    });
+    $('drawerClearCacheBtn').addEventListener('click', (e) => {
+      if (!drawerAccountId) return;
+      withButtonBusy(e.currentTarget, t('common.busy_starting'), () => clearCache(drawerAccountId));
+    });
     document.querySelectorAll('[data-url-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const urlInput = $('accUrl');
@@ -1805,15 +1870,12 @@
         urlInput.focus();
       });
     });
-    $('accountDrawer').addEventListener('click', (e) => {
-      if (e.target === $('accountDrawer')) closeDrawer();
+    $('accountDrawer').addEventListener('mousedown', (e) => {
+      drawerBackdropMouseDown = e.target === $('accountDrawer');
     });
-    document.querySelectorAll('.drawer-tab').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const tab = btn.dataset.drawerTab;
-        setDrawerTab(tab);
-        if (tab === 'secrets' && drawerAccountId) loadSecretsIntoDrawer(drawerAccountId);
-      });
+    $('accountDrawer').addEventListener('click', (e) => {
+      if (drawerBackdropMouseDown && e.target === $('accountDrawer')) closeDrawer();
+      drawerBackdropMouseDown = false;
     });
 
     // Official Login Modal controls

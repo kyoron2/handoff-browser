@@ -2178,6 +2178,7 @@ textarea.input {
   top: 0;
   right: 0;
   bottom: 0;
+  height: 100%;
   width: 480px;
   max-width: 100vw;
   background: var(--bg-surface);
@@ -2186,6 +2187,7 @@ textarea.input {
   z-index: 70;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   transform: translateX(100%);
   transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -2253,8 +2255,104 @@ textarea.input {
 
 .drawer-body {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 20px 22px 28px;
+}
+
+.drawer-totp-banner {
+  padding: 12px 22px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.drawer-totp-banner .totp-widget {
+  margin: 0;
+}
+
+.drawer-secrets-details {
+  margin-top: 6px;
+}
+
+.drawer-secrets-summary-text {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.drawer-secrets-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  margin-right: 8px;
+  flex-shrink: 0;
+}
+
+.drawer-secrets-hint {
+  margin: 0 0 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.field-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.secret-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.secret-reveal-box {
+  margin-top: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.drawer-maint-section {
+  margin-top: 18px;
+}
+
+.drawer-maint-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.drawer-maint-info {
+  min-width: 0;
+}
+
+.drawer-maint-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.drawer-maint-desc {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
 }
 
 .drawer-footer {
