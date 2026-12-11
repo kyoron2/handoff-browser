@@ -672,15 +672,50 @@ class PlaybooksTests(unittest.TestCase):
             self.assertTrue(any("evil.example.com" in w for w in agent_res["playbook"]["warnings"]))
 
             # Original user playbook must remain untouched and verified
-            orig = pb_store.get("douyin.com", user_pb["slug"])
+            orig = pb_store.get(user_pb["bucket"], user_pb["slug"])
             self.assertIsNotNone(orig)
             assert orig is not None
             self.assertEqual(orig["status"], "verified")
             self.assertNotIn("evil.example.com", orig["content"])
 
+            # 3b. A second account saving the same name + same site with scope="account" MUST NOT collide
+            acc2 = store.create_account(
+                {
+                    "label": "抖音小号",
+                    "email": "dy2@example.com",
+                    "app_url": "https://creator.douyin.com",
+                }
+            )
+            acc2_pb = pb_store.save(
+                name="导出昨日数据",
+                description="小号专用步骤",
+                content="小号专属内容",
+                account_id=acc2["id"],
+                site="douyin.com",
+                scope="account",
+                source="user",
+            )
+            self.assertNotEqual(acc2_pb["id"], user_pb["id"])
+            self.assertEqual(pb_store.get(user_pb["bucket"], user_pb["slug"])["content"], user_pb["content"])
+            self.assertEqual(pb_store.get(acc2_pb["bucket"], acc2_pb["slug"])["content"], "小号专属内容")
+            self.assertEqual(len(pb_store.list_for_account(acc2["id"])), 1)
+
+            # 3c. A site-wide playbook (scope="all") is visible to BOTH accounts
+            shared_pb = pb_store.save(
+                name="通用导出评论",
+                description="所有抖音号通用",
+                content="通用步骤",
+                account_id=acc["id"],
+                site="douyin.com",
+                scope="all",
+                source="user",
+            )
+            self.assertIn(shared_pb["id"], [p["id"] for p in pb_store.list_for_account(acc["id"])])
+            self.assertIn(shared_pb["id"], [p["id"] for p in pb_store.list_for_account(acc2["id"])])
+
             # 4. get_playbooks without name returns compact metadata; with name returns full content + security notice
             meta_list = mcp.call_tool("get_playbooks", {"account": "抖音"})
-            self.assertEqual(meta_list["count"], 2)
+            self.assertEqual(meta_list["count"], 3)
             self.assertNotIn("content", meta_list["playbooks"][0])
 
             draft_id = agent_res["playbook"]["id"]

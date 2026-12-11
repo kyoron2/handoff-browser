@@ -149,6 +149,7 @@ def _parse_playbook_file(path: Path) -> dict[str, Any] | None:
             body = "\n".join(lines[end_idx + 1 :]).strip()
 
     site = normalize_site(str(meta.get("site") or path.parent.name))
+    bucket = path.parent.name
     slug = str(meta.get("slug") or path.stem)
     name = str(meta.get("name") or slug)
     scope = str(meta.get("scope") or "account")
@@ -167,7 +168,8 @@ def _parse_playbook_file(path: Path) -> dict[str, Any] | None:
 
     warnings = scan_playbook_risks(body, site=site)
     return {
-        "id": f"{site}/{slug}",
+        "id": f"{bucket}/{slug}",
+        "bucket": bucket,
         "site": site,
         "slug": slug,
         "name": name,
@@ -207,10 +209,17 @@ class PlaybookStore:
     def __init__(self, root_dir: Path | None = None) -> None:
         self.root_dir = Path(root_dir) if root_dir is not None else PLAYBOOKS_DIR
 
-    def _playbook_path(self, site: str, slug: str) -> Path:
-        safe_site = normalize_site(site)
+    def _playbook_path(self, bucket: str, slug: str) -> Path:
+        safe_bucket = re.sub(r"[^a-zA-Z0-9.\-_]+", "-", (bucket or "").strip()).strip(".-") or "general"
         safe_slug = re.sub(r"[^a-zA-Z0-9\-_]+", "-", (slug or "").strip()).strip("-_") or "playbook"
-        return self.root_dir / safe_site / f"{safe_slug}.md"
+        return self.root_dir / safe_bucket / f"{safe_slug}.md"
+
+    @staticmethod
+    def _resolve_bucket(scope: str, site: str, account_id: str | None) -> str:
+        if scope == "account" and account_id and str(account_id).strip():
+            safe_acc = re.sub(r"[^a-zA-Z0-9\-_]+", "-", str(account_id).strip()).strip("-_")
+            return f"acc_{safe_acc}"
+        return f"site_{normalize_site(site)}"
 
     def list_all(self) -> list[dict[str, Any]]:
         if not self.root_dir.exists():
@@ -289,8 +298,9 @@ class PlaybookStore:
         norm_scope = "all" if scope == "all" else "account"
         norm_source = "agent" if source == "agent" else "user"
         target_slug = slugify_name(slug or clean_name)
+        bucket = self._resolve_bucket(norm_scope, norm_site, account_id)
 
-        path = self._playbook_path(norm_site, target_slug)
+        path = self._playbook_path(bucket, target_slug)
         existing = _parse_playbook_file(path) if path.exists() else None
         forked_from_protected = False
 
@@ -298,18 +308,13 @@ class PlaybookStore:
         if norm_source == "agent" and existing is not None:
             if existing["source"] == "user" or existing["status"] == "verified":
                 target_slug = f"{target_slug}-draft-{int(time.time()) % 100000}"
-                path = self._playbook_path(norm_site, target_slug)
+                path = self._playbook_path(bucket, target_slug)
                 existing = None
                 forked_from_protected = True
 
         account_ids: list[str] = []
-        if existing and isinstance(existing.get("account_ids"), list):
-            account_ids = list(existing["account_ids"])
-        if account_id and str(account_id).strip() and str(account_id).strip() not in account_ids:
-            account_ids.append(str(account_id).strip())
-        if norm_scope == "all":
-            # Site-wide playbooks stay available to all accounts; keep account_ids minimal
-            account_ids = []
+        if norm_scope == "account" and account_id and str(account_id).strip():
+            account_ids = [str(account_id).strip()]
 
         now = _iso_now()
         status = "draft" if norm_source == "agent" else "verified"
