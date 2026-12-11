@@ -662,9 +662,13 @@ class BrowserLauncher:
             if cached_port:
                 ver = _query_cdp_version(cached_port, timeout=0.4)
                 if ver is not None:
+                    with self._lock:
+                        self._cdp_ports[account_id] = int(cached_port)
+                        proc = self._procs.get(account_id)
+                        cached_pid = proc.pid if (proc is not None and proc.poll() is None) else 0
                     return {
                         "account_id": account_id,
-                        "pid": next(iter(self._find_profile_pids(account_id, force=False)), 0),
+                        "pid": cached_pid,
                         "mode": mode,
                         "reused": True,
                         "proxy": proxy_str,
@@ -678,9 +682,11 @@ class BrowserLauncher:
             existing_cdp = self.get_cdp_info(account_id, force=True)
             if existing_cdp and existing_cdp.get("cdp_port") and existing_cdp.get("ready"):
                 port = int(existing_cdp["cdp_port"])
+                with self._lock:
+                    self._cdp_ports[account_id] = port
                 return {
                     "account_id": account_id,
-                    "pid": next(iter(self._find_profile_pids(account_id, force=False)), 0),
+                    "pid": next(iter(self._os_scan_cache.get(account_id, set())), 0),
                     "mode": mode,
                     "reused": True,
                     "proxy": proxy_str,

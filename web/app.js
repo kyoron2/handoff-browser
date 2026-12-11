@@ -1005,30 +1005,61 @@
     $('cdpSnippetPre').textContent = snippets[tab] || '（暂无该客户端配置模板）';
   }
 
+  const cdpModalCache = {};
+
+  function applyCdpReadyView(res) {
+    cdpData = res;
+    $('cdpLoadingBox').style.display = 'none';
+    $('cdpErrorBox').style.display = 'none';
+    $('cdpReadyBox').style.display = 'block';
+    $('cdpStatusMessage').textContent = res.message || `CDP / MCP 桥接已就绪 (127.0.0.1:${res.cdp_port})`;
+    $('cdpPortBadge').textContent = `127.0.0.1:${res.cdp_port}`;
+    $('cdpHttpVal').textContent = res.cdp_http || '';
+    $('cdpWsVal').textContent = res.cdp_ws || '（WebSocket URL 暂不可用）';
+    renderCdpSnippetTab(cdpActiveTab || 'claude_code');
+  }
+
   async function openCdpModal(accId) {
     const acc = (state.accounts || []).find((a) => a.id === accId);
     cdpAccountId = accId;
     cdpData = null;
 
     $('cdpModalTitle').textContent = `MCP / CDP 桥接 · ${acc ? acc.label : accId}`;
-    $('cdpLoadingBox').style.display = 'flex';
     $('cdpErrorBox').style.display = 'none';
-    $('cdpReadyBox').style.display = 'none';
+
+    const activePort = acc && acc.cdp_port ? Number(acc.cdp_port) : 0;
+    const cacheKey = activePort ? `${accId}:${activePort}` : '';
+    const cached = cacheKey ? cdpModalCache[cacheKey] : null;
+
+    if (cached) {
+      applyCdpReadyView(cached);
+    } else {
+      const loadingTitle = $('cdpLoadingTitle');
+      if (loadingTitle) {
+        loadingTitle.textContent = activePort
+          ? `正在读取已就绪的 CDP / MCP 桥接 (127.0.0.1:${activePort})...`
+          : '正在启动仅限本机的 CDP / MCP 调试端口...';
+      }
+      $('cdpLoadingBox').style.display = 'flex';
+      $('cdpReadyBox').style.display = 'none';
+    }
     $('cdpModal').classList.add('open');
 
     try {
       const res = await api(`/api/accounts/${accId}/cdp`, { method: 'POST', body: JSON.stringify({}) });
-      cdpData = res;
-      $('cdpLoadingBox').style.display = 'none';
-      $('cdpReadyBox').style.display = 'block';
-      $('cdpStatusMessage').textContent = res.message || `CDP / MCP 桥接已就绪 (127.0.0.1:${res.cdp_port})`;
-      $('cdpPortBadge').textContent = `127.0.0.1:${res.cdp_port}`;
-      $('cdpHttpVal').textContent = res.cdp_http || '';
-      $('cdpWsVal').textContent = res.cdp_ws || '（WebSocket URL 暂不可用）';
-      renderCdpSnippetTab(cdpActiveTab || 'claude_code');
-      refreshState();
+      if (cdpAccountId !== accId) return;
+      if (res.cdp_port) {
+        cdpModalCache[`${accId}:${res.cdp_port}`] = res;
+      }
+      applyCdpReadyView(res);
+      if (!cached || !res.reused) {
+        refreshState();
+      }
     } catch (e) {
+      if (cdpAccountId !== accId) return;
+      if (cacheKey) delete cdpModalCache[cacheKey];
       $('cdpLoadingBox').style.display = 'none';
+      $('cdpReadyBox').style.display = 'none';
       $('cdpErrorBox').style.display = 'block';
       $('cdpErrorText').textContent = `启动 CDP 桥接失败：${e.message}`;
     }
