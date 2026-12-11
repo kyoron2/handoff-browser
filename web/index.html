@@ -70,21 +70,15 @@
           <div class="exit-ip-chip" id="sidebarExitIp"></div>
         </div>
 
-        <div class="sidebar-tools">
-          <div class="theme-segmented" role="group" data-i18n-aria="theme.aria" aria-label="主题切换">
-            <button class="theme-btn" data-theme-set="light" type="button">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-              <span data-i18n="theme.light">浅色</span>
-            </button>
-            <button class="theme-btn" data-theme-set="dark" type="button">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
-              <span data-i18n="theme.dark">深色</span>
-            </button>
-          </div>
-          <div class="theme-segmented" role="group" data-i18n-aria="lang.aria" aria-label="语言切换">
-            <button class="theme-btn" data-lang-set="zh" type="button">中文</button>
-            <button class="theme-btn" data-lang-set="en" type="button">EN</button>
-          </div>
+        <div class="theme-segmented" role="group" data-i18n-aria="theme.aria" aria-label="主题切换">
+          <button class="theme-btn" data-theme-set="light" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <span data-i18n="theme.light">浅色</span>
+          </button>
+          <button class="theme-btn" data-theme-set="dark" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <span data-i18n="theme.dark">深色</span>
+          </button>
         </div>
       </div>
     </aside>
@@ -251,6 +245,17 @@
                   <span class="field-label" data-i18n="settings.clip_sec">剪贴板自动清空（秒，0 为不清空）</span>
                   <input class="input" id="setClipSec" type="number" min="0" max="300" />
                 </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <h4 data-i18n="settings.lang_title">界面语言</h4>
+                  <p data-i18n="settings.lang_desc">即时切换中文或英文界面，自动记住偏好。</p>
+                </div>
+                <div class="theme-segmented" style="width:160px;flex-shrink:0" role="group" data-i18n-aria="lang.aria" aria-label="语言切换">
+                  <button class="theme-btn" data-lang-set="zh" type="button">中文</button>
+                  <button class="theme-btn" data-lang-set="en" type="button">EN</button>
+                </div>
               </div>
 
               <div class="setting-row">

@@ -117,8 +117,8 @@
       'router.desc_html': '普通网页 0 延迟交给日常默认浏览器打开；遇到本地 IDE / CLI 触发的 OAuth 登录链接时，自动弹出快捷键选号浮窗，直接在已登录的独立窗口完成 <code>127.0.0.1</code> 回调。',
       'router.status_registered': '已注册为系统浏览器选项',
       'router.status_unregistered': '未注册',
-      'router.btn_register': '1. 注册为系统浏览器',
-      'router.btn_open_settings': '2. 打开 Windows 默认应用设置',
+      'router.btn_register': '1. 加入系统浏览器列表',
+      'router.btn_open_settings': '2. 去系统设置将 Handoff 设为默认',
       'router.btn_test': '测试选号浮窗',
       'router.btn_unregister': '取消注册',
       'router.fallback_label': '普通链接默认放行浏览器',
@@ -128,6 +128,8 @@
       'router.save_btn': '保存路由规则',
 
       // Settings View
+      'settings.lang_title': '界面语言',
+      'settings.lang_desc': '即时切换中文或英文界面，自动记住偏好。',
       'settings.general_title': '常规设置',
       'settings.general_desc': '配置默认浏览器内核、敏感剪贴板自动清空与开机自启。',
       'settings.default_browser': '默认隔离浏览器',
@@ -513,6 +515,8 @@
       'router.save_btn': 'Save Routing Rules',
 
       // Settings View
+      'settings.lang_title': 'Interface Language',
+      'settings.lang_desc': 'Switch between Chinese and English instantly; preference is saved locally.',
       'settings.general_title': 'General Settings',
       'settings.general_desc': 'Configure default browser engine, clipboard auto-clear timeout, and startup behavior.',
       'settings.default_browser': 'Default Isolated Browser',
