@@ -19,7 +19,7 @@ from hub.router import (
     register_as_browser,
     unregister_as_browser,
 )
-from hub.store import BASE_DIR, VaultStore
+from hub.store import BASE_DIR, DEFAULT_SETTINGS, VaultStore
 
 
 def _resolve_account(store: VaultStore, query: str) -> dict[str, Any]:
@@ -292,27 +292,126 @@ def _cmd_ui(args: argparse.Namespace, _store: VaultStore, _launcher: BrowserLaun
     return subprocess.call(cmd)
 
 
+def _extract_active_patterns(raw: str) -> list[str]:
+    return [p.strip() for p in (raw or "").splitlines() if p.strip() and not p.strip().startswith("#")]
+
+
 def _cmd_router(args: argparse.Namespace, store: VaultStore, _launcher: BrowserLauncher) -> int:
     if args.register:
         res = register_as_browser(open_settings=bool(args.open_settings))
-        print(res["message"])
-        print(f"Command: {res['command']}")
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            print(res["message"])
+            print(f"Command: {res['command']}")
         return 0
     if args.unregister:
         res = unregister_as_browser()
-        print(res["message"])
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            print(res["message"])
         return 0
     if args.test:
         res = launch_test_picker()
-        print(res["message"])
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+        else:
+            print(res["message"])
         return 0
-    # Default: --status
+
     settings = store.get_settings()
+    raw_patterns = settings.get("router_patterns", DEFAULT_SETTINGS["router_patterns"])
+    updates: dict[str, Any] = {}
+    added: list[str] = []
+    skipped: list[str] = []
+    removed: list[str] = []
+    not_found: list[str] = []
+
+    if args.add:
+        existing_lines = [line.rstrip() for line in raw_patterns.splitlines()]
+        existing_low = {p.lower() for p in _extract_active_patterns(raw_patterns)}
+        for item in args.add:
+            pat = item.strip()
+            if not pat:
+                continue
+            if pat.lower() in existing_low:
+                skipped.append(pat)
+            else:
+                existing_lines.append(pat)
+                existing_low.add(pat.lower())
+                added.append(pat)
+        new_raw = "\n".join(line for line in existing_lines if line.strip())
+        updates["router_patterns"] = new_raw
+    elif args.remove:
+        targets = [item.strip() for item in args.remove if item.strip()]
+        target_lows = {t.lower() for t in targets}
+        matched_lows: set[str] = set()
+        kept_lines: list[str] = []
+        for line in raw_patterns.splitlines():
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#") and stripped.lower() in target_lows:
+                removed.append(stripped)
+                matched_lows.add(stripped.lower())
+                continue
+            kept_lines.append(line.rstrip())
+        not_found = [t for t in targets if t.lower() not in matched_lows]
+        updates["router_patterns"] = "\n".join(kept_lines).strip()
+    elif args.set:
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for item in args.set:
+            pat = item.strip()
+            if pat and pat.lower() not in seen:
+                seen.add(pat.lower())
+                deduped.append(pat)
+        updates["router_patterns"] = "\n".join(deduped)
+    elif args.reset_patterns:
+        updates["router_patterns"] = DEFAULT_SETTINGS["router_patterns"]
+
+    if args.fallback:
+        updates["router_fallback_browser"] = args.fallback
+
+    if updates:
+        settings = store.update_settings(updates)
+
     reg = is_router_registered()
+    fallback = settings.get("router_fallback_browser", "edge")
+    patterns = _extract_active_patterns(settings.get("router_patterns", ""))
+    payload: dict[str, Any] = {
+        "router_registered": reg,
+        "fallback_browser": fallback,
+        "patterns": patterns,
+    }
+    if added or skipped:
+        payload["added"] = added
+        payload["skipped"] = skipped
+    if removed or not_found:
+        payload["removed"] = removed
+        payload["not_found"] = not_found
+
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+
+    if added:
+        print(f"Added patterns:           {', '.join(added)}")
+    if skipped:
+        print(f"Already present:          {', '.join(skipped)}")
+    if removed:
+        print(f"Removed patterns:         {', '.join(removed)}")
+    if not_found:
+        print(f"Not found:                {', '.join(not_found)}")
+    if args.set:
+        print("Replaced router patterns.")
+    if args.reset_patterns:
+        print("Reset router patterns to defaults.")
+    if args.fallback:
+        print(f"Updated fallback browser: {fallback}")
+
     print(f"Router registered (HKCU): {'yes' if reg else 'no'}")
-    print(f"Fallback browser:         {settings.get('router_fallback_browser', 'edge')}")
-    patterns = [p.strip() for p in settings.get("router_patterns", "").splitlines() if p.strip() and not p.strip().startswith("#")]
-    print(f"Intercept patterns ({len(patterns)}):  {', '.join(patterns)}")
+    print(f"Fallback browser:         {fallback}")
+    print(f"Intercept patterns ({len(patterns)}):  {', '.join(patterns) if patterns else '(none)'}")
     return 0
 
 
@@ -391,7 +490,37 @@ def build_parser() -> argparse.ArgumentParser:
     router_grp.add_argument("--register", action="store_true", help="Register under HKCU as a Windows browser option")
     router_grp.add_argument("--unregister", action="store_true", help="Remove HKCU browser registration")
     router_grp.add_argument("--test", action="store_true", help="Preview the OAuth account picker popup")
+    router_grp.add_argument(
+        "--add",
+        nargs="+",
+        metavar="PATTERN",
+        help="Append one or more URL match patterns (case-insensitive substring, deduplicated)",
+    )
+    router_grp.add_argument(
+        "--remove",
+        nargs="+",
+        metavar="PATTERN",
+        help="Remove one or more URL match patterns",
+    )
+    router_grp.add_argument(
+        "--set",
+        nargs="+",
+        metavar="PATTERN",
+        help="Replace all URL match patterns with the given list",
+    )
+    router_grp.add_argument(
+        "--reset-patterns",
+        action="store_true",
+        help="Reset URL match patterns back to defaults",
+    )
+    p_router.add_argument(
+        "--fallback",
+        choices=["edge", "chrome"],
+        default="",
+        help="Set the everyday fallback browser for non-matching URLs",
+    )
     p_router.add_argument("--open-settings", action="store_true", help="Open Windows Default Apps after --register")
+    p_router.add_argument("--json", action="store_true", help="Output result as JSON")
     p_router.set_defaults(func=_cmd_router)
 
     return parser

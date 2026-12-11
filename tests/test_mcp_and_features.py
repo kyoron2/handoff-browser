@@ -936,5 +936,78 @@ class TestP2MemoryOptimization(unittest.TestCase):
         self.assertEqual(proxy._browser_idle_ttl, 300.0)
 
 
+class TestRouterCLI(unittest.TestCase):
+    def test_router_cli_rules_and_fallback_management(self) -> None:
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from hub.cli import build_parser
+        from hub.launcher import BrowserLauncher
+        from hub.store import DEFAULT_SETTINGS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            store.update_settings(
+                {
+                    "router_patterns": "# Google OAuth\naccounts.google.com/o/oauth2\naccounts.google.com/ServiceLogin",
+                    "router_fallback_browser": "edge",
+                }
+            )
+            launcher = BrowserLauncher(store)
+            parser = build_parser()
+
+            def _run(argv: list[str]) -> dict[str, Any]:
+                args = parser.parse_args(argv)
+                buf = StringIO()
+                with redirect_stdout(buf):
+                    rc = int(args.func(args, store, launcher))
+                self.assertEqual(rc, 0)
+                return json.loads(buf.getvalue())
+
+            # 1. Status JSON
+            st = _run(["router", "--status", "--json"])
+            self.assertEqual(st["fallback_browser"], "edge")
+            self.assertEqual(st["patterns"], ["accounts.google.com/o/oauth2", "accounts.google.com/ServiceLogin"])
+
+            # 2. Add patterns (dedup case-insensitively, preserve comment)
+            res_add = _run(
+                [
+                    "router",
+                    "--add",
+                    "github.com/login",
+                    "ACCOUNTS.GOOGLE.COM/o/oauth2",
+                    "auth.openai.com",
+                    "--fallback",
+                    "chrome",
+                    "--json",
+                ]
+            )
+            self.assertEqual(res_add["added"], ["github.com/login", "auth.openai.com"])
+            self.assertEqual(res_add["skipped"], ["ACCOUNTS.GOOGLE.COM/o/oauth2"])
+            self.assertEqual(res_add["fallback_browser"], "chrome")
+            self.assertIn("# Google OAuth", store.get_settings()["router_patterns"])
+            self.assertIn("github.com/login", res_add["patterns"])
+            self.assertIn("auth.openai.com", res_add["patterns"])
+
+            # 3. Remove patterns (case-insensitive)
+            res_rm = _run(["router", "--remove", "GITHUB.COM/LOGIN", "missing.example.com", "--json"])
+            self.assertEqual(res_rm["removed"], ["github.com/login"])
+            self.assertEqual(res_rm["not_found"], ["missing.example.com"])
+            self.assertNotIn("github.com/login", res_rm["patterns"])
+            self.assertIn("# Google OAuth", store.get_settings()["router_patterns"])
+
+            # 4. Replace all patterns
+            res_set = _run(["router", "--set", "claude.ai/login", "CLAUDE.AI/LOGIN", "login.live.com", "--json"])
+            self.assertEqual(res_set["patterns"], ["claude.ai/login", "login.live.com"])
+
+            # 5. Reset to defaults
+            res_reset = _run(["router", "--reset-patterns", "--json"])
+            expected_defaults = [
+                p.strip()
+                for p in DEFAULT_SETTINGS["router_patterns"].splitlines()
+                if p.strip() and not p.strip().startswith("#")
+            ]
+            self.assertEqual(res_reset["patterns"], expected_defaults)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

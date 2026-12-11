@@ -51,6 +51,15 @@ uvx --from handoff-browser handoff ls
    handoff login <label>
    ```
    Never attempt to enter credentials or bypass 2FA/CAPTCHA inside a CDP-attached browser; let the user sign in via `handoff login` first.
+7. **Manage Windows OAuth link-router rules (add/remove URL patterns or switch fallback browser)**:
+   ```bash
+   handoff router --status --json
+   handoff router --add github.com/login auth.openai.com
+   handoff router --remove github.com/login
+   handoff router --fallback edge    # or chrome
+   handoff router --reset-patterns
+   ```
+   Patterns are case-insensitive URL substrings; non-matching URLs pass straight through to the everyday fallback browser.
 
 ## 3. Unified MCP Server (`handoff mcp-server`) — Recommended
 
