@@ -5,26 +5,16 @@
 (() => {
   'use strict';
 
-  const SWATCH_COLORS = ['#2563eb', '#4f46e5', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777'];
-
-  const VIEW_META = {
-    accounts: {
-      title: '账号',
-      subtitle: '独立浏览器窗口与登录态管理',
-    },
-    agent: {
-      title: 'Agent 接入',
-      subtitle: '一次配置统一 MCP 服务端，让 Claude Code / Cursor / Antigravity 随时接管任意已登录账号',
-    },
-    router: {
-      title: '链接选号（仅 Windows）',
-      subtitle: '普通网页 0 延迟交给日常浏览器，遇到 OAuth 授权链接自动弹出选号浮窗',
-    },
-    settings: {
-      title: '设置',
-      subtitle: '常规偏好、加密备份与恢复，以及本地网络代理配置',
-    },
+  const I18n = window.HandoffI18n || {
+    getLang: () => 'zh',
+    setLang: () => {},
+    t: (k) => k,
+    applyDom: () => {},
+    onChange: () => {},
   };
+  const t = (key, vars) => I18n.t(key, vars);
+
+  const SWATCH_COLORS = ['#2563eb', '#4f46e5', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777'];
 
   const CDP_TAB_FILES = {
     claude_code: 'claude-code.sh',
@@ -77,10 +67,14 @@
   let olBrowser = 'edge';
   let olPollTimer = null;
 
-  // Per-account MCP / CDP modal state
+  // Per-account MCP / CDP modal state & cache
   let cdpAccountId = null;
   let cdpData = null;
   let cdpActiveTab = 'claude_code';
+  const cdpModalCache = {};
+
+  // Last local scan data (for live re-render on language switch)
+  let lastImportScanData = null;
 
   // TOTP live countdown tracking & DOM diff guard
   let lastStateFetchMs = Date.now();
@@ -110,10 +104,10 @@
       .filter(Boolean);
     const seen = new Set();
     const out = [];
-    for (const t of parts) {
-      if (!seen.has(t)) {
-        seen.add(t);
-        out.push(t);
+    for (const tag of parts) {
+      if (!seen.has(tag)) {
+        seen.add(tag);
+        out.push(tag);
       }
     }
     return out;
@@ -156,7 +150,7 @@
         ...opts,
       });
     } catch {
-      throw new Error('无法连接本地服务，请确认 Handoff 正在运行');
+      throw new Error(t('toast.network_error'));
     }
     let data = {};
     try {
@@ -164,23 +158,23 @@
     } catch {
       data = {};
     }
-    if (!res.ok) throw new Error(data.error || `请求失败 (${res.status})`);
+    if (!res.ok) throw new Error(data.error || t('toast.request_fail', { status: res.status }));
     return data;
   }
 
   async function copyPlainText(text, successMsg, triggerBtn = null) {
     try {
       await navigator.clipboard.writeText(text);
-      toast(successMsg || '已复制到剪贴板', 'success');
+      toast(successMsg || t('toast.copied_clip'), 'success');
       if (triggerBtn) {
         const prev = triggerBtn.textContent;
-        triggerBtn.textContent = '✓ 已复制';
+        triggerBtn.textContent = t('common.copied');
         setTimeout(() => {
           triggerBtn.textContent = prev;
         }, 1600);
       }
     } catch {
-      toast('复制失败，请手动选中复制', 'error');
+      toast(t('toast.copy_fail'), 'error');
     }
   }
 
@@ -201,7 +195,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Theme Management
+     Theme & Language Management
      ------------------------------------------------------------------------ */
 
   function applyTheme(theme) {
@@ -222,6 +216,101 @@
     });
   }
 
+  function updateViewHeader(name) {
+    const key = ['accounts', 'agent', 'router', 'settings'].includes(name) ? name : 'accounts';
+    $('pageTitle').textContent = t(`view.${key}.title`);
+    $('pageSubtitle').textContent = t(`view.${key}.subtitle`);
+  }
+
+  function applyDynamicStateTexts() {
+    const host = (state.settings.flclash_host || '').trim();
+    const port = (state.settings.flclash_port || '').trim();
+    const proxyConfigured = Boolean(host && port);
+    if (!proxyConfigured) {
+      $('proxyDot').className = 'status-dot';
+      $('proxyStatusText').textContent = t('sidebar.proxy_direct');
+    } else {
+      $('proxyDot').className = `status-dot ${state.flclash_online ? 'online' : 'offline'}`;
+      $('proxyStatusText').textContent = state.flclash_online
+        ? t('sidebar.proxy_online', { port })
+        : t('sidebar.proxy_offline', { port });
+    }
+
+    $('runningCountText').textContent = t('sidebar.running_count', { count: state.running_count || 0 });
+    $('autostartMiniText').textContent = state.autostart ? t('sidebar.autostart_on') : t('sidebar.autostart_off');
+
+    const routerReg = Boolean(state.router_registered);
+    const routerPill = $('routerStatusPill');
+    if (routerPill) {
+      routerPill.textContent = routerReg ? t('router.status_registered') : t('router.status_unregistered');
+      routerPill.className = `pill-tag ${routerReg ? 'running' : ''}`;
+    }
+
+    const syncConfigured = Boolean(state.sync_configured);
+    const syncPill = $('syncCloudPill');
+    if (syncPill) {
+      syncPill.textContent = syncConfigured ? t('settings.cloud_configured') : t('settings.cloud_unconfigured');
+      syncPill.className = `pill-tag ${syncConfigured ? 'running' : ''}`;
+    }
+    const syncLastEl = $('syncLastAtText');
+    if (syncLastEl) {
+      const ts = Number(state.sync_last_at || 0);
+      const locale = I18n.getLang() === 'en' ? 'en-US' : 'zh-CN';
+      syncLastEl.textContent = ts > 0
+        ? t('settings.cloud_last_at', { time: new Date(ts * 1000).toLocaleString(locale) })
+        : t('settings.cloud_last_never');
+    }
+    const syncPassEl = $('syncPassInput');
+    if (syncPassEl) {
+      syncPassEl.placeholder = state.sync_has_passphrase
+        ? t('settings.cloud_pass_saved_ph')
+        : t('settings.backup_pass_ph');
+    }
+  }
+
+  function rerenderForLanguage() {
+    updateViewHeader(activeView);
+    applyDynamicStateTexts();
+
+    lastAccountsHtml = null;
+    lastFilterBarHtml = null;
+    renderAccounts();
+
+    if (unifiedMcpData) {
+      renderUnifiedMcpTab(unifiedMcpTab || 'claude_code');
+      renderSkillTab(skillTab || 'local');
+    }
+    renderAgentActiveCdp();
+    renderFlclashAssignments(flclashRules.assignments || []);
+
+    // Re-render open drawer / modals if visible
+    if ($('accountDrawer').classList.contains('open')) {
+      const acc = drawerAccountId ? (state.accounts || []).find((a) => a.id === drawerAccountId) : null;
+      if (!acc) {
+        $('drawerTitle').textContent = t('drawer.create_title');
+        $('drawerSubtitle').textContent = t('drawer.create_sub');
+      } else if (drawerMode === 'secrets') {
+        loadSecretsIntoDrawer(acc.id);
+      }
+    }
+    if ($('cdpModal').classList.contains('open') && cdpData) {
+      const acc = (state.accounts || []).find((a) => a.id === cdpAccountId);
+      $('cdpModalTitle').textContent = t('cdp.title_with_label', { label: acc ? acc.label : cdpAccountId });
+      applyCdpReadyView(cdpData);
+    }
+    if ($('importModal').classList.contains('open') && lastImportScanData) {
+      renderImportScanContent(lastImportScanData);
+    }
+  }
+
+  function initLanguage() {
+    I18n.applyDom(document);
+    document.querySelectorAll('[data-lang-set]').forEach((btn) => {
+      btn.addEventListener('click', () => I18n.setLang(btn.dataset.langSet));
+    });
+    I18n.onChange(() => rerenderForLanguage());
+  }
+
   /* ------------------------------------------------------------------------
      View Navigation (4 Primary Views)
      ------------------------------------------------------------------------ */
@@ -235,9 +324,7 @@
       const sec = $(`view-${v}`);
       if (sec) sec.style.display = v === name ? '' : 'none';
     });
-    const meta = VIEW_META[name] || VIEW_META.accounts;
-    $('pageTitle').textContent = meta.title;
-    $('pageSubtitle').textContent = meta.subtitle;
+    updateViewHeader(name);
     $('accountsTopbarActions').style.display = name === 'accounts' ? 'flex' : 'none';
 
     if (name === 'agent') {
@@ -293,20 +380,19 @@
     const pinnedCount = all.filter((a) => a.pinned).length;
     const tagCounts = new Map();
     for (const a of all) {
-      for (const t of (Array.isArray(a.tags) ? a.tags : [])) {
-        tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+      for (const tag of (Array.isArray(a.tags) ? a.tags : [])) {
+        tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
       }
     }
 
-    // Reset filter to 'all' if active tag no longer exists
     if (activeFilter.startsWith('tag:') && !tagCounts.has(activeFilter.slice(4))) {
       activeFilter = 'all';
     }
 
     const chips = [
-      { key: 'all', label: '全部', count: all.length },
-      { key: 'running', label: '运行中', count: runningCount },
-      { key: 'pinned', label: '已置顶', count: pinnedCount },
+      { key: 'all', label: t('filter.all'), count: all.length },
+      { key: 'running', label: t('filter.running'), count: runningCount },
+      { key: 'pinned', label: t('filter.pinned'), count: pinnedCount },
     ];
     for (const [tag, count] of tagCounts.entries()) {
       chips.push({ key: `tag:${tag}`, label: tag, count });
@@ -345,15 +431,15 @@
           <div class="empty-icon">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v8M8 12h8"/></svg>
           </div>
-          <h3>开始添加你的第一个独立账号窗口</h3>
-          <p>点击下方按钮将弹出纯净的独立浏览器窗口走官方登录（支持 Google / GitHub / X / Notion 等任意网站），登录完成后即可交给 AI Agent 通过本地 MCP / CDP 接管操作。</p>
+          <h3>${esc(t('empty.title'))}</h3>
+          <p>${esc(t('empty.desc'))}</p>
           <div class="empty-actions">
             <button class="btn btn-primary" type="button" data-action="official-login">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
-              <span>官方登录添加账号</span>
+              <span>${esc(t('topbar.official_login'))}</span>
             </button>
-            <button class="btn" type="button" data-action="import-local">导入本机 Edge / Chrome</button>
-            <button class="btn btn-ghost" type="button" data-action="manual-add">手动录入</button>
+            <button class="btn" type="button" data-action="import-local">${esc(t('topbar.import_local'))}</button>
+            <button class="btn btn-ghost" type="button" data-action="manual-add">${esc(t('topbar.manual_add'))}</button>
           </div>
         </div>`;
       if (emptyHtml !== lastAccountsHtml) {
@@ -364,7 +450,7 @@
     }
 
     const q = searchQuery.trim().toLowerCase();
-    let filtered = all.filter((a) => {
+    const filtered = all.filter((a) => {
       if (activeFilter === 'running' && !(a.running || a.cdp_port)) return false;
       if (activeFilter === 'pinned' && !a.pinned) return false;
       if (activeFilter.startsWith('tag:')) {
@@ -386,8 +472,8 @@
     if (filtered.length === 0) {
       const noMatchHtml = `
         <div class="empty-hero" style="padding:36px 24px">
-          <h3 style="font-size:16px">没有匹配的账号</h3>
-          <p style="margin-bottom:0">尝试切换筛选标签或清空搜索框，查看全部 ${all.length} 个账号。</p>
+          <h3 style="font-size:16px">${esc(t('empty.no_match_title'))}</h3>
+          <p style="margin-bottom:0">${esc(t('empty.no_match_desc', { count: all.length }))}</p>
         </div>`;
       if (noMatchHtml !== lastAccountsHtml) {
         wrap.innerHTML = noMatchHtml;
@@ -396,7 +482,6 @@
       return;
     }
 
-    // Sort: pinned first -> running / CDP active second -> original order
     const indexed = filtered.map((a, idx) => ({ a, idx }));
     indexed.sort((x, y) => {
       const px = x.a.pinned ? 1 : 0;
@@ -415,8 +500,8 @@
       const initial = esc((a.label || a.email || 'H').trim()[0].toUpperCase());
       const proxyLabel = a.proxy_url
         ? a.proxy_url
-        : (defaultProxyHost && defaultProxyPort ? `代理 :${defaultProxyPort}` : '直连');
-      const browserLabel = a.browser === 'chrome' ? 'Chrome 独立窗口' : 'Edge 独立窗口';
+        : (defaultProxyHost && defaultProxyPort ? t('card.proxy_default', { port: defaultProxyPort }) : t('card.proxy_direct'));
+      const browserLabel = a.browser === 'chrome' ? t('card.browser_chrome') : t('card.browser_edge');
       const menuOpen = openMenuAccId === a.id;
       const tags = Array.isArray(a.tags) ? a.tags : [];
 
@@ -429,12 +514,12 @@
           <div class="totp-widget" data-totp-acc="${esc(a.id)}" data-totp-base="${a.totp.remaining || 0}">
             <div class="totp-top">
               <div>
-                <div class="totp-label">2FA 动态验证码</div>
+                <div class="totp-label">${esc(t('card.totp_label'))}</div>
                 <div class="totp-code">${esc(formatTotp(a.totp.code))}</div>
               </div>
               <div class="totp-right">
                 <span class="totp-sec">${rem}s</span>
-                <button class="btn btn-sm" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="totp">复制</button>
+                <button class="btn btn-sm" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="totp">${esc(t('card.copy'))}</button>
               </div>
             </div>
             <div class="totp-bar-track">
@@ -448,17 +533,17 @@
           <div class="card-top">
             <div class="avatar" style="background:${esc(a.color || '#2563eb')}">
               ${initial}
-              ${a.running ? '<span class="avatar-pulse" title="独立窗口运行中"></span>' : ''}
+              ${a.running ? `<span class="avatar-pulse" title="${esc(t('card.running_title'))}"></span>` : ''}
             </div>
             <div class="card-identity">
               <div class="card-name-row">
                 <span class="card-name">${esc(a.label)}</span>
-                ${a.running ? '<span class="pill-tag running">运行中</span>' : ''}
+                ${a.running ? `<span class="pill-tag running">${esc(t('card.running'))}</span>` : ''}
                 ${a.cdp_port ? `<span class="pill-tag cdp" title="${esc(a.cdp_http || '')}">CDP :${a.cdp_port}</span>` : ''}
               </div>
               <div class="card-email-row">
                 <span class="card-email" title="${esc(a.email)}">${esc(a.email)}</span>
-                <button class="copy-inline-btn" type="button" title="复制邮箱" data-action="copy-email" data-email="${esc(a.email)}">
+                <button class="copy-inline-btn" type="button" title="${esc(t('card.copy_email'))}" data-action="copy-email" data-email="${esc(a.email)}">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                 </button>
               </div>
@@ -466,45 +551,45 @@
 
             <div class="card-top-actions">
               <button class="btn btn-ghost btn-icon pin-btn ${a.pinned ? 'pinned' : ''}" type="button"
-                title="${a.pinned ? '取消置顶' : '置顶此账号'}"
+                title="${esc(a.pinned ? t('card.unpin_title') : t('card.pin_title'))}"
                 data-action="toggle-pin" data-id="${esc(a.id)}" aria-pressed="${Boolean(a.pinned)}">
                 <svg viewBox="0 0 24 24" fill="${a.pinned ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
               </button>
               <div class="menu-anchor">
-                <button class="btn btn-ghost btn-icon" type="button" title="更多操作" data-action="toggle-menu" data-id="${esc(a.id)}" aria-expanded="${menuOpen}">
+                <button class="btn btn-ghost btn-icon" type="button" title="${esc(t('card.more_actions'))}" data-action="toggle-menu" data-id="${esc(a.id)}" aria-expanded="${menuOpen}">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
                 </button>
                 <div class="dropdown-menu ${menuOpen ? 'open' : ''}">
                   <button class="menu-item" type="button" data-action="open-secrets" data-id="${esc(a.id)}">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                    <span>密钥保险箱</span>
+                    <span>${esc(t('card.menu_secrets'))}</span>
                   </button>
                   ${a.has_password ? `
                   <button class="menu-item" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="password">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-                    <span>复制登录密码</span>
+                    <span>${esc(t('card.menu_copy_pass'))}</span>
                   </button>` : ''}
                   <button class="menu-item" type="button" data-action="open-edit" data-id="${esc(a.id)}">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
-                    <span>编辑账号资料</span>
+                    <span>${esc(t('card.menu_edit'))}</span>
                   </button>
                   <button class="menu-item" type="button" data-action="shortcut" data-id="${esc(a.id)}">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-                    <span>创建桌面快捷方式</span>
+                    <span>${esc(t('card.menu_shortcut'))}</span>
                   </button>
                   <button class="menu-item" type="button" data-action="clear-cache" data-id="${esc(a.id)}">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                    <span>清理缓存（保登录）</span>
+                    <span>${esc(t('card.menu_clear_cache'))}</span>
                   </button>
                   ${a.running ? `
                   <button class="menu-item" type="button" data-action="stop" data-id="${esc(a.id)}">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-                    <span>关闭独立窗口</span>
+                    <span>${esc(t('card.menu_stop'))}</span>
                   </button>` : ''}
                   <div class="menu-divider"></div>
                   <button class="menu-item danger" type="button" data-action="delete" data-id="${esc(a.id)}" data-label="${esc(a.label)}">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
-                    <span>删除账号与数据</span>
+                    <span>${esc(t('card.menu_delete'))}</span>
                   </button>
                 </div>
               </div>
@@ -515,7 +600,7 @@
             <span class="meta-chip">${esc(browserLabel)}</span>
             <span class="meta-chip">${esc(proxyLabel)}</span>
             <span class="meta-chip">${a.size_mb ?? 0} MB</span>
-            ${tags.map((t) => `<span class="tag-pill">${esc(t)}</span>`).join('')}
+            ${tags.map((tg) => `<span class="tag-pill">${esc(tg)}</span>`).join('')}
           </div>
 
           ${a.notes ? `<div class="card-note" title="${esc(a.notes)}">${esc(a.notes)}</div>` : ''}
@@ -524,22 +609,22 @@
           <div class="card-actions">
             <button class="btn btn-primary" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
-              <span>打开窗口</span>
+              <span>${esc(t('card.open_window'))}</span>
             </button>
-            <button class="btn" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="app" title="以精简桌面应用模式启动">App</button>
-            <button class="btn btn-amber" type="button" data-action="reauth" data-id="${esc(a.id)}" title="直达登录页并自动预填邮箱">⚡ 重登</button>
+            <button class="btn" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="app" title="${esc(t('card.app_mode_title'))}">${esc(t('card.app_mode'))}</button>
+            <button class="btn btn-amber" type="button" data-action="reauth" data-id="${esc(a.id)}" title="${esc(t('card.reauth_title'))}">${esc(t('card.reauth'))}</button>
             ${a.running ? `
-            <button class="btn btn-icon" type="button" data-action="stop" data-id="${esc(a.id)}" title="关闭该运行中窗口">
+            <button class="btn btn-icon" type="button" data-action="stop" data-id="${esc(a.id)}" title="${esc(t('card.stop_title'))}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
             </button>` : ''}
           </div>
 
-          <button class="card-cdp-bar ${a.cdp_port ? 'active' : ''}" type="button" data-action="open-cdp" data-id="${esc(a.id)}" title="为 AI Agent / MCP 开启或查看仅限本机的 CDP 桥接配置">
+          <button class="card-cdp-bar ${a.cdp_port ? 'active' : ''}" type="button" data-action="open-cdp" data-id="${esc(a.id)}" title="${esc(t('card.cdp_bar_title'))}">
             <span class="card-cdp-bar-left">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-              <span>MCP / CDP 桥接</span>
+              <span>${esc(t('card.cdp_bar'))}</span>
             </span>
-            <span class="card-cdp-bar-right">${a.cdp_port ? `● 127.0.0.1:${a.cdp_port}` : '一键接入 →'}</span>
+            <span class="card-cdp-bar-right">${a.cdp_port ? `● 127.0.0.1:${a.cdp_port}` : esc(t('card.cdp_connect'))}</span>
           </button>
         </article>`;
     };
@@ -552,7 +637,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Agent 接入 Page (Unified MCP + Active CDP Accounts)
+     Agent Bridge Page (Unified MCP + Skill + Active CDP Accounts)
      ------------------------------------------------------------------------ */
 
   function renderUnifiedMcpTab(tab) {
@@ -561,7 +646,7 @@
       btn.classList.toggle('active', btn.dataset.unifiedTab === tab);
     });
     $('agentMcpFilename').textContent = UNIFIED_TAB_FILES[tab] || 'mcp.json';
-    $('agentMcpPre').textContent = (unifiedMcpData && unifiedMcpData[tab]) || '（暂无配置模板）';
+    $('agentMcpPre').textContent = (unifiedMcpData && unifiedMcpData[tab]) || t('agent.mcp_empty_snippet');
   }
 
   function renderSkillTab(tab) {
@@ -571,12 +656,10 @@
     });
     const skill = (unifiedMcpData && unifiedMcpData.skill) || {};
     const isLocal = tab === 'local';
-    $('skillTabHint').textContent = isLocal
-      ? '直接从当前本机目录安装 Skill 到 Claude Code / Cursor / Antigravity / Codex。'
-      : '仓库设为 Public 后，其他开发者可直接一行安装。';
+    $('skillTabHint').textContent = isLocal ? t('agent.skill_hint_local') : t('agent.skill_hint_github');
     $('skillCmdFilename').textContent = isLocal ? 'install-local.sh' : 'install-github.sh';
     const cmd = isLocal
-      ? (skill.local_cmd || '正在加载本机安装命令...')
+      ? (skill.local_cmd || t('agent.skill_loading'))
       : (skill.github_cmd || 'npx skills add kyoron2/handoff-browser');
     $('skillCmdPre').textContent = cmd;
   }
@@ -589,9 +672,9 @@
       const data = await api('/api/mcp/unified');
       unifiedMcpData = data;
       const tools = data.tools || [];
-      $('agentMcpTools').innerHTML = tools.map((t) => {
-        const name = typeof t === 'string' ? t : (t && t.name) || '';
-        const desc = typeof t === 'object' && t && t.description ? t.description : '';
+      $('agentMcpTools').innerHTML = tools.map((tool) => {
+        const name = typeof tool === 'string' ? tool : (tool && tool.name) || '';
+        const desc = typeof tool === 'object' && tool && tool.description ? tool.description : '';
         return `<span class="mcp-tool-chip" title="${esc(desc)}">${esc(name)}</span>`;
       }).join('');
       renderUnifiedMcpTab(unifiedMcpTab || 'claude_code');
@@ -601,7 +684,7 @@
     } catch (e) {
       $('agentMcpLoading').style.display = 'none';
       $('agentMcpError').style.display = 'block';
-      $('agentMcpErrorText').textContent = `加载统一 MCP 配置失败：${e.message}`;
+      $('agentMcpErrorText').textContent = t('agent.mcp_load_fail', { msg: e.message });
     }
   }
 
@@ -610,7 +693,7 @@
     if (!wrap) return;
     const active = (state.accounts || []).filter((a) => Boolean(a.cdp_port));
     if (active.length === 0) {
-      wrap.innerHTML = '<div class="import-empty">当前没有已开启 CDP 的独立窗口。可前往「账号」页点击任意卡片底部的「MCP / CDP 桥接」按需开启，或通过统一 MCP 工具 <code>open_account</code> 自动拉起。</div>';
+      wrap.innerHTML = `<div class="import-empty">${t('agent.active_cdp_empty_html')}</div>`;
       return;
     }
     wrap.innerHTML = `<div class="cdp-active-list">${active.map((a) => `
@@ -621,9 +704,9 @@
           <div style="margin-top:4px"><span class="pill-tag cdp">${esc(a.cdp_http || `http://127.0.0.1:${a.cdp_port}`)}</span></div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn btn-sm" type="button" data-agent-copy-http="${esc(a.cdp_http || `http://127.0.0.1:${a.cdp_port}`)}">复制 HTTP</button>
-          <button class="btn btn-sm btn-indigo" type="button" data-agent-open-cdp="${esc(a.id)}">查看配置</button>
-          <button class="btn btn-sm" type="button" data-agent-stop="${esc(a.id)}">关闭窗口</button>
+          <button class="btn btn-sm" type="button" data-agent-copy-http="${esc(a.cdp_http || `http://127.0.0.1:${a.cdp_port}`)}">${esc(t('agent.copy_http'))}</button>
+          <button class="btn btn-sm btn-indigo" type="button" data-agent-open-cdp="${esc(a.id)}">${esc(t('agent.view_config'))}</button>
+          <button class="btn btn-sm" type="button" data-agent-stop="${esc(a.id)}">${esc(t('agent.close_window'))}</button>
         </div>
       </div>`).join('')}</div>`;
   }
@@ -637,19 +720,7 @@
       state = await api('/api/state');
       lastStateFetchMs = Date.now();
 
-      const host = (state.settings.flclash_host || '').trim();
-      const port = (state.settings.flclash_port || '').trim();
-      const proxyConfigured = Boolean(host && port);
-      if (!proxyConfigured) {
-        $('proxyDot').className = 'status-dot';
-        $('proxyStatusText').textContent = '未配置本地代理（直连）';
-      } else {
-        $('proxyDot').className = `status-dot ${state.flclash_online ? 'online' : 'offline'}`;
-        $('proxyStatusText').textContent = state.flclash_online ? `本地代理在线 :${port}` : `代理未连接 :${port}`;
-      }
-
-      $('runningCountText').textContent = `运行中窗口: ${state.running_count}`;
-      $('autostartMiniText').textContent = `自启: ${state.autostart ? '开' : '关'}`;
+      applyDynamicStateTexts();
 
       const sw = $('autostartSwitch');
       if (sw) {
@@ -657,32 +728,9 @@
         sw.setAttribute('aria-checked', String(Boolean(state.autostart)));
       }
 
-      const routerReg = Boolean(state.router_registered);
-      const routerPill = $('routerStatusPill');
-      if (routerPill) {
-        routerPill.textContent = routerReg ? '已注册为系统浏览器选项' : '未注册';
-        routerPill.className = `pill-tag ${routerReg ? 'running' : ''}`;
-      }
       const unregBtn = $('routerUnregisterBtn');
-      if (unregBtn) unregBtn.disabled = !routerReg;
+      if (unregBtn) unregBtn.disabled = !Boolean(state.router_registered);
 
-      const syncConfigured = Boolean(state.sync_configured);
-      const syncPill = $('syncCloudPill');
-      if (syncPill) {
-        syncPill.textContent = syncConfigured ? '已配置' : '未配置';
-        syncPill.className = `pill-tag ${syncConfigured ? 'running' : ''}`;
-      }
-      const syncLastEl = $('syncLastAtText');
-      if (syncLastEl) {
-        const ts = Number(state.sync_last_at || 0);
-        syncLastEl.textContent = ts > 0
-          ? `上次备份：${new Date(ts * 1000).toLocaleString('zh-CN')}`
-          : '上次备份：尚未同步';
-      }
-      const syncPassEl = $('syncPassInput');
-      if (syncPassEl) {
-        syncPassEl.placeholder = state.sync_has_passphrase ? '已安全保存（留空保持不变）' : '输入备份加密密码';
-      }
       syncAutoLocal = state.settings.sync_auto === '1';
       const syncAutoSw = $('syncAutoSwitch');
       if (syncAutoSw) {
@@ -739,21 +787,21 @@
   async function togglePinAccount(id) {
     try {
       const updated = await api(`/api/accounts/${id}/pin`, { method: 'POST', body: JSON.stringify({}) });
-      toast(updated.pinned ? `已置顶「${updated.label}」` : `已取消置顶「${updated.label}」`, 'success');
+      toast(updated.pinned ? t('toast.pinned', { label: updated.label }) : t('toast.unpinned', { label: updated.label }), 'success');
       refreshState();
     } catch (e) {
-      toast('置顶操作失败: ' + e.message, 'error');
+      toast(t('toast.pin_fail', { msg: e.message }), 'error');
     }
   }
 
   async function launchAccount(id, mode, btn = null) {
-    return withButtonBusy(btn, mode === 'app' ? '启动中...' : '正在打开...', async () => {
+    return withButtonBusy(btn, mode === 'app' ? t('common.busy_starting') : t('common.busy_opening'), async () => {
       try {
         const res = await api(`/api/accounts/${id}/launch`, { method: 'POST', body: JSON.stringify({ mode }) });
-        toast(res.message || `已启动独立窗口（代理: ${res.proxy}）`, 'success');
+        toast(res.message || t('toast.launched', { proxy: res.proxy }), 'success');
         refreshState();
       } catch (e) {
-        toast('启动失败: ' + e.message, 'error');
+        toast(t('toast.launch_fail', { msg: e.message }), 'error');
       }
     });
   }
@@ -762,25 +810,25 @@
     return withButtonBusy(btn, null, async () => {
       try {
         const res = await api(`/api/accounts/${id}/stop`, { method: 'POST', body: JSON.stringify({}) });
-        toast(res.stopped ? '已关闭独立窗口' : '该窗口未在运行中', 'info');
+        toast(res.stopped ? t('toast.stopped') : t('toast.not_running'), 'info');
         refreshState();
       } catch (e) {
-        toast('关闭失败: ' + e.message, 'error');
+        toast(t('toast.stop_fail', { msg: e.message }), 'error');
       }
     });
   }
 
   async function reauthAccount(id, btn = null) {
-    return withButtonBusy(btn, '启动中...', async () => {
+    return withButtonBusy(btn, t('common.busy_starting'), async () => {
       try {
         const res = await api(`/api/accounts/${id}/reauth`, { method: 'POST', body: JSON.stringify({}) });
-        let msg = '已打开重登页并预填邮箱';
-        if (res.copied === 'password') msg += `；密码已自动复制（${res.clear_after_sec}秒后清空）`;
-        if (res.has_totp && res.totp) msg += `；当前 2FA: ${formatTotp(res.totp.code)}`;
+        let msg = t('toast.reauth_ok');
+        if (res.copied === 'password') msg += t('toast.reauth_pass', { sec: res.clear_after_sec });
+        if (res.has_totp && res.totp) msg += t('toast.reauth_totp', { code: formatTotp(res.totp.code) });
         toast(msg, 'success');
         refreshState();
       } catch (e) {
-        toast('重登失败: ' + e.message, 'error');
+        toast(t('toast.reauth_fail', { msg: e.message }), 'error');
       }
     });
   }
@@ -788,8 +836,8 @@
   async function copyAccountSecret(id, field) {
     try {
       const res = await api(`/api/accounts/${id}/copy`, { method: 'POST', body: JSON.stringify({ field }) });
-      const labelMap = { password: '密码', totp: '2FA 验证码', backup_codes: '备用恢复码', extra_keys: '零散密钥', email: '邮箱' };
-      toast(`已复制${labelMap[field] || '内容'}（${res.clear_after_sec} 秒后自动清空剪贴板）`, 'success');
+      const fieldLabel = t(`field.${field}`) !== `field.${field}` ? t(`field.${field}`) : t('field.default');
+      toast(t('toast.secret_copied', { field: fieldLabel, sec: res.clear_after_sec }), 'success');
     } catch (e) {
       toast(e.message, 'error');
     }
@@ -798,7 +846,7 @@
   async function createShortcut(id) {
     try {
       const res = await api(`/api/accounts/${id}/shortcut`, { method: 'POST', body: JSON.stringify({ app_mode: false }) });
-      toast('已创建桌面快捷方式: ' + res.path, 'success');
+      toast(t('toast.shortcut_ok', { path: res.path }), 'success');
     } catch (e) {
       toast(e.message, 'error');
     }
@@ -807,7 +855,7 @@
   async function clearCache(id) {
     try {
       const res = await api(`/api/accounts/${id}/clear-cache`, { method: 'POST', body: JSON.stringify({}) });
-      toast(`已清理缓存，释放 ${res.freed_mb} MB（登录态完整保留）`, 'success');
+      toast(t('toast.cache_cleared', { mb: res.freed_mb }), 'success');
       refreshState();
     } catch (e) {
       toast(e.message, 'error');
@@ -815,11 +863,11 @@
   }
 
   async function deleteAccount(id, label) {
-    if (!confirm(`确定删除账号「${label}」吗？\n确认后会同时彻底删除该账号的本地独立窗口数据目录。`)) return;
+    if (!confirm(t('confirm.delete', { label }))) return;
     try {
       await api(`/api/accounts/${id}?wipe=1`, { method: 'DELETE' });
       if (drawerAccountId === id) closeDrawer();
-      toast('已删除账号及独立窗口数据', 'success');
+      toast(t('toast.deleted'), 'success');
       refreshState();
     } catch (e) {
       toast(e.message, 'error');
@@ -860,7 +908,7 @@
 
   async function loadSecretsIntoDrawer(accId) {
     const wrap = $('secretsContent');
-    wrap.innerHTML = '<div style="color:var(--text-muted);font-size:13px;padding:12px 0">正在解密本机密钥箱...</div>';
+    wrap.innerHTML = `<div style="color:var(--text-muted);font-size:13px;padding:12px 0">${esc(t('drawer.secrets_loading'))}</div>`;
     revealedPassword = false;
     try {
       const s = await api(`/api/accounts/${accId}/secrets`);
@@ -869,47 +917,47 @@
       wrap.innerHTML = `
         <div class="secret-card">
           <div class="secret-card-head">
-            <span class="secret-card-label">账号邮箱 / 用户名</span>
-            <button class="btn btn-sm" type="button" data-drawer-copy="email">复制</button>
+            <span class="secret-card-label">${esc(t('drawer.secrets_email'))}</span>
+            <button class="btn btn-sm" type="button" data-drawer-copy="email">${esc(t('card.copy'))}</button>
           </div>
           <div class="secret-value">${esc(s.email)}</div>
         </div>
 
         <div class="secret-card">
           <div class="secret-card-head">
-            <span class="secret-card-label">登录密码（本机加密保存）</span>
+            <span class="secret-card-label">${esc(t('drawer.secrets_pass'))}</span>
             <div style="display:flex;gap:6px">
-              ${hasPass ? '<button class="btn btn-sm" type="button" id="togglePassVisBtn">显示</button>' : ''}
-              ${hasPass ? '<button class="btn btn-sm" type="button" data-drawer-copy="password">复制</button>' : ''}
+              ${hasPass ? `<button class="btn btn-sm" type="button" id="togglePassVisBtn">${esc(t('drawer.show'))}</button>` : ''}
+              ${hasPass ? `<button class="btn btn-sm" type="button" data-drawer-copy="password">${esc(t('card.copy'))}</button>` : ''}
             </div>
           </div>
-          <div class="secret-value ${hasPass ? 'masked' : ''}" id="secretPassValue">${hasPass ? '••••••••••••' : '（未保存密码，可切到编辑页补充）'}</div>
+          <div class="secret-value ${hasPass ? 'masked' : ''}" id="secretPassValue">${hasPass ? '••••••••••••' : esc(t('drawer.secrets_pass_empty'))}</div>
         </div>
 
         <div class="secret-card">
           <div class="secret-card-head">
-            <span class="secret-card-label">2FA 实时动态验证码</span>
-            ${hasTotp ? '<button class="btn btn-sm" type="button" data-drawer-copy="totp">复制</button>' : ''}
+            <span class="secret-card-label">${esc(t('drawer.secrets_totp'))}</span>
+            ${hasTotp ? `<button class="btn btn-sm" type="button" data-drawer-copy="totp">${esc(t('card.copy'))}</button>` : ''}
           </div>
           <div class="secret-value" style="font-size:18px;font-weight:700;color:var(--accent)">
-            ${hasTotp ? `${esc(formatTotp(s.totp.code))} <span style="font-size:12px;font-weight:500;color:var(--text-muted)">（剩余 ${s.totp.remaining}s）</span>` : '<span style="font-size:13px;font-weight:400;color:var(--text-muted)">（未配置 2FA 密钥）</span>'}
+            ${hasTotp ? `${esc(formatTotp(s.totp.code))} <span style="font-size:12px;font-weight:500;color:var(--text-muted)">${esc(t('drawer.secrets_totp_rem', { sec: s.totp.remaining }))}</span>` : `<span style="font-size:13px;font-weight:400;color:var(--text-muted)">${esc(t('drawer.secrets_totp_empty'))}</span>`}
           </div>
         </div>
 
         <div class="secret-card">
           <div class="secret-card-head">
-            <span class="secret-card-label">备用恢复码</span>
-            ${s.backup_codes ? '<button class="btn btn-sm" type="button" data-drawer-copy="backup_codes">复制</button>' : ''}
+            <span class="secret-card-label">${esc(t('drawer.secrets_backup'))}</span>
+            ${s.backup_codes ? `<button class="btn btn-sm" type="button" data-drawer-copy="backup_codes">${esc(t('card.copy'))}</button>` : ''}
           </div>
-          ${s.backup_codes ? `<pre class="secret-pre">${esc(s.backup_codes)}</pre>` : '<div style="font-size:12.5px;color:var(--text-muted)">（空）</div>'}
+          ${s.backup_codes ? `<pre class="secret-pre">${esc(s.backup_codes)}</pre>` : `<div style="font-size:12.5px;color:var(--text-muted)">${esc(t('drawer.secrets_empty'))}</div>`}
         </div>
 
         <div class="secret-card">
           <div class="secret-card-head">
-            <span class="secret-card-label">其他零散密钥 / API Key / 辅助信息</span>
-            ${s.extra_keys ? '<button class="btn btn-sm" type="button" data-drawer-copy="extra_keys">复制</button>' : ''}
+            <span class="secret-card-label">${esc(t('drawer.secrets_extra'))}</span>
+            ${s.extra_keys ? `<button class="btn btn-sm" type="button" data-drawer-copy="extra_keys">${esc(t('card.copy'))}</button>` : ''}
           </div>
-          ${s.extra_keys ? `<pre class="secret-pre">${esc(s.extra_keys)}</pre>` : '<div style="font-size:12.5px;color:var(--text-muted)">（空）</div>'}
+          ${s.extra_keys ? `<pre class="secret-pre">${esc(s.extra_keys)}</pre>` : `<div style="font-size:12.5px;color:var(--text-muted)">${esc(t('drawer.secrets_empty'))}</div>`}
         </div>`;
 
       const toggleBtn = $('togglePassVisBtn');
@@ -919,14 +967,14 @@
           const valEl = $('secretPassValue');
           valEl.textContent = revealedPassword ? s.password : '••••••••••••';
           valEl.classList.toggle('masked', !revealedPassword);
-          toggleBtn.textContent = revealedPassword ? '隐藏' : '显示';
+          toggleBtn.textContent = revealedPassword ? t('drawer.hide') : t('drawer.show');
         });
       }
       wrap.querySelectorAll('[data-drawer-copy]').forEach((btn) => {
         btn.addEventListener('click', () => copyAccountSecret(accId, btn.dataset.drawerCopy));
       });
     } catch (e) {
-      wrap.innerHTML = `<div style="color:var(--rose);font-size:13px">读取密钥失败：${esc(e.message)}</div>`;
+      wrap.innerHTML = `<div style="color:var(--rose);font-size:13px">${esc(t('drawer.secrets_fail', { msg: e.message }))}</div>`;
     }
   }
 
@@ -935,8 +983,8 @@
     const isCreate = !acc;
 
     $('drawerTabs').style.display = isCreate ? 'none' : 'flex';
-    $('drawerTitle').textContent = isCreate ? '手动录入账号' : acc.label;
-    $('drawerSubtitle').textContent = isCreate ? '保存后自动创建独立窗口与本机加密记录' : acc.email;
+    $('drawerTitle').textContent = isCreate ? t('drawer.create_title') : acc.label;
+    $('drawerSubtitle').textContent = isCreate ? t('drawer.create_sub') : acc.email;
     $('drawerAvatar').textContent = (acc ? acc.label : '+')[0].toUpperCase();
     $('drawerAvatar').style.background = acc ? (acc.color || '#2563eb') : '#2563eb';
 
@@ -979,20 +1027,20 @@
     try {
       if (id) {
         await api(`/api/accounts/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
-        toast('账号资料与密钥已更新', 'success');
+        toast(t('toast.account_updated'), 'success');
       } else {
         await api('/api/accounts', { method: 'POST', body: JSON.stringify(payload) });
-        toast('账号已添加并创建独立窗口', 'success');
+        toast(t('toast.account_created'), 'success');
       }
       closeDrawer();
       refreshState();
     } catch (e) {
-      toast('保存失败: ' + e.message, 'error');
+      toast(t('toast.save_fail', { msg: e.message }), 'error');
     }
   }
 
   /* ------------------------------------------------------------------------
-     Per-Account MCP / CDP Bridge Modal
+     Per-Account MCP / CDP Bridge Modal (Instant Cache + Background Refresh)
      ------------------------------------------------------------------------ */
 
   function renderCdpSnippetTab(tab) {
@@ -1002,20 +1050,20 @@
     });
     const snippets = (cdpData && cdpData.snippets) || {};
     $('cdpSnippetFilename').textContent = CDP_TAB_FILES[tab] || 'config.txt';
-    $('cdpSnippetPre').textContent = snippets[tab] || '（暂无该客户端配置模板）';
+    $('cdpSnippetPre').textContent = snippets[tab] || t('agent.mcp_empty_snippet');
   }
-
-  const cdpModalCache = {};
 
   function applyCdpReadyView(res) {
     cdpData = res;
     $('cdpLoadingBox').style.display = 'none';
     $('cdpErrorBox').style.display = 'none';
     $('cdpReadyBox').style.display = 'block';
-    $('cdpStatusMessage').textContent = res.message || `CDP / MCP 桥接已就绪 (127.0.0.1:${res.cdp_port})`;
+    $('cdpStatusMessage').textContent = I18n.getLang() === 'en'
+      ? t('cdp.ready_default', { port: res.cdp_port })
+      : (res.message || t('cdp.ready_default', { port: res.cdp_port }));
     $('cdpPortBadge').textContent = `127.0.0.1:${res.cdp_port}`;
     $('cdpHttpVal').textContent = res.cdp_http || '';
-    $('cdpWsVal').textContent = res.cdp_ws || '（WebSocket URL 暂不可用）';
+    $('cdpWsVal').textContent = res.cdp_ws || t('cdp.ws_unavailable');
     renderCdpSnippetTab(cdpActiveTab || 'claude_code');
   }
 
@@ -1024,7 +1072,7 @@
     cdpAccountId = accId;
     cdpData = null;
 
-    $('cdpModalTitle').textContent = `MCP / CDP 桥接 · ${acc ? acc.label : accId}`;
+    $('cdpModalTitle').textContent = t('cdp.title_with_label', { label: acc ? acc.label : accId });
     $('cdpErrorBox').style.display = 'none';
 
     const activePort = acc && acc.cdp_port ? Number(acc.cdp_port) : 0;
@@ -1037,8 +1085,8 @@
       const loadingTitle = $('cdpLoadingTitle');
       if (loadingTitle) {
         loadingTitle.textContent = activePort
-          ? `正在读取已就绪的 CDP / MCP 桥接 (127.0.0.1:${activePort})...`
-          : '正在启动仅限本机的 CDP / MCP 调试端口...';
+          ? t('cdp.loading_reading', { port: activePort })
+          : t('cdp.loading_starting');
       }
       $('cdpLoadingBox').style.display = 'flex';
       $('cdpReadyBox').style.display = 'none';
@@ -1061,7 +1109,7 @@
       $('cdpLoadingBox').style.display = 'none';
       $('cdpReadyBox').style.display = 'none';
       $('cdpErrorBox').style.display = 'block';
-      $('cdpErrorText').textContent = `启动 CDP 桥接失败：${e.message}`;
+      $('cdpErrorText').textContent = t('cdp.fail', { msg: e.message });
     }
   }
 
@@ -1080,22 +1128,22 @@
     const profiles = (info && info.profiles) || [];
 
     const statusBadge = !installed
-      ? '<span class="pill-tag">未检测到</span>'
+      ? `<span class="pill-tag">${esc(t('import.not_detected'))}</span>`
       : running
-        ? '<span class="pill-tag hot">主浏览器运行中</span>'
-        : '<span class="pill-tag running">未运行 · 可完整复制</span>';
+        ? `<span class="pill-tag hot">${esc(t('import.browser_running'))}</span>`
+        : `<span class="pill-tag running">${esc(t('import.browser_idle'))}</span>`;
 
     const warningHtml = installed && running ? `
       <div class="import-warning">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
-        <span>检测到主 ${esc(title)} 正在运行：为避免 Cookies 文件被占用导致登录态未完整复制，建议先关闭主浏览器几秒再点「一键导入」（绝不会修改原浏览器数据）。</span>
+        <span>${esc(t('import.running_warn', { browser: title }))}</span>
       </div>` : '';
 
     let bodyHtml = '';
     if (!installed) {
-      bodyHtml = `<div class="import-empty">未在默认目录检测到 ${esc(title)} 用户数据。</div>`;
+      bodyHtml = `<div class="import-empty">${esc(t('import.not_installed', { browser: title }))}</div>`;
     } else if (profiles.length === 0) {
-      bodyHtml = `<div class="import-empty">未扫描到可导入的配置文件。</div>`;
+      bodyHtml = `<div class="import-empty">${esc(t('import.no_profiles'))}</div>`;
     } else {
       bodyHtml = `<div class="import-list">${profiles.map((p) => {
         const email = p.google_email || p.account_name || '';
@@ -1107,18 +1155,18 @@
                 <span class="import-profile-name">${esc(p.display_name || p.profile_dir)}</span>
                 <span class="meta-chip mono">${esc(p.profile_dir)}</span>
                 <span class="meta-chip">${p.size_mb ?? 0} MB</span>
-                ${p.has_cookies ? '<span class="meta-chip">含 Cookies</span>' : ''}
+                ${p.has_cookies ? `<span class="meta-chip">${esc(t('import.has_cookies'))}</span>` : ''}
               </div>
-              <div class="import-profile-email">${email ? esc(email) : '未检测到已登录邮箱（仍可直接导入）'}</div>
+              <div class="import-profile-email">${email ? esc(email) : esc(t('import.no_email'))}</div>
             </div>
             <div class="import-profile-actions">
-              <input class="input import-alias-input" type="text" value="${esc(defaultAlias)}" placeholder="账号别名" aria-label="账号别名" />
+              <input class="input import-alias-input" type="text" value="${esc(defaultAlias)}" placeholder="${esc(t('import.alias_ph'))}" aria-label="${esc(t('import.alias_ph'))}" />
               <button class="btn btn-primary btn-sm" type="button"
                 data-import-clone="1"
                 data-browser="${esc(browserKey)}"
                 data-profile-dir="${esc(p.profile_dir)}"
                 data-email="${esc(p.google_email || p.account_name || '')}">
-                一键导入
+                ${esc(t('import.clone_btn'))}
               </button>
             </div>
           </div>`;
@@ -1130,13 +1178,20 @@
         <div class="import-section-head">
           <div class="import-browser-title">
             <span>${esc(title)}</span>
-            <span class="pill-tag">${profiles.length} 个配置</span>
+            <span class="pill-tag">${esc(t('import.profile_count', { count: profiles.length }))}</span>
           </div>
           ${statusBadge}
         </div>
         ${warningHtml}
         ${bodyHtml}
       </div>`;
+  }
+
+  function renderImportScanContent(data) {
+    const browsers = (data && data.browsers) || {};
+    $('importContent').innerHTML =
+      renderImportBrowserSection('edge', 'Microsoft Edge', browsers.edge) +
+      renderImportBrowserSection('chrome', 'Google Chrome', browsers.chrome);
   }
 
   async function scanLocalProfiles() {
@@ -1147,16 +1202,14 @@
 
     try {
       const data = await api('/api/import/scan');
-      const browsers = data.browsers || {};
-      $('importContent').innerHTML =
-        renderImportBrowserSection('edge', 'Microsoft Edge', browsers.edge) +
-        renderImportBrowserSection('chrome', 'Google Chrome', browsers.chrome);
+      lastImportScanData = data;
+      renderImportScanContent(data);
       $('importLoadingBox').style.display = 'none';
       $('importContent').style.display = 'block';
     } catch (e) {
       $('importLoadingBox').style.display = 'none';
       $('importErrorBox').style.display = 'block';
-      $('importErrorText').textContent = `扫描本机浏览器失败：${e.message}`;
+      $('importErrorText').textContent = t('import.scan_fail', { msg: e.message });
     }
   }
 
@@ -1178,7 +1231,7 @@
     const label = aliasInput ? aliasInput.value.trim() : '';
 
     let importedOk = false;
-    await withButtonBusy(btn, '导入中...', async () => {
+    await withButtonBusy(btn, t('common.busy_importing'), async () => {
       try {
         const res = await api('/api/import/clone', {
           method: 'POST',
@@ -1193,18 +1246,18 @@
         const accLabel = (res.account && res.account.label) || label || profileDir;
         if (res.warning) {
           $('importResultNotice').style.display = 'flex';
-          $('importResultNotice').textContent = `⚠️ 「${accLabel}」已导入，但有提示：${res.warning}`;
-          toast(`已导入「${accLabel}」：${res.warning}`, 'info');
+          $('importResultNotice').textContent = `⚠️ ${t('toast.import_warn', { label: accLabel, warn: res.warning })}`;
+          toast(t('toast.import_warn', { label: accLabel, warn: res.warning }), 'info');
         } else {
-          toast(`已导入「${accLabel}」（Cookies 已完整复制，${res.size_mb ?? 0} MB）`, 'success');
+          toast(t('toast.import_ok', { label: accLabel, mb: res.size_mb ?? 0 }), 'success');
         }
         refreshState();
       } catch (e) {
-        toast('导入失败: ' + e.message, 'error');
+        toast(t('toast.import_fail', { msg: e.message }), 'error');
       }
     });
     if (importedOk && btn.isConnected) {
-      btn.textContent = '✓ 已导入';
+      btn.textContent = t('import.cloned_btn');
     }
   }
 
@@ -1265,7 +1318,7 @@
 
   async function launchOfficialLoginWindow(btn) {
     const startUrl = ($('olStartUrl').value || '').trim() || 'about:blank';
-    return withButtonBusy(btn, '正在打开...', async () => {
+    return withButtonBusy(btn, t('common.busy_opening'), async () => {
       try {
         const res = await api('/api/official-login/start', {
           method: 'POST',
@@ -1279,8 +1332,8 @@
         $('olStatusBox').style.display = 'flex';
         $('olStatusBox').className = 'ol-status-box';
         $('olSpinner').style.display = 'block';
-        $('olStatusTitle').textContent = `已打开独立 ${olBrowser.toUpperCase()} 窗口（代理: ${res.proxy}）`;
-        $('olStatusSub').textContent = '请在弹出窗口自由访问并登录任意网站（登录阶段零 CDP，兼容 Passkey / 2FA）。登录完成后点击下方「我已登录完成，保存会话」。';
+        $('olStatusTitle').textContent = t('ol.status_opened', { browser: olBrowser.toUpperCase(), proxy: res.proxy });
+        $('olStatusSub').textContent = t('ol.status_opened_sub');
         $('olLaunchBtn').style.display = 'none';
         $('olFinishBtn').style.display = '';
         setStepperState(2);
@@ -1288,7 +1341,7 @@
         clearInterval(olPollTimer);
         olPollTimer = setInterval(pollOfficialLogin, 2000);
       } catch (e) {
-        toast('启动独立窗口失败: ' + e.message, 'error');
+        toast(t('toast.ol_start_fail', { msg: e.message }), 'error');
       }
     });
   }
@@ -1304,13 +1357,13 @@
         }
         $('olStatusBox').className = 'ol-status-box detected';
         $('olSpinner').style.display = 'none';
-        $('olStatusTitle').textContent = `已检测到登录账号：${info.email}`;
-        $('olStatusSub').textContent = '已自动预填上方信息，确认名称、网址与标签无误后，请点击右下角「我已登录完成，保存会话」。';
+        $('olStatusTitle').textContent = t('ol.status_detected', { email: info.email });
+        $('olStatusSub').textContent = t('ol.status_detected_sub');
         setStepperState(3);
       } else if (info.has_session) {
         $('olStatusBox').className = 'ol-status-box session';
-        $('olStatusTitle').textContent = '已检测到新会话写入';
-        $('olStatusSub').textContent = '如果窗口里已经登录完成，点击右下角「我已登录完成，保存会话」即可落盘保存。';
+        $('olStatusTitle').textContent = t('ol.status_session');
+        $('olStatusSub').textContent = t('ol.status_session_sub');
       }
     } catch (e) {
       console.error('pollOfficialLogin error:', e);
@@ -1325,7 +1378,7 @@
     const appUrl = rawStartUrl && rawStartUrl !== 'about:blank' ? rawStartUrl : 'about:blank';
     const tags = parseTagsInput($('olTags').value);
 
-    return withButtonBusy(btn, '保存中...', async () => {
+    return withButtonBusy(btn, t('common.busy_saving'), async () => {
       try {
         const acc = await api('/api/official-login/finish', {
           method: 'POST',
@@ -1340,10 +1393,10 @@
         });
         olProfileId = null;
         $('officialLoginModal').classList.remove('open');
-        toast(`已保存独立窗口会话：${acc.label}`, 'success');
+        toast(t('toast.ol_saved', { label: acc.label }), 'success');
         refreshState();
       } catch (e) {
-        toast('保存失败: ' + e.message, 'error');
+        toast(t('toast.save_fail', { msg: e.message }), 'error');
       }
     });
   }
@@ -1377,7 +1430,7 @@
     const wrap = $('flclashAssignmentsList');
     if (!wrap) return;
     if (!assignments || assignments.length === 0) {
-      wrap.innerHTML = '<div class="import-empty">当前还没有账号，添加账号后即可自动分配独立本地端口。</div>';
+      wrap.innerHTML = `<div class="import-empty">${esc(t('settings.multi_empty'))}</div>`;
       return;
     }
     wrap.innerHTML = assignments.map((item) => `
@@ -1406,7 +1459,7 @@
 
   async function assignFlclashMultiPorts(btn) {
     const basePort = parseInt($('multiBasePort').value || '17890', 10) || 17890;
-    return withButtonBusy(btn, '分配中...', async () => {
+    return withButtonBusy(btn, t('common.busy_assigning'), async () => {
       try {
         const res = await api('/api/flclash/assign-ports', {
           method: 'POST',
@@ -1418,10 +1471,10 @@
         $('flclashMultiJsPre').textContent = flclashRules.multiport_js;
         $('flclashMultiYamlPre').textContent = flclashRules.multiport_yaml;
         renderFlclashAssignments(flclashRules.assignments);
-        toast(res.message || `已为 ${(res.assignments || []).length} 个账号分配独立端口`, 'success');
+        toast(t('toast.ports_assigned', { count: (res.assignments || []).length }), 'success');
         refreshState();
       } catch (e) {
-        toast('分配失败: ' + e.message, 'error');
+        toast(t('toast.assign_fail', { msg: e.message }), 'error');
       }
     });
   }
@@ -1439,14 +1492,14 @@
       });
       await loadFlclashRules();
       await refreshState();
-      toast('代理与规则设置已保存', 'success');
+      toast(t('toast.proxy_saved'), 'success');
     } catch (e) {
       toast(e.message, 'error');
     }
   }
 
   async function probeExitIp() {
-    toast('正在检测当前代理出口 IP...');
+    toast(t('toast.probing_ip'));
     const chip = $('sidebarExitIp');
     const panelRes = $('flclashProbeResult');
     try {
@@ -1456,14 +1509,14 @@
         chip.innerHTML = `<strong>${esc(res.ip)}</strong><br>${esc(loc)} · ${esc(res.isp || '')}`;
         chip.classList.add('visible');
         panelRes.className = 'probe-result visible';
-        panelRes.innerHTML = `<span><strong>当前出口 IP：</strong><code>${esc(res.ip)}</code> · ${esc(loc)}</span><span>${esc(res.isp || '')}</span>`;
-        toast(`出口 IP: ${res.ip} (${loc})`, 'success');
+        panelRes.innerHTML = `<span><strong>${esc(t('toast.probe_banner'))}</strong><code>${esc(res.ip)}</code> · ${esc(loc)}</span><span>${esc(res.isp || '')}</span>`;
+        toast(t('toast.probe_ok', { ip: res.ip, loc }), 'success');
       } else {
-        chip.textContent = res.error || '出口检测失败';
+        chip.textContent = res.error || t('toast.probe_fail');
         chip.classList.add('visible');
         panelRes.className = 'probe-result visible error';
-        panelRes.textContent = res.error || '出口检测失败，请确认本地代理已开启';
-        toast(res.error || '出口检测失败', 'error');
+        panelRes.textContent = res.error || t('toast.probe_fail');
+        toast(res.error || t('toast.probe_fail'), 'error');
       }
     } catch (e) {
       toast(e.message, 'error');
@@ -1480,7 +1533,7 @@
         }),
       });
       await refreshState();
-      toast('常规设置已保存', 'success');
+      toast(t('toast.general_saved'), 'success');
     } catch (e) {
       toast(e.message, 'error');
     }
@@ -1496,55 +1549,55 @@
         }),
       });
       await refreshState();
-      toast('链接选号规则已保存', 'success');
+      toast(t('toast.router_saved'), 'success');
     } catch (e) {
-      toast('保存失败: ' + e.message, 'error');
+      toast(t('toast.save_fail', { msg: e.message }), 'error');
     }
   }
 
   async function registerRouter(btn) {
-    return withButtonBusy(btn, '注册中...', async () => {
+    return withButtonBusy(btn, t('common.busy_registering'), async () => {
       try {
-        const res = await api('/api/router/register', {
+        await api('/api/router/register', {
           method: 'POST',
           body: JSON.stringify({ open_settings: true }),
         });
-        toast(res.message || '已注册为系统浏览器选项，请在默认应用中选择 Handoff', 'success');
+        toast(t('toast.router_registered'), 'success');
         refreshState();
       } catch (e) {
-        toast('注册失败: ' + e.message, 'error');
+        toast(t('toast.router_reg_fail', { msg: e.message }), 'error');
       }
     });
   }
 
   async function unregisterRouter(btn) {
-    return withButtonBusy(btn, '取消中...', async () => {
+    return withButtonBusy(btn, t('common.busy_unregistering'), async () => {
       try {
-        const res = await api('/api/router/unregister', { method: 'POST', body: JSON.stringify({}) });
-        toast(res.message || '已取消系统浏览器注册', 'info');
+        await api('/api/router/unregister', { method: 'POST', body: JSON.stringify({}) });
+        toast(t('toast.router_unregistered'), 'info');
         refreshState();
       } catch (e) {
-        toast('取消注册失败: ' + e.message, 'error');
+        toast(t('toast.router_unreg_fail', { msg: e.message }), 'error');
       }
     });
   }
 
   async function openRouterSettings() {
     try {
-      const res = await api('/api/router/open-settings', { method: 'POST', body: JSON.stringify({}) });
-      toast(res.message || '已打开 Windows 默认应用设置', 'success');
+      await api('/api/router/open-settings', { method: 'POST', body: JSON.stringify({}) });
+      toast(t('toast.router_settings_opened'), 'success');
     } catch (e) {
       toast(e.message, 'error');
     }
   }
 
   async function testRouterPopup(btn) {
-    return withButtonBusy(btn, '弹出中...', async () => {
+    return withButtonBusy(btn, t('common.busy_popping'), async () => {
       try {
-        const res = await api('/api/router/test', { method: 'POST', body: JSON.stringify({}) });
-        toast(res.message || '已弹出选号浮窗预览', 'success');
+        await api('/api/router/test', { method: 'POST', body: JSON.stringify({}) });
+        toast(t('toast.router_test_ok'), 'success');
       } catch (e) {
-        toast('启动测试浮窗失败: ' + e.message, 'error');
+        toast(t('toast.router_test_fail', { msg: e.message }), 'error');
       }
     });
   }
@@ -1555,14 +1608,14 @@
     const payload = { sync_folder: folder, sync_auto: syncAutoLocal };
     if (passphrase !== '') payload.passphrase = passphrase;
 
-    return withButtonBusy(btn, '保存中...', async () => {
+    return withButtonBusy(btn, t('common.busy_saving'), async () => {
       try {
-        const res = await api('/api/sync/config', { method: 'POST', body: JSON.stringify(payload) });
+        await api('/api/sync/config', { method: 'POST', body: JSON.stringify(payload) });
         $('syncPassInput').value = '';
-        toast(res.message || '云盘自动备份配置已保存', 'success');
+        toast(t('toast.sync_saved'), 'success');
         refreshState();
       } catch (e) {
-        toast('保存失败: ' + e.message, 'error');
+        toast(t('toast.save_fail', { msg: e.message }), 'error');
       }
     });
   }
@@ -1574,13 +1627,13 @@
     if (folder) payload.sync_folder = folder;
     if (passphrase) payload.passphrase = passphrase;
 
-    return withButtonBusy(btn, '备份中...', async () => {
+    return withButtonBusy(btn, t('common.busy_pushing'), async () => {
       try {
         const res = await api('/api/sync/push', { method: 'POST', body: JSON.stringify(payload) });
-        toast(res.message || `已备份 ${res.accounts_count ?? 0} 个账号到目录`, 'success');
+        toast(t('toast.sync_pushed', { count: res.accounts_count ?? 0 }), 'success');
         refreshState();
       } catch (e) {
-        toast('备份失败: ' + e.message, 'error');
+        toast(t('toast.sync_push_fail', { msg: e.message }), 'error');
       }
     });
   }
@@ -1592,13 +1645,13 @@
     if (folder) payload.sync_folder = folder;
     if (passphrase) payload.passphrase = passphrase;
 
-    return withButtonBusy(btn, '恢复中...', async () => {
+    return withButtonBusy(btn, t('common.busy_pulling'), async () => {
       try {
         const res = await api('/api/sync/pull', { method: 'POST', body: JSON.stringify(payload) });
-        toast(res.message || `已合并备份数据：新增 ${res.imported ?? 0}，更新 ${res.updated ?? 0}`, 'success');
+        toast(t('toast.sync_pulled', { imported: res.imported ?? 0, updated: res.updated ?? 0 }), 'success');
         refreshState();
       } catch (e) {
-        toast('恢复失败: ' + e.message, 'error');
+        toast(t('toast.sync_pull_fail', { msg: e.message }), 'error');
       }
     });
   }
@@ -1610,8 +1663,8 @@
       const sw = $('autostartSwitch');
       sw.classList.toggle('on', state.autostart);
       sw.setAttribute('aria-checked', String(state.autostart));
-      $('autostartMiniText').textContent = `自启: ${state.autostart ? '开' : '关'}`;
-      toast(state.autostart ? '已开启 Windows 开机静默自启' : '已关闭开机自启', 'success');
+      $('autostartMiniText').textContent = state.autostart ? t('sidebar.autostart_on') : t('sidebar.autostart_off');
+      toast(state.autostart ? t('toast.autostart_on') : t('toast.autostart_off'), 'success');
     } catch (e) {
       toast(e.message, 'error');
     }
@@ -1619,7 +1672,7 @@
 
   async function exportVault() {
     const passphrase = $('vaultPass').value;
-    if (passphrase.length < 6) return toast('请先输入至少 6 位的备份密码', 'error');
+    if (passphrase.length < 6) return toast(t('toast.pass_too_short'), 'error');
     try {
       const bundle = await api('/api/vault/export', { method: 'POST', body: JSON.stringify({ passphrase }) });
       const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
@@ -1628,7 +1681,7 @@
       a.download = `handoff_backup_${new Date().toISOString().slice(0, 10)}.ghub`;
       a.click();
       URL.revokeObjectURL(a.href);
-      toast('已导出加密备份文件', 'success');
+      toast(t('toast.exported'), 'success');
     } catch (e) {
       toast(e.message, 'error');
     }
@@ -1639,15 +1692,15 @@
     evt.target.value = '';
     if (!file) return;
     const passphrase = $('vaultPass').value;
-    if (!passphrase) return toast('请先在上方输入导出时设置的备份密码', 'error');
+    if (!passphrase) return toast(t('toast.need_pass'), 'error');
     try {
       const text = await file.text();
       const bundle = JSON.parse(text);
       const res = await api('/api/vault/import', { method: 'POST', body: JSON.stringify({ bundle, passphrase }) });
-      toast(`恢复成功：新增 ${res.imported} 个，更新 ${res.updated} 个账号`, 'success');
+      toast(t('toast.imported_vault', { imported: res.imported, updated: res.updated }), 'success');
       refreshState();
     } catch (e) {
-      toast('恢复失败: ' + e.message, 'error');
+      toast(t('toast.import_vault_fail', { msg: e.message }), 'error');
     }
   }
 
@@ -1683,7 +1736,9 @@
       const targetId = wrap.dataset.tagTarget;
       wrap.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-add-tag]');
-        if (btn) appendTagToInput(targetId, btn.dataset.addTag);
+        if (!btn) return;
+        const tag = btn.dataset.addTagKey ? t(btn.dataset.addTagKey) : btn.dataset.addTag;
+        appendTagToInput(targetId, tag);
       });
     });
 
@@ -1715,7 +1770,7 @@
       if (action === 'stop') return stopAccount(id, btn);
       if (action === 'open-cdp') return openCdpModal(id);
       if (action === 'copy-secret') return copyAccountSecret(id, btn.dataset.field);
-      if (action === 'copy-email') return copyPlainText(btn.dataset.email, '已复制邮箱');
+      if (action === 'copy-email') return copyPlainText(btn.dataset.email, t('toast.copied_email'));
       if (action === 'shortcut') return createShortcut(id);
       if (action === 'clear-cache') return clearCache(id);
       if (action === 'delete') return deleteAccount(id, btn.dataset.label || '');
@@ -1793,24 +1848,24 @@
       btn.addEventListener('click', () => renderCdpSnippetTab(btn.dataset.cdpTab));
     });
     $('copyCdpHttpBtn').addEventListener('click', (e) => {
-      if (cdpData && cdpData.cdp_http) copyPlainText(cdpData.cdp_http, '已复制 CDP HTTP Endpoint', e.currentTarget);
+      if (cdpData && cdpData.cdp_http) copyPlainText(cdpData.cdp_http, t('toast.copied_http'), e.currentTarget);
     });
     $('copyCdpWsBtn').addEventListener('click', (e) => {
-      if (cdpData && cdpData.cdp_ws) copyPlainText(cdpData.cdp_ws, '已复制 WebSocket Debugger URL', e.currentTarget);
+      if (cdpData && cdpData.cdp_ws) copyPlainText(cdpData.cdp_ws, t('toast.copied_ws'), e.currentTarget);
     });
     $('copyCdpSnippetBtn').addEventListener('click', (e) => {
       const txt = (cdpData && cdpData.snippets && cdpData.snippets[cdpActiveTab]) || '';
-      if (txt) copyPlainText(txt, '已复制 MCP / Agent 配置', e.currentTarget);
+      if (txt) copyPlainText(txt, t('toast.copied_mcp'), e.currentTarget);
     });
 
-    // Agent 接入 View controls
+    // Agent Bridge View controls
     $('agentRefreshMcpBtn').addEventListener('click', loadUnifiedMcp);
     document.querySelectorAll('[data-unified-tab]').forEach((btn) => {
       btn.addEventListener('click', () => renderUnifiedMcpTab(btn.dataset.unifiedTab));
     });
     $('copyAgentMcpBtn').addEventListener('click', (e) => {
       const txt = (unifiedMcpData && unifiedMcpData[unifiedMcpTab]) || '';
-      if (txt) copyPlainText(txt, '已复制统一 MCP 配置', e.currentTarget);
+      if (txt) copyPlainText(txt, t('toast.copied_unified'), e.currentTarget);
     });
     document.querySelectorAll('[data-skill-tab]').forEach((btn) => {
       btn.addEventListener('click', () => renderSkillTab(btn.dataset.skillTab));
@@ -1818,13 +1873,13 @@
     $('copySkillCmdBtn').addEventListener('click', (e) => {
       const skill = (unifiedMcpData && unifiedMcpData.skill) || {};
       const cmd = (skillTab === 'local' ? skill.local_cmd : skill.github_cmd) || $('skillCmdPre').textContent;
-      if (cmd && !cmd.startsWith('正在加载')) {
-        copyPlainText(cmd.trim(), '已复制 Skill 安装命令', e.currentTarget);
+      if (cmd && cmd !== t('agent.skill_loading')) {
+        copyPlainText(cmd.trim(), t('toast.copied_skill'), e.currentTarget);
       }
     });
     $('agentActiveCdpList').addEventListener('click', (e) => {
       const copyBtn = e.target.closest('[data-agent-copy-http]');
-      if (copyBtn) return copyPlainText(copyBtn.dataset.agentCopyHttp, '已复制 CDP HTTP Endpoint', copyBtn);
+      if (copyBtn) return copyPlainText(copyBtn.dataset.agentCopyHttp, t('toast.copied_http'), copyBtn);
       const openBtn = e.target.closest('[data-agent-open-cdp]');
       if (openBtn) return openCdpModal(openBtn.dataset.agentOpenCdp);
       const stopBtn = e.target.closest('[data-agent-stop]');
@@ -1852,14 +1907,14 @@
       if (e.currentTarget.open && !flclashRulesLoaded) loadFlclashRules();
     });
     $('assignMultiPortsBtn').addEventListener('click', (e) => assignFlclashMultiPorts(e.currentTarget));
-    $('copyMultiJsBtn').addEventListener('click', (e) => copyPlainText(flclashRules.multiport_js, '已复制 FlClash 多口 JS 脚本', e.currentTarget));
-    $('copyMultiYamlBtn').addEventListener('click', (e) => copyPlainText(flclashRules.multiport_yaml, '已复制 FlClash 多口 YAML 规则', e.currentTarget));
+    $('copyMultiJsBtn').addEventListener('click', (e) => copyPlainText(flclashRules.multiport_js, t('toast.copied_multi_js'), e.currentTarget));
+    $('copyMultiYamlBtn').addEventListener('click', (e) => copyPlainText(flclashRules.multiport_yaml, t('toast.copied_multi_yaml'), e.currentTarget));
     $('sidebarProbeBtn').addEventListener('click', probeExitIp);
     $('flclashProbeBtn').addEventListener('click', probeExitIp);
     $('saveFlclashBtn').addEventListener('click', saveFlclashSettings);
     $('saveFlclashRulesBtn').addEventListener('click', saveFlclashSettings);
-    $('copyJsBtn').addEventListener('click', (e) => copyPlainText(flclashRules.js, '已复制 FlClash JS 覆写脚本', e.currentTarget));
-    $('copyYamlBtn').addEventListener('click', (e) => copyPlainText(flclashRules.yaml, '已复制 YAML 规则片段', e.currentTarget));
+    $('copyJsBtn').addEventListener('click', (e) => copyPlainText(flclashRules.js, t('toast.copied_js'), e.currentTarget));
+    $('copyYamlBtn').addEventListener('click', (e) => copyPlainText(flclashRules.yaml, t('toast.copied_yaml'), e.currentTarget));
 
     // Backup & General Settings controls
     $('exportVaultBtn').addEventListener('click', exportVault);
@@ -1909,6 +1964,7 @@
      ------------------------------------------------------------------------ */
 
   initTheme();
+  initLanguage();
   bindEvents();
   refreshState();
   setInterval(refreshState, 5000);

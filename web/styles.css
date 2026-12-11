@@ -348,9 +348,8 @@ pre,
 
 .sidebar-tools {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .theme-segmented {
@@ -359,7 +358,7 @@ pre,
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 2px;
-  flex: 1;
+  width: 100%;
 }
 
 .theme-btn {
