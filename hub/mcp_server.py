@@ -20,7 +20,7 @@ import urllib.request
 from hub.launcher import BrowserLauncher
 from hub.mcp_proxy import PlaywrightMCPProxy
 from hub.playbooks import PlaybookStore
-from hub.store import VaultStore
+from hub.store import RESOURCE_DIR, VaultStore
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {
@@ -208,10 +208,17 @@ TOOLS_SPEC: list[dict[str, Any]] = [
 ]
 
 
-def _resolve_ghub_command(ghub_cmd: str | None = None) -> str:
-    """Resolve the best command path for invoking `handoff`."""
+def _resolve_ghub_command(
+    ghub_cmd: str | None = None,
+    frozen: bool | None = None,
+    executable: str | None = None,
+) -> str:
+    """Resolve the best command path for invoking `handoff` (or `Handoff.exe` when frozen)."""
     if ghub_cmd and ghub_cmd.strip():
         return ghub_cmd.strip()
+    is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
+    if is_frozen:
+        return str(Path(executable if executable is not None else sys.executable).resolve())
     found = shutil.which("handoff")
     if found:
         return "handoff"
@@ -238,8 +245,8 @@ def build_unified_mcp_snippets(ghub_cmd: str | None = None) -> dict[str, Any]:
     }
     json_config = json.dumps(mcp_entry, indent=2, ensure_ascii=False)
 
-    project_root = Path(__file__).resolve().parent.parent
-    local_skill_dir = project_root / "skills" / "handoff"
+    project_root = RESOURCE_DIR
+    local_skill_dir = RESOURCE_DIR / "skills" / "handoff"
 
     return {
         "server_name": "handoff",

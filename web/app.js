@@ -167,8 +167,49 @@
   }
 
   async function copyPlainText(text, successMsg, triggerBtn = null) {
-    try {
-      await navigator.clipboard.writeText(text);
+    let copied = false;
+    // 1. Modern Clipboard API
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+    // 2. Fallback: offscreen textarea + document.execCommand('copy')
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    // 3. Fallback: Native OS clipboard via local backend (100% reliable in WebView2)
+    if (!copied) {
+      try {
+        await api('/api/clipboard', {
+          method: 'POST',
+          body: JSON.stringify({ text }),
+        });
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
       toast(successMsg || t('toast.copied_clip'), 'success');
       if (triggerBtn) {
         const prev = triggerBtn.textContent;
@@ -177,7 +218,7 @@
           triggerBtn.textContent = prev;
         }, 1600);
       }
-    } catch {
+    } else {
       toast(t('toast.copy_fail'), 'error');
     }
   }
@@ -604,7 +645,7 @@
           <div class="meta-chips">
             <span class="meta-chip">${esc(browserLabel)}</span>
             <span class="meta-chip">${esc(proxyLabel)}</span>
-            <span class="meta-chip">${a.size_mb ?? 0} MB</span>
+            <span class="meta-chip">${esc(t('card.disk_size', { mb: a.size_mb ?? 0 }))}</span>
             ${a.playbooks_count > 0 ? `<button class="meta-chip pb-chip" type="button" data-action="open-playbooks" data-id="${esc(a.id)}" title="${esc(t('pb.card_badge_title'))}">📘 ${a.playbooks_count}</button>` : ''}
             ${tags.map((tg) => `<span class="tag-pill">${esc(tg)}</span>`).join('')}
           </div>

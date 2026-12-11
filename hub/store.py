@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -20,7 +21,29 @@ from hub.dpapi import (
 )
 from hub.totp import generate_totp, normalize_totp_secret
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+
+def resolve_app_dirs(
+    frozen: bool | None = None,
+    executable: str | None = None,
+    meipass: str | None = None,
+) -> tuple[Path, Path]:
+    """Return (BASE_DIR, RESOURCE_DIR) for both source and PyInstaller frozen runs.
+
+    - BASE_DIR: writable app root where ``data/`` lives (next to Handoff.exe when frozen).
+    - RESOURCE_DIR: read-only bundled assets root (``sys._MEIPASS`` when frozen, repo root in source).
+    """
+    is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
+    if is_frozen:
+        exe_path = Path(executable if executable is not None else sys.executable).resolve()
+        base_dir = exe_path.parent
+        mp = meipass if meipass is not None else getattr(sys, "_MEIPASS", None)
+        resource_dir = Path(mp).resolve() if mp else base_dir
+        return base_dir, resource_dir
+    root = Path(__file__).resolve().parent.parent
+    return root, root
+
+
+BASE_DIR, RESOURCE_DIR = resolve_app_dirs()
 DATA_DIR = BASE_DIR / "data"
 PROFILES_DIR = DATA_DIR / "profiles"
 DB_PATH = DATA_DIR / "vault.db"
@@ -358,7 +381,7 @@ class VaultStore:
 
     # ── Portable Encrypted Export / Import (between 2 Windows PCs) ───────────
 
-    def export_portable(self, passphrase: str) -> dict[str, Any]:
+    def export_portable(self, passphrase: str, playbooks_dir: Path | None = None) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
             rows = conn.execute("SELECT * FROM accounts ORDER BY created_at ASC").fetchall()
             accounts_plain = []
@@ -381,14 +404,47 @@ class VaultStore:
                         "extra_keys": dpapi_decrypt(r["extra_keys_enc"]) if r["extra_keys_enc"] else "",
                     }
                 )
+        playbooks_plain: list[dict[str, Any]] = []
+        try:
+            from hub.playbooks import PlaybookStore
+
+            pb_root = playbooks_dir if playbooks_dir is not None else (self.db_path.parent / "playbooks")
+            pb_store = PlaybookStore(root_dir=pb_root)
+            for pb in pb_store.list_all():
+                playbooks_plain.append(
+                    {
+                        "bucket": pb.get("bucket", ""),
+                        "site": pb.get("site", "general"),
+                        "slug": pb.get("slug", ""),
+                        "name": pb.get("name", ""),
+                        "description": pb.get("description", ""),
+                        "url": pb.get("url", ""),
+                        "scope": pb.get("scope", "account"),
+                        "account_ids": pb.get("account_ids", []),
+                        "source": pb.get("source", "user"),
+                        "status": pb.get("status", "verified"),
+                        "updated_at": pb.get("updated_at", ""),
+                        "verified_at": pb.get("verified_at", ""),
+                        "content": pb.get("content", ""),
+                    }
+                )
+        except Exception:
+            playbooks_plain = []
+
         payload = {
             "exported_at": time.time(),
             "settings": self.get_settings(),
             "accounts": accounts_plain,
+            "playbooks": playbooks_plain,
         }
         return encrypt_portable_bundle(payload, passphrase)
 
-    def import_portable(self, bundle: dict[str, Any], passphrase: str) -> dict[str, int]:
+    def import_portable(
+        self,
+        bundle: dict[str, Any],
+        passphrase: str,
+        playbooks_dir: Path | None = None,
+    ) -> dict[str, int]:
         payload = decrypt_portable_bundle(bundle, passphrase)
         imported = 0
         updated = 0
@@ -407,7 +463,55 @@ class VaultStore:
             else:
                 self.create_account(item)
                 imported += 1
-        return {"imported": imported, "updated": updated}
+
+        playbooks_restored = 0
+        raw_pbs = payload.get("playbooks")
+        if isinstance(raw_pbs, list) and raw_pbs:
+            try:
+                from hub.playbooks import PlaybookStore, _atomic_write_with_history, _serialize_playbook, normalize_site, slugify_name
+
+                pb_root = playbooks_dir if playbooks_dir is not None else (self.db_path.parent / "playbooks")
+                pb_store = PlaybookStore(root_dir=pb_root)
+                for item in raw_pbs:
+                    if not isinstance(item, dict):
+                        continue
+                    content = str(item.get("content") or "").strip()
+                    name = str(item.get("name") or item.get("slug") or "").strip()
+                    if not content or not name:
+                        continue
+                    site = normalize_site(str(item.get("site") or "general"), str(item.get("url") or ""))
+                    slug = slugify_name(str(item.get("slug") or name))
+                    scope = "all" if item.get("scope") == "all" else "account"
+                    account_ids = item.get("account_ids") if isinstance(item.get("account_ids"), list) else []
+                    account_ids = [str(a).strip() for a in account_ids if str(a).strip()]
+                    bucket = str(item.get("bucket") or "").strip() or pb_store._resolve_bucket(
+                        scope, site, account_ids[0] if account_ids else None
+                    )
+                    source = "agent" if item.get("source") == "agent" else "user"
+                    status = "verified" if item.get("status") == "verified" else "draft"
+                    meta = {
+                        "name": name,
+                        "slug": slug,
+                        "description": str(item.get("description") or "").strip(),
+                        "site": site,
+                        "url": str(item.get("url") or "").strip(),
+                        "scope": scope,
+                        "account_ids": account_ids,
+                        "source": source,
+                        "status": status,
+                        "updated_at": str(item.get("updated_at") or ""),
+                        "verified_at": str(item.get("verified_at") or ""),
+                    }
+                    path = pb_store._playbook_path(bucket, slug)
+                    _atomic_write_with_history(path, _serialize_playbook(meta, content))
+                    playbooks_restored += 1
+            except Exception:
+                pass
+
+        result: dict[str, int] = {"imported": imported, "updated": updated}
+        if playbooks_restored > 0:
+            result["playbooks_imported"] = playbooks_restored
+        return result
 
     # ── Auto Encrypted Cloud-Folder Sync (OneDrive / Nutstore / iCloud) ──────
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import socket
+import sys
 import threading
 import urllib.request
 import webbrowser
@@ -40,14 +41,28 @@ def _notify_existing_instance_show(host: str, port: int) -> bool:
 
 
 def main() -> None:
+    # Self-contained frozen/CLI sub-modes (so Handoff.exe works directly for MCP & OAuth routing)
+    if len(sys.argv) >= 2 and sys.argv[1] == "mcp-server":
+        from hub.mcp_server import run_mcp_server
+
+        raise SystemExit(run_mcp_server())
+
     parser = argparse.ArgumentParser(description="Handoff — Isolated Browser & Agent Bridge")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Localhost IPC port (default: 18420)")
+    parser.add_argument("--route-url", default="", help="Route an OAuth/HTTP URL via Handoff account picker and exit")
+    parser.add_argument("--test", action="store_true", help="Force showing the OAuth picker popup with --route-url")
     parser.add_argument("--start-minimized", action="store_true", help="启动时静默隐藏到系统托盘（适合开机自启）")
     parser.add_argument("--no-window", action="store_true", help="无原生窗口模式（仅后台 HTTP 服务，适合脚本/QA）")
     parser.add_argument("--no-tray", action="store_true", help="不启动系统托盘图标")
     parser.add_argument("--browser", action="store_true", help="改用系统默认浏览器打开界面（旧模式）")
     parser.add_argument("--no-browser", action="store_true", help="兼容参数：不自动打开浏览器")
     args = parser.parse_args()
+
+    if args.route_url:
+        from hub.router import route_url
+
+        route_url(args.route_url, force_picker=bool(args.test))
+        return
 
     url = f"http://{DEFAULT_HOST}:{args.port}"
 

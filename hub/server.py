@@ -33,10 +33,10 @@ from hub.router import (
     register_as_browser,
     unregister_as_browser,
 )
-from hub.store import BASE_DIR, VaultStore
+from hub.store import BASE_DIR, RESOURCE_DIR, VaultStore
 from hub.totp import generate_totp
 
-WEB_DIR = BASE_DIR / "web"
+WEB_DIR = RESOURCE_DIR / "web"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 18420
 
@@ -117,13 +117,19 @@ def set_autostart(enabled: bool) -> bool:
 
     if legacy.exists():
         legacy.unlink()
-    vbs = BASE_DIR / "start_silent.vbs"
     ico = WEB_DIR / "app.ico"
+    if getattr(sys, "frozen", False):
+        target_path = str(Path(sys.executable).resolve())
+        arguments = "--start-minimized"
+    else:
+        vbs = BASE_DIR / "start_silent.vbs"
+        target_path = "wscript.exe"
+        arguments = f'"{vbs}"'
     ps_script = (
         "$ws = New-Object -ComObject WScript.Shell; "
         f"$s = $ws.CreateShortcut('{str(lnk).replace(chr(39), chr(39)*2)}'); "
-        f"$s.TargetPath = 'wscript.exe'; "
-        f"$s.Arguments = '\"{str(vbs).replace(chr(39), chr(39)*2)}\"'; "
+        f"$s.TargetPath = '{target_path.replace(chr(39), chr(39)*2)}'; "
+        f"$s.Arguments = '{arguments.replace(chr(39), chr(39)*2)}'; "
         f"$s.WorkingDirectory = '{str(BASE_DIR).replace(chr(39), chr(39)*2)}'; "
         f"$s.IconLocation = '{str(ico).replace(chr(39), chr(39)*2)}'; "
         "$s.Description = 'Handoff — Isolated Browser & Agent Bridge'; "
@@ -425,6 +431,14 @@ def make_handler(
                 if path == "/api/settings":
                     settings = store.update_settings(body)
                     self._send_json(settings)
+                    return
+
+                if path == "/api/clipboard":
+                    text = str(body.get("text") or "")
+                    if not text:
+                        raise ValueError("缺少要复制的文本")
+                    copy_secret_to_clipboard(text, clear_after_seconds=0)
+                    self._send_json({"ok": True})
                     return
 
                 if path == "/api/window/show":

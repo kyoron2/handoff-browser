@@ -43,7 +43,11 @@ def _find_pythonw() -> str:
     return sys.executable
 
 
-def _router_command() -> str:
+def _router_command(frozen: bool | None = None, executable: str | None = None) -> str:
+    is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
+    if is_frozen:
+        exe = str(Path(executable if executable is not None else sys.executable).resolve())
+        return f'"{exe}" --route-url "%1"'
     pyw = _find_pythonw()
     script = BASE_DIR / "hub" / "router.py"
     return f'"{pyw}" "{script}" "%1"'
@@ -199,11 +203,15 @@ def open_in_fallback_browser(url: str, fallback: str = "edge") -> dict[str, Any]
 def launch_test_picker(url: str = "") -> dict[str, Any]:
     """Spawn a detached router picker popup process so the Web UI can preview it non-blockingly."""
     test_url = (url or "").strip() or SAMPLE_OAUTH_TEST_URL
-    pyw = _find_pythonw()
-    script = str(BASE_DIR / "hub" / "router.py")
+    if getattr(sys, "frozen", False):
+        cmd = [str(Path(sys.executable).resolve()), "--route-url", test_url, "--test"]
+    else:
+        pyw = _find_pythonw()
+        script = str(BASE_DIR / "hub" / "router.py")
+        cmd = [pyw, script, test_url, "--test"]
     creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     proc = subprocess.Popen(
-        [pyw, script, test_url, "--test"],
+        cmd,
         creationflags=creationflags,
         startupinfo=_make_visible_startupinfo(),
         close_fds=True,

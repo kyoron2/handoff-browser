@@ -730,5 +730,140 @@ class PlaybooksTests(unittest.TestCase):
             self.assertIsNone(pb_store.get(site, slug))
 
 
+class TestP0P1Hardening(unittest.TestCase):
+    def test_frozen_path_and_command_resolution(self) -> None:
+        from hub.mcp_server import _resolve_ghub_command
+        from hub.router import _router_command
+        from hub.store import resolve_app_dirs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "HandoffApp"
+            mei_dir = Path(tmp) / "_MEI99999"
+            exe_path = app_dir / "Handoff.exe"
+
+            base_dir, res_dir = resolve_app_dirs(
+                frozen=True,
+                executable=str(exe_path),
+                meipass=str(mei_dir),
+            )
+            self.assertEqual(base_dir, app_dir.resolve())
+            self.assertEqual(res_dir, mei_dir.resolve())
+
+            router_cmd = _router_command(frozen=True, executable=str(exe_path))
+            self.assertEqual(router_cmd, f'"{exe_path.resolve()}" --route-url "%1"')
+
+            mcp_cmd = _resolve_ghub_command(frozen=True, executable=str(exe_path))
+            self.assertEqual(mcp_cmd, str(exe_path.resolve()))
+
+        src_base, src_res = resolve_app_dirs(frozen=False)
+        self.assertEqual(src_base, src_res)
+        self.assertEqual(src_base, ROOT_DIR.resolve())
+
+    def test_clipboard_endpoint(self) -> None:
+        import urllib.error
+        import urllib.request
+        import hub.server as server_mod
+        from hub.launcher import BrowserLauncher
+
+        captured: list[tuple[str, int]] = []
+        orig_copy = server_mod.copy_secret_to_clipboard
+        server_mod.copy_secret_to_clipboard = lambda text, clear_after_seconds=30: captured.append((text, clear_after_seconds))
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                store = VaultStore(db_path=Path(tmp) / "vault.db")
+                launcher = BrowserLauncher(store)
+                srv = server_mod.create_server(store, launcher, host="127.0.0.1", port=0)
+                port = srv.server_address[1]
+                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t.start()
+                try:
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/clipboard",
+                        data=json.dumps({"text": "hello-webview2-中文"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertEqual(json.loads(resp.read().decode("utf-8")), {"ok": True})
+                    self.assertEqual(captured, [("hello-webview2-中文", 0)])
+
+                    # Empty text -> 400
+                    bad_req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/clipboard",
+                        data=json.dumps({"text": ""}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(bad_req)
+                    self.assertEqual(ctx.exception.code, 400)
+                finally:
+                    srv.shutdown()
+        finally:
+            server_mod.copy_secret_to_clipboard = orig_copy
+
+    def test_portable_backup_includes_playbooks_and_legacy_compat(self) -> None:
+        from hub.dpapi import encrypt_portable_bundle
+        from hub.playbooks import PlaybookStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src_dir = tmp_path / "src"
+            dst_dir = tmp_path / "dst"
+            src_dir.mkdir()
+            dst_dir.mkdir()
+
+            store1 = VaultStore(db_path=src_dir / "vault.db")
+            acc = store1.create_account({"label": "抖音主号", "email": "dy@example.com"})
+            pb1 = PlaybookStore(root_dir=src_dir / "playbooks")
+            pb1.save(
+                name="导出创作者数据",
+                description="进入创作者中心并导出 CSV",
+                content="1. 打开创作者中心\n2. 点击「导出数据」",
+                account_id=acc["id"],
+                site="douyin.com",
+                scope="account",
+                source="user",
+            )
+            pb1.save(
+                name="通用草稿检查",
+                description="检查所有账号草稿箱",
+                content="1. 打开草稿箱",
+                account_id=acc["id"],
+                site="douyin.com",
+                scope="all",
+                source="agent",
+            )
+
+            bundle = store1.export_portable("BackupPass2026")
+            store2 = VaultStore(db_path=dst_dir / "vault.db")
+            res = store2.import_portable(bundle, "BackupPass2026")
+            self.assertEqual(res["imported"], 1)
+            self.assertEqual(res.get("playbooks_imported"), 2)
+
+            pb2 = PlaybookStore(root_dir=dst_dir / "playbooks")
+            restored = pb2.list_all()
+            self.assertEqual(len(restored), 2)
+            by_name = {p["name"]: p for p in restored}
+            self.assertEqual(by_name["导出创作者数据"]["status"], "verified")
+            self.assertIn("导出数据", by_name["导出创作者数据"]["content"])
+            self.assertEqual(by_name["通用草稿检查"]["status"], "draft")
+            self.assertEqual(by_name["通用草稿检查"]["scope"], "all")
+
+            # Legacy .ghub without `playbooks` key must still import smoothly
+            legacy_bundle = encrypt_portable_bundle(
+                {
+                    "exported_at": 1.0,
+                    "settings": {},
+                    "accounts": [{"label": "Legacy", "email": "old@example.com"}],
+                },
+                "LegacyPass123",
+            )
+            store3 = VaultStore(db_path=tmp_path / "legacy" / "vault.db")
+            res3 = store3.import_portable(legacy_bundle, "LegacyPass123")
+            self.assertEqual(res3, {"imported": 1, "updated": 0})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
