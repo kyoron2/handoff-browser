@@ -1,0 +1,201 @@
+"""Entry point for Handoff (Native Windows WebView2 Desktop App + System Tray)."""
+
+from __future__ import annotations
+
+import argparse
+import socket
+import threading
+import urllib.request
+import webbrowser
+from typing import Any
+
+from hub.launcher import BrowserLauncher
+from hub.server import DEFAULT_HOST, DEFAULT_PORT, WEB_DIR, create_server
+from hub.store import DATA_DIR, VaultStore
+
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _port_in_use(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def _notify_existing_instance_show(host: str, port: int) -> bool:
+    """Ask an already-running native desktop instance to restore & show its main window."""
+    try:
+        req = urllib.request.Request(
+            f"http://{host}:{port}/api/window/show",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with _NO_PROXY_OPENER.open(req, timeout=2.0) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Handoff — Isolated Browser & Agent Bridge")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Localhost IPC port (default: 18420)")
+    parser.add_argument("--start-minimized", action="store_true", help="启动时静默隐藏到系统托盘（适合开机自启）")
+    parser.add_argument("--no-window", action="store_true", help="无原生窗口模式（仅后台 HTTP 服务，适合脚本/QA）")
+    parser.add_argument("--no-tray", action="store_true", help="不启动系统托盘图标")
+    parser.add_argument("--browser", action="store_true", help="改用系统默认浏览器打开界面（旧模式）")
+    parser.add_argument("--no-browser", action="store_true", help="兼容参数：不自动打开浏览器")
+    args = parser.parse_args()
+
+    url = f"http://{DEFAULT_HOST}:{args.port}"
+
+    # Single-instance check: if already running, bring the existing native window to front and exit
+    if _port_in_use(DEFAULT_HOST, args.port):
+        if not args.start_minimized and not args.no_window:
+            if args.browser:
+                webbrowser.open(url)
+            else:
+                _notify_existing_instance_show(DEFAULT_HOST, args.port)
+        return
+
+    store = VaultStore()
+    launcher = BrowserLauncher(store)
+
+    state: dict[str, Any] = {
+        "tray": None,
+        "window": None,
+        "quitting": False,
+        "server": None,
+    }
+
+    def on_accounts_changed() -> None:
+        tray = state.get("tray")
+        if tray is not None:
+            tray.refresh_menu()
+
+    def show_window() -> None:
+        win = state.get("window")
+        if win is not None:
+            try:
+                win.show()
+                win.restore()
+            except Exception:
+                pass
+        elif args.browser:
+            webbrowser.open(url)
+
+    def quit_app() -> None:
+        state["quitting"] = True
+        win = state.get("window")
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+        tray = state.get("tray")
+        if tray is not None:
+            tray.stop()
+        srv = state.get("server")
+        if srv is not None:
+            threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    server = create_server(
+        store,
+        launcher,
+        host=DEFAULT_HOST,
+        port=args.port,
+        on_accounts_changed=on_accounts_changed,
+        on_show_window=show_window,
+    )
+    state["server"] = server
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+
+    # ── Native Windows WebView2 Desktop App Mode (default) ────────────────────
+    if not args.no_window and not args.browser:
+        import webview
+
+        if not args.no_tray:
+            from hub.tray import TrayController
+
+            tray = TrayController(
+                store=store,
+                launcher=launcher,
+                dashboard_url=url,
+                on_quit=quit_app,
+                on_open_window=show_window,
+            )
+            state["tray"] = tray
+            tray.run_detached()
+
+        win = webview.create_window(
+            "Handoff — Isolated Browser & Agent Bridge",
+            url,
+            width=1240,
+            height=820,
+            min_size=(960, 640),
+            background_color="#0b0f19",
+            hidden=bool(args.start_minimized),
+            text_select=True,
+        )
+        state["window"] = win
+
+        def _on_closing() -> bool:
+            if state["quitting"] or args.no_tray:
+                return True
+            try:
+                win.hide()
+            except Exception:
+                pass
+            return False
+
+        if win is not None:
+            win.events.closing += _on_closing
+
+        ico_path = WEB_DIR / "app.ico"
+        storage_dir = DATA_DIR / "webview"
+        storage_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            webview.start(
+                gui="edgechromium",
+                icon=str(ico_path) if ico_path.exists() else None,
+                private_mode=False,
+                storage_path=str(storage_dir),
+            )
+        finally:
+            state["quitting"] = True
+            tray = state.get("tray")
+            if tray is not None:
+                tray.stop()
+            server.shutdown()
+        return
+
+    # ── Headless Server / Legacy Browser Mode (--no-window / --browser) ───────
+    if args.browser and not args.no_browser:
+        webbrowser.open(url)
+
+    if args.no_tray:
+        print(f"Handoff running at {url} (Ctrl+C to stop)")
+        try:
+            server_thread.join()
+        except KeyboardInterrupt:
+            server.shutdown()
+        return
+
+    from hub.tray import TrayController
+
+    tray = TrayController(
+        store=store,
+        launcher=launcher,
+        dashboard_url=url,
+        on_quit=server.shutdown,
+        on_open_window=show_window if args.browser else None,
+    )
+    state["tray"] = tray
+    tray.run()
+
+
+if __name__ == "__main__":
+    main()

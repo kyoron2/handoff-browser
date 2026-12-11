@@ -1,0 +1,505 @@
+"""SQLite + Windows DPAPI encrypted vault for Google accounts, secrets, and settings."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import json
+import os
+import sqlite3
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Iterator
+
+from hub.dpapi import (
+    decrypt_portable_bundle,
+    dpapi_decrypt,
+    dpapi_encrypt,
+    encrypt_portable_bundle,
+)
+from hub.totp import generate_totp, normalize_totp_secret
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = BASE_DIR / "data"
+PROFILES_DIR = DATA_DIR / "profiles"
+DB_PATH = DATA_DIR / "vault.db"
+
+DEFAULT_SETTINGS = {
+    "flclash_host": "127.0.0.1",
+    "flclash_port": "7890",
+    "flclash_node_name": "美国-01",
+    "flclash_group_name": "Google-固定节点",
+    "default_browser": "edge",
+    "clipboard_clear_sec": "30",
+    "max_hot_warning": "2",
+    "router_fallback_browser": "edge",
+    "router_patterns": "accounts.google.com/o/oauth2\naccounts.google.com/v3/signin\naccounts.google.com/ServiceLogin",
+    "sync_folder": "",
+    "sync_auto": "0",
+    "sync_passphrase_enc": "",
+    "sync_last_at": "0",
+}
+
+
+def _normalize_tags(raw: Any) -> list[str]:
+    """Normalize account tags: strip whitespace, drop empties, preserve order while deduplicating."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        items = [part for chunk in raw.replace("，", ",").split(",") for part in chunk.split()]
+    elif isinstance(raw, (list, tuple)):
+        items = [str(x) for x in raw]
+    else:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        clean = item.strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
+def _parse_tags_json(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return _normalize_tags(raw)
+    try:
+        parsed = json.loads(str(raw))
+        return _normalize_tags(parsed) if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+
+class VaultStore:
+    def __init__(self, db_path: Path = DB_PATH) -> None:
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._init_db()
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=15)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _init_db(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS accounts (
+                    id TEXT PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    email TEXT NOT NULL,
+                    tier TEXT NOT NULL DEFAULT 'cold',
+                    browser TEXT NOT NULL DEFAULT 'edge',
+                    proxy_url TEXT NOT NULL DEFAULT '',
+                    app_url TEXT NOT NULL DEFAULT 'https://mail.google.com',
+                    color TEXT NOT NULL DEFAULT '#3b82f6',
+                    notes TEXT NOT NULL DEFAULT '',
+                    password_enc TEXT NOT NULL DEFAULT '',
+                    totp_secret_enc TEXT NOT NULL DEFAULT '',
+                    backup_codes_enc TEXT NOT NULL DEFAULT '',
+                    extra_keys_enc TEXT NOT NULL DEFAULT '',
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    tags TEXT NOT NULL DEFAULT '[]',
+                    last_launched_at REAL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                )
+                """
+            )
+            # Safe schema migration for existing vault.db files lacking pinned / tags
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(accounts)").fetchall()}
+            if "pinned" not in cols:
+                conn.execute("ALTER TABLE accounts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+            if "tags" not in cols:
+                conn.execute("ALTER TABLE accounts ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+            for k, v in DEFAULT_SETTINGS.items():
+                conn.execute(
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+                    (k, v),
+                )
+            conn.commit()
+
+    # ── Settings ─────────────────────────────────────────────────────────────
+
+    def get_settings(self) -> dict[str, str]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+            out = dict(DEFAULT_SETTINGS)
+            for r in rows:
+                out[r["key"]] = r["value"]
+            return out
+
+    def update_settings(self, updates: dict[str, Any]) -> dict[str, str]:
+        with self._lock, self._connect() as conn:
+            for k, v in updates.items():
+                if k in DEFAULT_SETTINGS:
+                    conn.execute(
+                        "INSERT INTO settings (key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (k, str(v).strip()),
+                    )
+            conn.commit()
+        return self.get_settings()
+
+    # ── Accounts ─────────────────────────────────────────────────────────────
+
+    def _row_to_public(self, row: sqlite3.Row) -> dict[str, Any]:
+        has_totp = bool(row["totp_secret_enc"])
+        totp_preview = None
+        if has_totp:
+            try:
+                sec = dpapi_decrypt(row["totp_secret_enc"])
+                totp_preview = generate_totp(sec)
+            except Exception:
+                totp_preview = {"code": "ERR", "remaining": 0, "period": 30}
+
+        return {
+            "id": row["id"],
+            "label": row["label"],
+            "email": row["email"],
+            "tier": row["tier"],
+            "browser": row["browser"],
+            "proxy_url": row["proxy_url"],
+            "app_url": row["app_url"],
+            "color": row["color"],
+            "notes": row["notes"],
+            "pinned": bool(row["pinned"]) if "pinned" in row.keys() else False,
+            "tags": _parse_tags_json(row["tags"]) if "tags" in row.keys() else [],
+            "has_password": bool(row["password_enc"]),
+            "has_totp": has_totp,
+            "totp": totp_preview,
+            "has_backup_codes": bool(row["backup_codes_enc"]),
+            "has_extra_keys": bool(row["extra_keys_enc"]),
+            "last_launched_at": row["last_launched_at"] or 0,
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "profile_dir": str(PROFILES_DIR / row["id"]),
+        }
+
+    def list_accounts(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM accounts ORDER BY pinned DESC, created_at ASC"
+            ).fetchall()
+            return [self._row_to_public(r) for r in rows]
+
+    def get_account(self, account_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            return self._row_to_public(row) if row else None
+
+    def get_account_secrets(self, account_id: str) -> dict[str, str]:
+        """Decrypt and return sensitive fields for a specific account."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            if not row:
+                raise KeyError("账号不存在")
+            return {
+                "email": row["email"],
+                "password": dpapi_decrypt(row["password_enc"]) if row["password_enc"] else "",
+                "totp_secret": dpapi_decrypt(row["totp_secret_enc"]) if row["totp_secret_enc"] else "",
+                "backup_codes": dpapi_decrypt(row["backup_codes_enc"]) if row["backup_codes_enc"] else "",
+                "extra_keys": dpapi_decrypt(row["extra_keys_enc"]) if row["extra_keys_enc"] else "",
+            }
+
+    def create_account(self, data: dict[str, Any]) -> dict[str, Any]:
+        label = (data.get("label") or "").strip()
+        email = (data.get("email") or "").strip()
+        if not email and not label:
+            raise ValueError("邮箱或显示名称至少填写一项")
+        if not label:
+            label = email.split("@")[0]
+
+        totp_raw = (data.get("totp_secret") or "").strip()
+        totp_norm = normalize_totp_secret(totp_raw) if totp_raw else ""
+
+        now = time.time()
+        raw_id = (data.get("id") or "").strip()
+        acc_id = raw_id if (raw_id and raw_id.isalnum() and len(raw_id) <= 24) else uuid.uuid4().hex[:12]
+        tier = "hot" if data.get("tier") == "hot" else "cold"
+        browser = "chrome" if data.get("browser") == "chrome" else "edge"
+        proxy_url = (data.get("proxy_url") or "").strip()
+        app_url = (data.get("app_url") or "https://mail.google.com").strip() or "https://mail.google.com"
+        color = (data.get("color") or "#3b82f6").strip()
+        notes = (data.get("notes") or "").strip()
+        pinned = 1 if bool(data.get("pinned", False)) else 0
+        tags_json = json.dumps(_normalize_tags(data.get("tags")), ensure_ascii=False)
+
+        password_enc = dpapi_encrypt(data.get("password") or "")
+        totp_enc = dpapi_encrypt(totp_norm)
+        backup_enc = dpapi_encrypt((data.get("backup_codes") or "").strip())
+        extra_enc = dpapi_encrypt((data.get("extra_keys") or "").strip())
+
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO accounts (
+                    id, label, email, tier, browser, proxy_url, app_url, color, notes,
+                    password_enc, totp_secret_enc, backup_codes_enc, extra_keys_enc,
+                    pinned, tags, last_launched_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                """,
+                (
+                    acc_id, label, email, tier, browser, proxy_url, app_url, color, notes,
+                    password_enc, totp_enc, backup_enc, extra_enc, pinned, tags_json, now, now,
+                ),
+            )
+            conn.commit()
+        (PROFILES_DIR / acc_id).mkdir(parents=True, exist_ok=True)
+        return self.get_account(acc_id)  # type: ignore[return-value]
+
+    def update_account(self, account_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            if not row:
+                raise KeyError("账号不存在")
+
+            label = (data.get("label") if "label" in data else row["label"]).strip()
+            email = (data.get("email") if "email" in data else row["email"]).strip()
+            if not email:
+                raise ValueError("邮箱不能为空")
+            if not label:
+                label = email.split("@")[0]
+
+            tier = data.get("tier", row["tier"])
+            tier = "hot" if tier == "hot" else "cold"
+            browser = data.get("browser", row["browser"])
+            browser = "chrome" if browser == "chrome" else "edge"
+            proxy_url = (data.get("proxy_url") if "proxy_url" in data else row["proxy_url"]).strip()
+            app_url = (data.get("app_url") if "app_url" in data else row["app_url"]).strip() or "https://mail.google.com"
+            color = (data.get("color") if "color" in data else row["color"]).strip()
+            notes = (data.get("notes") if "notes" in data else row["notes"]).strip()
+            pinned = (1 if bool(data.get("pinned")) else 0) if "pinned" in data else int(row["pinned"] or 0)
+            tags_json = (
+                json.dumps(_normalize_tags(data.get("tags")), ensure_ascii=False)
+                if "tags" in data
+                else (row["tags"] or "[]")
+            )
+
+            # For secret fields: only overwrite when explicitly provided (non-None)
+            password_enc = row["password_enc"]
+            if data.get("password") is not None:
+                password_enc = dpapi_encrypt(data["password"])
+
+            totp_enc = row["totp_secret_enc"]
+            if data.get("totp_secret") is not None:
+                raw_t = data["totp_secret"].strip()
+                totp_enc = dpapi_encrypt(normalize_totp_secret(raw_t)) if raw_t else ""
+
+            backup_enc = row["backup_codes_enc"]
+            if data.get("backup_codes") is not None:
+                backup_enc = dpapi_encrypt(data["backup_codes"].strip())
+
+            extra_enc = row["extra_keys_enc"]
+            if data.get("extra_keys") is not None:
+                extra_enc = dpapi_encrypt(data["extra_keys"].strip())
+
+            conn.execute(
+                """
+                UPDATE accounts SET
+                    label=?, email=?, tier=?, browser=?, proxy_url=?, app_url=?, color=?, notes=?,
+                    password_enc=?, totp_secret_enc=?, backup_codes_enc=?, extra_keys_enc=?,
+                    pinned=?, tags=?, updated_at=?
+                WHERE id=?
+                """,
+                (
+                    label, email, tier, browser, proxy_url, app_url, color, notes,
+                    password_enc, totp_enc, backup_enc, extra_enc, pinned, tags_json, time.time(), account_id,
+                ),
+            )
+            conn.commit()
+        return self.get_account(account_id)  # type: ignore[return-value]
+
+    def toggle_pin(self, account_id: str, pinned: bool | None = None) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT pinned FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            if not row:
+                raise KeyError("账号不存在")
+            new_val = (0 if row["pinned"] else 1) if pinned is None else (1 if pinned else 0)
+            conn.execute(
+                "UPDATE accounts SET pinned = ?, updated_at = ? WHERE id = ?",
+                (new_val, time.time(), account_id),
+            )
+            conn.commit()
+        return self.get_account(account_id)  # type: ignore[return-value]
+
+    def touch_launched(self, account_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE accounts SET last_launched_at = ? WHERE id = ?", (time.time(), account_id))
+            conn.commit()
+
+    def delete_account(self, account_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM accounts WHERE id = ?", (account_id,))
+            conn.commit()
+
+    # ── Portable Encrypted Export / Import (between 2 Windows PCs) ───────────
+
+    def export_portable(self, passphrase: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM accounts ORDER BY created_at ASC").fetchall()
+            accounts_plain = []
+            for r in rows:
+                accounts_plain.append(
+                    {
+                        "label": r["label"],
+                        "email": r["email"],
+                        "tier": r["tier"],
+                        "browser": r["browser"],
+                        "proxy_url": r["proxy_url"],
+                        "app_url": r["app_url"],
+                        "color": r["color"],
+                        "notes": r["notes"],
+                        "pinned": bool(r["pinned"]) if "pinned" in r.keys() else False,
+                        "tags": _parse_tags_json(r["tags"]) if "tags" in r.keys() else [],
+                        "password": dpapi_decrypt(r["password_enc"]) if r["password_enc"] else "",
+                        "totp_secret": dpapi_decrypt(r["totp_secret_enc"]) if r["totp_secret_enc"] else "",
+                        "backup_codes": dpapi_decrypt(r["backup_codes_enc"]) if r["backup_codes_enc"] else "",
+                        "extra_keys": dpapi_decrypt(r["extra_keys_enc"]) if r["extra_keys_enc"] else "",
+                    }
+                )
+        payload = {
+            "exported_at": time.time(),
+            "settings": self.get_settings(),
+            "accounts": accounts_plain,
+        }
+        return encrypt_portable_bundle(payload, passphrase)
+
+    def import_portable(self, bundle: dict[str, Any], passphrase: str) -> dict[str, int]:
+        payload = decrypt_portable_bundle(bundle, passphrase)
+        imported = 0
+        updated = 0
+        if isinstance(payload.get("settings"), dict):
+            self.update_settings(payload["settings"])
+
+        existing_by_email = {a["email"].lower(): a["id"] for a in self.list_accounts()}
+        for item in payload.get("accounts", []):
+            email = (item.get("email") or "").strip()
+            if not email:
+                continue
+            key = email.lower()
+            if key in existing_by_email:
+                self.update_account(existing_by_email[key], item)
+                updated += 1
+            else:
+                self.create_account(item)
+                imported += 1
+        return {"imported": imported, "updated": updated}
+
+    # ── Auto Encrypted Cloud-Folder Sync (OneDrive / Nutstore / iCloud) ──────
+
+    def get_sync_status(self) -> dict[str, Any]:
+        settings = self.get_settings()
+        folder = (settings.get("sync_folder") or "").strip()
+        has_pw = bool((settings.get("sync_passphrase_enc") or "").strip())
+        auto_on = settings.get("sync_auto") == "1"
+        try:
+            last_at = float(settings.get("sync_last_at") or "0")
+        except ValueError:
+            last_at = 0.0
+        return {
+            "sync_folder": folder,
+            "sync_auto": "1" if auto_on else "0",
+            "sync_has_passphrase": has_pw,
+            "sync_configured": bool(folder and has_pw),
+            "sync_last_at": last_at,
+        }
+
+    def configure_sync(
+        self,
+        sync_folder: str = "",
+        sync_auto: Any = False,
+        passphrase: str | None = None,
+    ) -> dict[str, Any]:
+        updates: dict[str, Any] = {
+            "sync_folder": (sync_folder or "").strip(),
+            "sync_auto": "1" if (sync_auto is True or str(sync_auto).strip().lower() in ("1", "true", "yes")) else "0",
+        }
+        if passphrase is not None and passphrase != "":
+            if len(passphrase) < 6:
+                raise ValueError("同步加密口令至少需要 6 位字符")
+            updates["sync_passphrase_enc"] = dpapi_encrypt(passphrase)
+        self.update_settings(updates)
+        return self.get_sync_status()
+
+    def _resolve_sync_params(self, folder: str = "", passphrase: str = "") -> tuple[Path, str]:
+        settings = self.get_settings()
+        f_str = (folder or settings.get("sync_folder") or "").strip()
+        if not f_str:
+            raise ValueError("请先设置云盘同步目录路径")
+        pw = passphrase
+        if not pw:
+            enc = (settings.get("sync_passphrase_enc") or "").strip()
+            if not enc:
+                raise ValueError("请先设置同步加密口令")
+            pw = dpapi_decrypt(enc)
+        return Path(os.path.expandvars(f_str)).expanduser(), pw
+
+    def sync_push(self, folder: str = "", passphrase: str = "") -> dict[str, Any]:
+        folder_path, pw = self._resolve_sync_params(folder=folder, passphrase=passphrase)
+        folder_path.mkdir(parents=True, exist_ok=True)
+        bundle = self.export_portable(pw)
+        target = folder_path / "vault_sync.ghub"
+        tmp_target = folder_path / "vault_sync.ghub.tmp"
+        tmp_target.write_text(json.dumps(bundle, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp_target, target)
+        now = time.time()
+        self.update_settings({"sync_last_at": str(now)})
+        return {
+            "ok": True,
+            "path": str(target),
+            "accounts_count": len(self.list_accounts()),
+            "sync_last_at": now,
+            "message": f"已加密推送到 {target}",
+        }
+
+    def sync_pull(self, folder: str = "", passphrase: str = "") -> dict[str, Any]:
+        folder_path, pw = self._resolve_sync_params(folder=folder, passphrase=passphrase)
+        target = folder_path / "vault_sync.ghub"
+        if not target.exists():
+            raise ValueError(f"云盘目录中未找到同步文件: {target}")
+        bundle = json.loads(target.read_text(encoding="utf-8"))
+        res = self.import_portable(bundle, pw)
+        now = time.time()
+        self.update_settings({"sync_last_at": str(now)})
+        return {
+            "ok": True,
+            "path": str(target),
+            "imported": res["imported"],
+            "updated": res["updated"],
+            "sync_last_at": now,
+            "message": f"已从云盘合并导入（新增 {res['imported']}，更新 {res['updated']}）",
+        }
+
+    def maybe_auto_sync_push(self) -> bool:
+        status = self.get_sync_status()
+        if status["sync_auto"] == "1" and status["sync_configured"]:
+            try:
+                self.sync_push()
+                return True
+            except Exception:
+                return False
+        return False

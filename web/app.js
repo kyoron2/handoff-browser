@@ -1,0 +1,1861 @@
+/* ==========================================================================
+   Handoff (handoff-browser) — Frontend Application Logic
+   ========================================================================== */
+
+(() => {
+  'use strict';
+
+  const SWATCH_COLORS = ['#2563eb', '#4f46e5', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777'];
+
+  const VIEW_META = {
+    accounts: {
+      title: '账号',
+      subtitle: '你负责登录，Agent 负责干活 · 多账号独立浏览器桥接',
+    },
+    agent: {
+      title: 'Agent 接入',
+      subtitle: '一次配置统一 MCP 服务端，让 Claude Code / Cursor / Antigravity 随时接管任意已登录账号',
+    },
+    router: {
+      title: '链接选号（仅 Windows）',
+      subtitle: '普通网页 0 延迟交给日常浏览器，遇到 OAuth 授权链接自动弹出选号浮窗',
+    },
+    settings: {
+      title: '设置',
+      subtitle: '常规偏好、加密备份与恢复，以及本地网络代理配置',
+    },
+  };
+
+  const CDP_TAB_FILES = {
+    claude_code: 'claude-code.sh',
+    playwright_mcp: 'playwright-mcp.json',
+    chrome_devtools_mcp: 'chrome-devtools-mcp.json',
+    playwright_py: 'connect_cdp.py',
+  };
+
+  const UNIFIED_TAB_FILES = {
+    claude_code: 'claude-code.sh',
+    cursor_json: 'cursor-mcp.json',
+    antigravity_json: 'antigravity-mcp.json',
+  };
+
+  let state = {
+    accounts: [],
+    settings: {},
+    flclash_online: false,
+    running_count: 0,
+    autostart: false,
+    router_registered: false,
+    sync_configured: false,
+    sync_has_passphrase: false,
+    sync_last_at: 0,
+  };
+  let flclashRules = { js: '', yaml: '', multiport_js: '', multiport_yaml: '', assignments: [] };
+  let flclashMode = 'single';
+  let flclashRulesLoaded = false;
+
+  let activeView = 'accounts';
+  let activeFilter = 'all'; // 'all' | 'running' | 'pinned' | 'tag:<name>'
+  let searchQuery = '';
+  let openMenuAccId = null;
+
+  // Agent Unified MCP state
+  let unifiedMcpData = null;
+  let unifiedMcpTab = 'claude_code';
+
+  // Cloud auto-sync switch state
+  let syncAutoLocal = false;
+
+  // Drawer state
+  let drawerAccountId = null;
+  let drawerMode = 'secrets'; // 'secrets' | 'edit' | 'create'
+  let revealedPassword = false;
+
+  // Official login state (2-phase: configure -> launch -> user-confirmed save)
+  let olProfileId = null;
+  let olBrowser = 'edge';
+  let olPollTimer = null;
+
+  // Per-account MCP / CDP modal state
+  let cdpAccountId = null;
+  let cdpData = null;
+  let cdpActiveTab = 'claude_code';
+
+  // TOTP live countdown tracking & DOM diff guard
+  let lastStateFetchMs = Date.now();
+  let lastAccountsHtml = null;
+  let lastFilterBarHtml = null;
+
+  /* ------------------------------------------------------------------------
+     Utilities
+     ------------------------------------------------------------------------ */
+
+  const $ = (id) => document.getElementById(id);
+
+  function esc(str) {
+    return String(str ?? '').replace(/[&<>"']/g, (m) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }[m]));
+  }
+
+  function parseTagsInput(raw) {
+    const parts = String(raw || '')
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const seen = new Set();
+    const out = [];
+    for (const t of parts) {
+      if (!seen.has(t)) {
+        seen.add(t);
+        out.push(t);
+      }
+    }
+    return out;
+  }
+
+  function appendTagToInput(inputId, tag) {
+    const input = $(inputId);
+    if (!input) return;
+    const current = parseTagsInput(input.value);
+    if (!current.includes(tag)) current.push(tag);
+    input.value = current.join(', ');
+    input.focus();
+  }
+
+  function formatTotp(code) {
+    const s = String(code || '').replace(/\s+/g, '');
+    if (s.length === 6) return `${s.slice(0, 3)} ${s.slice(3)}`;
+    return s;
+  }
+
+  function toast(msg, type = 'info') {
+    const wrap = $('toastContainer');
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = msg;
+    wrap.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transform = 'translateY(8px)';
+      el.style.transition = 'opacity 0.2s, transform 0.2s';
+      setTimeout(() => el.remove(), 220);
+    }, 3400);
+  }
+
+  async function api(url, opts = {}) {
+    let res;
+    try {
+      res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts,
+      });
+    } catch {
+      throw new Error('无法连接本地服务，请确认 Handoff 正在运行');
+    }
+    let data = {};
+    try {
+      data = await res.json();
+    } catch {
+      data = {};
+    }
+    if (!res.ok) throw new Error(data.error || `请求失败 (${res.status})`);
+    return data;
+  }
+
+  async function copyPlainText(text, successMsg, triggerBtn = null) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(successMsg || '已复制到剪贴板', 'success');
+      if (triggerBtn) {
+        const prev = triggerBtn.textContent;
+        triggerBtn.textContent = '✓ 已复制';
+        setTimeout(() => {
+          triggerBtn.textContent = prev;
+        }, 1600);
+      }
+    } catch {
+      toast('复制失败，请手动选中复制', 'error');
+    }
+  }
+
+  async function withButtonBusy(btn, busyText, fn) {
+    if (!btn) return fn();
+    if (btn.disabled) return;
+    const origHtml = btn.innerHTML;
+    btn.disabled = true;
+    if (busyText) btn.textContent = busyText;
+    try {
+      return await fn();
+    } finally {
+      if (btn.isConnected) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Theme Management
+     ------------------------------------------------------------------------ */
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('gah_theme', theme);
+    } catch {}
+    document.querySelectorAll('[data-theme-set]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.themeSet === theme);
+    });
+  }
+
+  function initTheme() {
+    const current = document.documentElement.getAttribute('data-theme') || 'light';
+    applyTheme(current);
+    document.querySelectorAll('[data-theme-set]').forEach((btn) => {
+      btn.addEventListener('click', () => applyTheme(btn.dataset.themeSet));
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     View Navigation (4 Primary Views)
+     ------------------------------------------------------------------------ */
+
+  function switchView(name) {
+    activeView = name;
+    document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.view === name);
+    });
+    ['accounts', 'agent', 'router', 'settings'].forEach((v) => {
+      const sec = $(`view-${v}`);
+      if (sec) sec.style.display = v === name ? '' : 'none';
+    });
+    const meta = VIEW_META[name] || VIEW_META.accounts;
+    $('pageTitle').textContent = meta.title;
+    $('pageSubtitle').textContent = meta.subtitle;
+    $('accountsTopbarActions').style.display = name === 'accounts' ? 'flex' : 'none';
+
+    if (name === 'agent') {
+      if (!unifiedMcpData) loadUnifiedMcp();
+      renderAgentActiveCdp();
+    }
+    if (name === 'settings' && !flclashRulesLoaded) {
+      loadFlclashRules();
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Color Swatches
+     ------------------------------------------------------------------------ */
+
+  function renderColorSwatches(selected) {
+    const wrap = $('colorSwatches');
+    const current = selected || '#2563eb';
+    $('accColor').value = current;
+    wrap.innerHTML = SWATCH_COLORS.map(
+      (c) => `<button type="button" class="swatch ${c.toLowerCase() === current.toLowerCase() ? 'active' : ''}" data-color="${c}" style="background:${c}" title="${c}"></button>`
+    ).join('');
+    wrap.querySelectorAll('.swatch').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const col = btn.dataset.color;
+        $('accColor').value = col;
+        wrap.querySelectorAll('.swatch').forEach((b) => b.classList.toggle('active', b === btn));
+        if (drawerMode === 'create' || drawerMode === 'edit') {
+          $('drawerAvatar').style.background = col;
+        }
+      });
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     Accounts Rendering (Unified Grid + Filter Tag Bar + Pin/Running Sort)
+     ------------------------------------------------------------------------ */
+
+  function getElapsedSeconds() {
+    return Math.floor((Date.now() - lastStateFetchMs) / 1000);
+  }
+
+  function renderFilterBar(all) {
+    const bar = $('accountFilterBar');
+    if (!all.length) {
+      bar.style.display = 'none';
+      lastFilterBarHtml = '';
+      return;
+    }
+    bar.style.display = 'flex';
+
+    const runningCount = all.filter((a) => a.running || a.cdp_port).length;
+    const pinnedCount = all.filter((a) => a.pinned).length;
+    const tagCounts = new Map();
+    for (const a of all) {
+      for (const t of (Array.isArray(a.tags) ? a.tags : [])) {
+        tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+      }
+    }
+
+    // Reset filter to 'all' if active tag no longer exists
+    if (activeFilter.startsWith('tag:') && !tagCounts.has(activeFilter.slice(4))) {
+      activeFilter = 'all';
+    }
+
+    const chips = [
+      { key: 'all', label: '全部', count: all.length },
+      { key: 'running', label: '运行中', count: runningCount },
+      { key: 'pinned', label: '已置顶', count: pinnedCount },
+    ];
+    for (const [tag, count] of tagCounts.entries()) {
+      chips.push({ key: `tag:${tag}`, label: tag, count });
+    }
+
+    const html = chips
+      .map(
+        (c) => `<button type="button" class="filter-chip ${activeFilter === c.key ? 'active' : ''}" data-filter="${esc(c.key)}">${esc(c.label)} <span class="filter-chip-count">${c.count}</span></button>`
+      )
+      .join('');
+
+    if (html !== lastFilterBarHtml) {
+      bar.innerHTML = html;
+      lastFilterBarHtml = html;
+    }
+  }
+
+  function renderAccounts() {
+    const wrap = $('accountsContainer');
+    const all = state.accounts || [];
+    $('navAccountCount').textContent = String(all.length);
+    $('accountSearchWrap').style.display = all.length > 0 ? 'flex' : 'none';
+
+    const activeCdpCount = all.filter((a) => Boolean(a.cdp_port)).length;
+    const cdpBadge = $('navCdpCount');
+    if (cdpBadge) {
+      cdpBadge.textContent = String(activeCdpCount);
+      cdpBadge.style.display = activeCdpCount > 0 ? '' : 'none';
+    }
+
+    renderFilterBar(all);
+
+    if (all.length === 0) {
+      const emptyHtml = `
+        <div class="empty-hero">
+          <div class="empty-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v8M8 12h8"/></svg>
+          </div>
+          <h3>开始添加你的第一个独立账号窗口</h3>
+          <p>点击下方按钮将弹出纯净的独立浏览器窗口走官方登录（支持 Google / GitHub / X / Notion 等任意网站），登录完成后即可交给 AI Agent 通过本地 MCP / CDP 接管操作。</p>
+          <div class="empty-actions">
+            <button class="btn btn-primary" type="button" data-action="official-login">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+              <span>官方登录添加账号</span>
+            </button>
+            <button class="btn" type="button" data-action="import-local">导入本机 Edge / Chrome</button>
+            <button class="btn btn-ghost" type="button" data-action="manual-add">手动录入</button>
+          </div>
+        </div>`;
+      if (emptyHtml !== lastAccountsHtml) {
+        wrap.innerHTML = emptyHtml;
+        lastAccountsHtml = emptyHtml;
+      }
+      return;
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    let filtered = all.filter((a) => {
+      if (activeFilter === 'running' && !(a.running || a.cdp_port)) return false;
+      if (activeFilter === 'pinned' && !a.pinned) return false;
+      if (activeFilter.startsWith('tag:')) {
+        const targetTag = activeFilter.slice(4);
+        if (!Array.isArray(a.tags) || !a.tags.includes(targetTag)) return false;
+      }
+      if (q) {
+        const tagText = (Array.isArray(a.tags) ? a.tags.join(' ') : '').toLowerCase();
+        return (
+          (a.label || '').toLowerCase().includes(q) ||
+          (a.email || '').toLowerCase().includes(q) ||
+          (a.notes || '').toLowerCase().includes(q) ||
+          tagText.includes(q)
+        );
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      const noMatchHtml = `
+        <div class="empty-hero" style="padding:36px 24px">
+          <h3 style="font-size:16px">没有匹配的账号</h3>
+          <p style="margin-bottom:0">尝试切换筛选标签或清空搜索框，查看全部 ${all.length} 个账号。</p>
+        </div>`;
+      if (noMatchHtml !== lastAccountsHtml) {
+        wrap.innerHTML = noMatchHtml;
+        lastAccountsHtml = noMatchHtml;
+      }
+      return;
+    }
+
+    // Sort: pinned first -> running / CDP active second -> original order
+    const indexed = filtered.map((a, idx) => ({ a, idx }));
+    indexed.sort((x, y) => {
+      const px = x.a.pinned ? 1 : 0;
+      const py = y.a.pinned ? 1 : 0;
+      if (px !== py) return py - px;
+      const rx = (x.a.running || x.a.cdp_port) ? 1 : 0;
+      const ry = (y.a.running || y.a.cdp_port) ? 1 : 0;
+      if (rx !== ry) return ry - rx;
+      return x.idx - y.idx;
+    });
+
+    const defaultProxyPort = (state.settings.flclash_port || '').trim();
+    const defaultProxyHost = (state.settings.flclash_host || '').trim();
+
+    const renderCard = (a) => {
+      const initial = esc((a.label || a.email || 'H').trim()[0].toUpperCase());
+      const proxyLabel = a.proxy_url
+        ? a.proxy_url
+        : (defaultProxyHost && defaultProxyPort ? `代理 :${defaultProxyPort}` : '直连');
+      const browserLabel = a.browser === 'chrome' ? 'Chrome 独立窗口' : 'Edge 独立窗口';
+      const menuOpen = openMenuAccId === a.id;
+      const tags = Array.isArray(a.tags) ? a.tags : [];
+
+      let totpHtml = '';
+      if (a.has_totp && a.totp) {
+        const rem = Math.max(0, (a.totp.remaining || 0) - getElapsedSeconds());
+        const pct = Math.max(0, Math.min(100, (rem / 30) * 100));
+        const barCls = rem <= 4 ? 'danger' : rem <= 8 ? 'warn' : '';
+        totpHtml = `
+          <div class="totp-widget" data-totp-acc="${esc(a.id)}" data-totp-base="${a.totp.remaining || 0}">
+            <div class="totp-top">
+              <div>
+                <div class="totp-label">2FA 动态验证码</div>
+                <div class="totp-code">${esc(formatTotp(a.totp.code))}</div>
+              </div>
+              <div class="totp-right">
+                <span class="totp-sec">${rem}s</span>
+                <button class="btn btn-sm" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="totp">复制</button>
+              </div>
+            </div>
+            <div class="totp-bar-track">
+              <div class="totp-bar-fill ${barCls}" style="width:${pct.toFixed(1)}%"></div>
+            </div>
+          </div>`;
+      }
+
+      return `
+        <article class="account-card ${a.pinned ? 'is-pinned' : ''} ${a.running ? 'is-running' : ''}">
+          <div class="card-top">
+            <div class="avatar" style="background:${esc(a.color || '#2563eb')}">
+              ${initial}
+              ${a.running ? '<span class="avatar-pulse" title="独立窗口运行中"></span>' : ''}
+            </div>
+            <div class="card-identity">
+              <div class="card-name-row">
+                <span class="card-name">${esc(a.label)}</span>
+                ${a.running ? '<span class="pill-tag running">运行中</span>' : ''}
+                ${a.cdp_port ? `<span class="pill-tag cdp" title="${esc(a.cdp_http || '')}">CDP :${a.cdp_port}</span>` : ''}
+              </div>
+              <div class="card-email-row">
+                <span class="card-email" title="${esc(a.email)}">${esc(a.email)}</span>
+                <button class="copy-inline-btn" type="button" title="复制邮箱" data-action="copy-email" data-email="${esc(a.email)}">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="card-top-actions">
+              <button class="btn btn-ghost btn-icon pin-btn ${a.pinned ? 'pinned' : ''}" type="button"
+                title="${a.pinned ? '取消置顶' : '置顶此账号'}"
+                data-action="toggle-pin" data-id="${esc(a.id)}" aria-pressed="${Boolean(a.pinned)}">
+                <svg viewBox="0 0 24 24" fill="${a.pinned ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+              </button>
+              <div class="menu-anchor">
+                <button class="btn btn-ghost btn-icon" type="button" title="更多操作" data-action="toggle-menu" data-id="${esc(a.id)}" aria-expanded="${menuOpen}">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+                </button>
+                <div class="dropdown-menu ${menuOpen ? 'open' : ''}">
+                  <button class="menu-item" type="button" data-action="open-secrets" data-id="${esc(a.id)}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                    <span>密钥保险箱</span>
+                  </button>
+                  ${a.has_password ? `
+                  <button class="menu-item" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="password">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                    <span>复制登录密码</span>
+                  </button>` : ''}
+                  <button class="menu-item" type="button" data-action="open-edit" data-id="${esc(a.id)}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                    <span>编辑账号资料</span>
+                  </button>
+                  <button class="menu-item" type="button" data-action="shortcut" data-id="${esc(a.id)}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                    <span>创建桌面快捷方式</span>
+                  </button>
+                  <button class="menu-item" type="button" data-action="clear-cache" data-id="${esc(a.id)}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                    <span>清理缓存（保登录）</span>
+                  </button>
+                  ${a.running ? `
+                  <button class="menu-item" type="button" data-action="stop" data-id="${esc(a.id)}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                    <span>关闭独立窗口</span>
+                  </button>` : ''}
+                  <div class="menu-divider"></div>
+                  <button class="menu-item danger" type="button" data-action="delete" data-id="${esc(a.id)}" data-label="${esc(a.label)}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
+                    <span>删除账号与数据</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="meta-chips">
+            <span class="meta-chip">${esc(browserLabel)}</span>
+            <span class="meta-chip">${esc(proxyLabel)}</span>
+            <span class="meta-chip">${a.size_mb ?? 0} MB</span>
+            ${tags.map((t) => `<span class="tag-pill">${esc(t)}</span>`).join('')}
+          </div>
+
+          ${a.notes ? `<div class="card-note" title="${esc(a.notes)}">${esc(a.notes)}</div>` : ''}
+          ${totpHtml}
+
+          <div class="card-actions">
+            <button class="btn btn-primary" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+              <span>打开窗口</span>
+            </button>
+            <button class="btn" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="app" title="以精简桌面应用模式启动">App</button>
+            <button class="btn btn-amber" type="button" data-action="reauth" data-id="${esc(a.id)}" title="直达登录页并自动预填邮箱">⚡ 重登</button>
+            ${a.running ? `
+            <button class="btn btn-icon" type="button" data-action="stop" data-id="${esc(a.id)}" title="关闭该运行中窗口">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            </button>` : ''}
+          </div>
+
+          <button class="card-cdp-bar ${a.cdp_port ? 'active' : ''}" type="button" data-action="open-cdp" data-id="${esc(a.id)}" title="为 AI Agent / MCP 开启或查看仅限本机的 CDP 桥接配置">
+            <span class="card-cdp-bar-left">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              <span>MCP / CDP 桥接</span>
+            </span>
+            <span class="card-cdp-bar-right">${a.cdp_port ? `● 127.0.0.1:${a.cdp_port}` : '一键接入 →'}</span>
+          </button>
+        </article>`;
+    };
+
+    const html = `<div class="account-grid">${indexed.map((item) => renderCard(item.a)).join('')}</div>`;
+    if (html !== lastAccountsHtml) {
+      wrap.innerHTML = html;
+      lastAccountsHtml = html;
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Agent 接入 Page (Unified MCP + Active CDP Accounts)
+     ------------------------------------------------------------------------ */
+
+  function renderUnifiedMcpTab(tab) {
+    unifiedMcpTab = tab;
+    document.querySelectorAll('[data-unified-tab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.unifiedTab === tab);
+    });
+    $('agentMcpFilename').textContent = UNIFIED_TAB_FILES[tab] || 'mcp.json';
+    $('agentMcpPre').textContent = (unifiedMcpData && unifiedMcpData[tab]) || '（暂无配置模板）';
+  }
+
+  async function loadUnifiedMcp() {
+    $('agentMcpLoading').style.display = 'flex';
+    $('agentMcpError').style.display = 'none';
+    $('agentMcpReady').style.display = 'none';
+    try {
+      const data = await api('/api/mcp/unified');
+      unifiedMcpData = data;
+      const tools = data.tools || [];
+      $('agentMcpTools').innerHTML = tools.map((t) => {
+        const name = typeof t === 'string' ? t : (t && t.name) || '';
+        const desc = typeof t === 'object' && t && t.description ? t.description : '';
+        return `<span class="mcp-tool-chip" title="${esc(desc)}">${esc(name)}</span>`;
+      }).join('');
+      renderUnifiedMcpTab(unifiedMcpTab || 'claude_code');
+      $('agentMcpLoading').style.display = 'none';
+      $('agentMcpReady').style.display = 'block';
+    } catch (e) {
+      $('agentMcpLoading').style.display = 'none';
+      $('agentMcpError').style.display = 'block';
+      $('agentMcpErrorText').textContent = `加载统一 MCP 配置失败：${e.message}`;
+    }
+  }
+
+  function renderAgentActiveCdp() {
+    const wrap = $('agentActiveCdpList');
+    if (!wrap) return;
+    const active = (state.accounts || []).filter((a) => Boolean(a.cdp_port));
+    if (active.length === 0) {
+      wrap.innerHTML = '<div class="import-empty">当前没有已开启 CDP 的独立窗口。可前往「账号」页点击任意卡片底部的「MCP / CDP 桥接」按需开启，或通过统一 MCP 工具 <code>open_account</code> 自动拉起。</div>';
+      return;
+    }
+    wrap.innerHTML = `<div class="cdp-active-list">${active.map((a) => `
+      <div class="cdp-active-row">
+        <div>
+          <strong style="font-size:13.5px">${esc(a.label)}</strong>
+          <span style="font-size:12px;color:var(--text-muted);margin-left:6px">${esc(a.email)}</span>
+          <div style="margin-top:4px"><span class="pill-tag cdp">${esc(a.cdp_http || `http://127.0.0.1:${a.cdp_port}`)}</span></div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-sm" type="button" data-agent-copy-http="${esc(a.cdp_http || `http://127.0.0.1:${a.cdp_port}`)}">复制 HTTP</button>
+          <button class="btn btn-sm btn-indigo" type="button" data-agent-open-cdp="${esc(a.id)}">查看配置</button>
+          <button class="btn btn-sm" type="button" data-agent-stop="${esc(a.id)}">关闭窗口</button>
+        </div>
+      </div>`).join('')}</div>`;
+  }
+
+  /* ------------------------------------------------------------------------
+     State Polling & Smooth TOTP Ticker
+     ------------------------------------------------------------------------ */
+
+  async function refreshState() {
+    try {
+      state = await api('/api/state');
+      lastStateFetchMs = Date.now();
+
+      const host = (state.settings.flclash_host || '').trim();
+      const port = (state.settings.flclash_port || '').trim();
+      const proxyConfigured = Boolean(host && port);
+      if (!proxyConfigured) {
+        $('proxyDot').className = 'status-dot';
+        $('proxyStatusText').textContent = '未配置本地代理（直连）';
+      } else {
+        $('proxyDot').className = `status-dot ${state.flclash_online ? 'online' : 'offline'}`;
+        $('proxyStatusText').textContent = state.flclash_online ? `本地代理在线 :${port}` : `代理未连接 :${port}`;
+      }
+
+      $('runningCountText').textContent = `运行中窗口: ${state.running_count}`;
+      $('autostartMiniText').textContent = `自启: ${state.autostart ? '开' : '关'}`;
+
+      const sw = $('autostartSwitch');
+      if (sw) {
+        sw.classList.toggle('on', Boolean(state.autostart));
+        sw.setAttribute('aria-checked', String(Boolean(state.autostart)));
+      }
+
+      const routerReg = Boolean(state.router_registered);
+      const routerPill = $('routerStatusPill');
+      if (routerPill) {
+        routerPill.textContent = routerReg ? '已注册为系统浏览器选项' : '未注册';
+        routerPill.className = `pill-tag ${routerReg ? 'running' : ''}`;
+      }
+      const unregBtn = $('routerUnregisterBtn');
+      if (unregBtn) unregBtn.disabled = !routerReg;
+
+      const syncConfigured = Boolean(state.sync_configured);
+      const syncPill = $('syncCloudPill');
+      if (syncPill) {
+        syncPill.textContent = syncConfigured ? '已配置' : '未配置';
+        syncPill.className = `pill-tag ${syncConfigured ? 'running' : ''}`;
+      }
+      const syncLastEl = $('syncLastAtText');
+      if (syncLastEl) {
+        const ts = Number(state.sync_last_at || 0);
+        syncLastEl.textContent = ts > 0
+          ? `上次备份：${new Date(ts * 1000).toLocaleString('zh-CN')}`
+          : '上次备份：尚未同步';
+      }
+      const syncPassEl = $('syncPassInput');
+      if (syncPassEl) {
+        syncPassEl.placeholder = state.sync_has_passphrase ? '已安全保存（留空保持不变）' : '输入备份加密密码';
+      }
+      syncAutoLocal = state.settings.sync_auto === '1';
+      const syncAutoSw = $('syncAutoSwitch');
+      if (syncAutoSw) {
+        syncAutoSw.classList.toggle('on', syncAutoLocal);
+        syncAutoSw.setAttribute('aria-checked', String(syncAutoLocal));
+      }
+
+      const fieldMap = {
+        setHost: state.settings.flclash_host,
+        setPort: state.settings.flclash_port,
+        setGroup: state.settings.flclash_group_name,
+        setNode: state.settings.flclash_node_name,
+        setBrowser: state.settings.default_browser,
+        setClipSec: state.settings.clipboard_clear_sec,
+        setRouterFallback: state.settings.router_fallback_browser || 'edge',
+        setRouterPatterns: state.settings.router_patterns ?? '',
+        syncFolderInput: state.settings.sync_folder ?? '',
+      };
+      for (const [id, val] of Object.entries(fieldMap)) {
+        const el = $(id);
+        if (el && document.activeElement !== el) el.value = val ?? '';
+      }
+
+      renderAccounts();
+      if (activeView === 'agent') renderAgentActiveCdp();
+    } catch (err) {
+      console.error('refreshState failed:', err);
+    }
+  }
+
+  function tickTotpBars() {
+    const elapsed = getElapsedSeconds();
+    let needsRefresh = false;
+    document.querySelectorAll('.totp-widget[data-totp-base]').forEach((widget) => {
+      const base = parseInt(widget.dataset.totpBase || '0', 10);
+      const rem = Math.max(0, base - elapsed);
+      const secEl = widget.querySelector('.totp-sec');
+      const fillEl = widget.querySelector('.totp-bar-fill');
+      if (secEl) secEl.textContent = `${rem}s`;
+      if (fillEl) {
+        fillEl.style.width = `${Math.max(0, Math.min(100, (rem / 30) * 100)).toFixed(1)}%`;
+        fillEl.classList.toggle('danger', rem <= 4);
+        fillEl.classList.toggle('warn', rem > 4 && rem <= 8);
+      }
+      if (base > 0 && rem === 0) needsRefresh = true;
+    });
+    if (needsRefresh) refreshState();
+  }
+
+  /* ------------------------------------------------------------------------
+     Account Actions
+     ------------------------------------------------------------------------ */
+
+  async function togglePinAccount(id) {
+    try {
+      const updated = await api(`/api/accounts/${id}/pin`, { method: 'POST', body: JSON.stringify({}) });
+      toast(updated.pinned ? `已置顶「${updated.label}」` : `已取消置顶「${updated.label}」`, 'success');
+      refreshState();
+    } catch (e) {
+      toast('置顶操作失败: ' + e.message, 'error');
+    }
+  }
+
+  async function launchAccount(id, mode, btn = null) {
+    return withButtonBusy(btn, mode === 'app' ? '启动中...' : '正在打开...', async () => {
+      try {
+        const res = await api(`/api/accounts/${id}/launch`, { method: 'POST', body: JSON.stringify({ mode }) });
+        toast(res.message || `已启动独立窗口（代理: ${res.proxy}）`, 'success');
+        refreshState();
+      } catch (e) {
+        toast('启动失败: ' + e.message, 'error');
+      }
+    });
+  }
+
+  async function stopAccount(id, btn = null) {
+    return withButtonBusy(btn, null, async () => {
+      try {
+        const res = await api(`/api/accounts/${id}/stop`, { method: 'POST', body: JSON.stringify({}) });
+        toast(res.stopped ? '已关闭独立窗口' : '该窗口未在运行中', 'info');
+        refreshState();
+      } catch (e) {
+        toast('关闭失败: ' + e.message, 'error');
+      }
+    });
+  }
+
+  async function reauthAccount(id, btn = null) {
+    return withButtonBusy(btn, '启动中...', async () => {
+      try {
+        const res = await api(`/api/accounts/${id}/reauth`, { method: 'POST', body: JSON.stringify({}) });
+        let msg = '已打开重登页并预填邮箱';
+        if (res.copied === 'password') msg += `；密码已自动复制（${res.clear_after_sec}秒后清空）`;
+        if (res.has_totp && res.totp) msg += `；当前 2FA: ${formatTotp(res.totp.code)}`;
+        toast(msg, 'success');
+        refreshState();
+      } catch (e) {
+        toast('重登失败: ' + e.message, 'error');
+      }
+    });
+  }
+
+  async function copyAccountSecret(id, field) {
+    try {
+      const res = await api(`/api/accounts/${id}/copy`, { method: 'POST', body: JSON.stringify({ field }) });
+      const labelMap = { password: '密码', totp: '2FA 验证码', backup_codes: '备用恢复码', extra_keys: '零散密钥', email: '邮箱' };
+      toast(`已复制${labelMap[field] || '内容'}（${res.clear_after_sec} 秒后自动清空剪贴板）`, 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function createShortcut(id) {
+    try {
+      const res = await api(`/api/accounts/${id}/shortcut`, { method: 'POST', body: JSON.stringify({ app_mode: false }) });
+      toast('已创建桌面快捷方式: ' + res.path, 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function clearCache(id) {
+    try {
+      const res = await api(`/api/accounts/${id}/clear-cache`, { method: 'POST', body: JSON.stringify({}) });
+      toast(`已清理缓存，释放 ${res.freed_mb} MB（登录态完整保留）`, 'success');
+      refreshState();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function deleteAccount(id, label) {
+    if (!confirm(`确定删除账号「${label}」吗？\n确认后会同时彻底删除该账号的本地独立窗口数据目录。`)) return;
+    try {
+      await api(`/api/accounts/${id}?wipe=1`, { method: 'DELETE' });
+      if (drawerAccountId === id) closeDrawer();
+      toast('已删除账号及独立窗口数据', 'success');
+      refreshState();
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Slide-over Drawer (Secrets Vault & Edit / Create Account)
+     ------------------------------------------------------------------------ */
+
+  function setDrawerTab(tab) {
+    drawerMode = tab;
+    document.querySelectorAll('.drawer-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.drawerTab === tab);
+    });
+    const isEdit = tab === 'edit' || tab === 'create';
+    $('drawerPaneSecrets').style.display = isEdit ? 'none' : '';
+    $('drawerPaneEdit').style.display = isEdit ? '' : 'none';
+    $('drawerFooterEdit').style.display = isEdit ? 'flex' : 'none';
+    $('drawerFooterSecrets').style.display = isEdit ? 'none' : 'flex';
+  }
+
+  function populateEditForm(acc) {
+    $('accId').value = acc ? acc.id : '';
+    $('accLabel').value = acc ? acc.label : '';
+    $('accEmail').value = acc ? acc.email : '';
+    $('accTags').value = acc && Array.isArray(acc.tags) ? acc.tags.join(', ') : '';
+    $('accBrowser').value = acc ? acc.browser : (state.settings.default_browser || 'edge');
+    $('accProxy').value = acc ? acc.proxy_url : '';
+    $('accUrl').value = acc ? acc.app_url : 'https://mail.google.com';
+    $('accNotes').value = acc ? acc.notes : '';
+    $('accPass').value = '';
+    $('accTotp').value = '';
+    $('accBackup').value = '';
+    $('accExtra').value = '';
+    renderColorSwatches(acc ? acc.color : '#2563eb');
+  }
+
+  async function loadSecretsIntoDrawer(accId) {
+    const wrap = $('secretsContent');
+    wrap.innerHTML = '<div style="color:var(--text-muted);font-size:13px;padding:12px 0">正在解密本机密钥箱...</div>';
+    revealedPassword = false;
+    try {
+      const s = await api(`/api/accounts/${accId}/secrets`);
+      const hasPass = Boolean(s.password);
+      const hasTotp = Boolean(s.totp);
+      wrap.innerHTML = `
+        <div class="secret-card">
+          <div class="secret-card-head">
+            <span class="secret-card-label">账号邮箱 / 用户名</span>
+            <button class="btn btn-sm" type="button" data-drawer-copy="email">复制</button>
+          </div>
+          <div class="secret-value">${esc(s.email)}</div>
+        </div>
+
+        <div class="secret-card">
+          <div class="secret-card-head">
+            <span class="secret-card-label">登录密码（本机加密保存）</span>
+            <div style="display:flex;gap:6px">
+              ${hasPass ? '<button class="btn btn-sm" type="button" id="togglePassVisBtn">显示</button>' : ''}
+              ${hasPass ? '<button class="btn btn-sm" type="button" data-drawer-copy="password">复制</button>' : ''}
+            </div>
+          </div>
+          <div class="secret-value ${hasPass ? 'masked' : ''}" id="secretPassValue">${hasPass ? '••••••••••••' : '（未保存密码，可切到编辑页补充）'}</div>
+        </div>
+
+        <div class="secret-card">
+          <div class="secret-card-head">
+            <span class="secret-card-label">2FA 实时动态验证码</span>
+            ${hasTotp ? '<button class="btn btn-sm" type="button" data-drawer-copy="totp">复制</button>' : ''}
+          </div>
+          <div class="secret-value" style="font-size:18px;font-weight:700;color:var(--accent)">
+            ${hasTotp ? `${esc(formatTotp(s.totp.code))} <span style="font-size:12px;font-weight:500;color:var(--text-muted)">（剩余 ${s.totp.remaining}s）</span>` : '<span style="font-size:13px;font-weight:400;color:var(--text-muted)">（未配置 2FA 密钥）</span>'}
+          </div>
+        </div>
+
+        <div class="secret-card">
+          <div class="secret-card-head">
+            <span class="secret-card-label">备用恢复码</span>
+            ${s.backup_codes ? '<button class="btn btn-sm" type="button" data-drawer-copy="backup_codes">复制</button>' : ''}
+          </div>
+          ${s.backup_codes ? `<pre class="secret-pre">${esc(s.backup_codes)}</pre>` : '<div style="font-size:12.5px;color:var(--text-muted)">（空）</div>'}
+        </div>
+
+        <div class="secret-card">
+          <div class="secret-card-head">
+            <span class="secret-card-label">其他零散密钥 / API Key / 辅助信息</span>
+            ${s.extra_keys ? '<button class="btn btn-sm" type="button" data-drawer-copy="extra_keys">复制</button>' : ''}
+          </div>
+          ${s.extra_keys ? `<pre class="secret-pre">${esc(s.extra_keys)}</pre>` : '<div style="font-size:12.5px;color:var(--text-muted)">（空）</div>'}
+        </div>`;
+
+      const toggleBtn = $('togglePassVisBtn');
+      if (toggleBtn && hasPass) {
+        toggleBtn.addEventListener('click', () => {
+          revealedPassword = !revealedPassword;
+          const valEl = $('secretPassValue');
+          valEl.textContent = revealedPassword ? s.password : '••••••••••••';
+          valEl.classList.toggle('masked', !revealedPassword);
+          toggleBtn.textContent = revealedPassword ? '隐藏' : '显示';
+        });
+      }
+      wrap.querySelectorAll('[data-drawer-copy]').forEach((btn) => {
+        btn.addEventListener('click', () => copyAccountSecret(accId, btn.dataset.drawerCopy));
+      });
+    } catch (e) {
+      wrap.innerHTML = `<div style="color:var(--rose);font-size:13px">读取密钥失败：${esc(e.message)}</div>`;
+    }
+  }
+
+  function openAccountDrawer(acc, initialTab = 'secrets') {
+    drawerAccountId = acc ? acc.id : null;
+    const isCreate = !acc;
+
+    $('drawerTabs').style.display = isCreate ? 'none' : 'flex';
+    $('drawerTitle').textContent = isCreate ? '手动录入账号' : acc.label;
+    $('drawerSubtitle').textContent = isCreate ? '保存后自动创建独立窗口与本机加密记录' : acc.email;
+    $('drawerAvatar').textContent = (acc ? acc.label : '+')[0].toUpperCase();
+    $('drawerAvatar').style.background = acc ? (acc.color || '#2563eb') : '#2563eb';
+
+    populateEditForm(acc);
+    setDrawerTab(isCreate ? 'create' : initialTab);
+    $('accountDrawer').classList.add('open');
+
+    if (!isCreate && initialTab === 'secrets') {
+      loadSecretsIntoDrawer(acc.id);
+    }
+  }
+
+  function closeDrawer() {
+    $('accountDrawer').classList.remove('open');
+    drawerAccountId = null;
+  }
+
+  async function saveDrawerAccount() {
+    const id = $('accId').value;
+    const payload = {
+      label: $('accLabel').value.trim(),
+      email: $('accEmail').value.trim(),
+      tags: parseTagsInput($('accTags').value),
+      browser: $('accBrowser').value,
+      proxy_url: $('accProxy').value.trim(),
+      app_url: $('accUrl').value.trim(),
+      color: $('accColor').value,
+      notes: $('accNotes').value.trim(),
+    };
+    const pass = $('accPass').value;
+    const totp = $('accTotp').value.trim();
+    const backup = $('accBackup').value;
+    const extra = $('accExtra').value;
+
+    if (!id || pass !== '') payload.password = pass;
+    if (!id || totp !== '') payload.totp_secret = totp;
+    if (!id || backup !== '') payload.backup_codes = backup;
+    if (!id || extra !== '') payload.extra_keys = extra;
+
+    try {
+      if (id) {
+        await api(`/api/accounts/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        toast('账号资料与密钥已更新', 'success');
+      } else {
+        await api('/api/accounts', { method: 'POST', body: JSON.stringify(payload) });
+        toast('账号已添加并创建独立窗口', 'success');
+      }
+      closeDrawer();
+      refreshState();
+    } catch (e) {
+      toast('保存失败: ' + e.message, 'error');
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Per-Account MCP / CDP Bridge Modal
+     ------------------------------------------------------------------------ */
+
+  function renderCdpSnippetTab(tab) {
+    cdpActiveTab = tab;
+    document.querySelectorAll('[data-cdp-tab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.cdpTab === tab);
+    });
+    const snippets = (cdpData && cdpData.snippets) || {};
+    $('cdpSnippetFilename').textContent = CDP_TAB_FILES[tab] || 'config.txt';
+    $('cdpSnippetPre').textContent = snippets[tab] || '（暂无该客户端配置模板）';
+  }
+
+  async function openCdpModal(accId) {
+    const acc = (state.accounts || []).find((a) => a.id === accId);
+    cdpAccountId = accId;
+    cdpData = null;
+
+    $('cdpModalTitle').textContent = `MCP / CDP 桥接 · ${acc ? acc.label : accId}`;
+    $('cdpLoadingBox').style.display = 'flex';
+    $('cdpErrorBox').style.display = 'none';
+    $('cdpReadyBox').style.display = 'none';
+    $('cdpModal').classList.add('open');
+
+    try {
+      const res = await api(`/api/accounts/${accId}/cdp`, { method: 'POST', body: JSON.stringify({}) });
+      cdpData = res;
+      $('cdpLoadingBox').style.display = 'none';
+      $('cdpReadyBox').style.display = 'block';
+      $('cdpStatusMessage').textContent = res.message || `CDP / MCP 桥接已就绪 (127.0.0.1:${res.cdp_port})`;
+      $('cdpPortBadge').textContent = `127.0.0.1:${res.cdp_port}`;
+      $('cdpHttpVal').textContent = res.cdp_http || '';
+      $('cdpWsVal').textContent = res.cdp_ws || '（WebSocket URL 暂不可用）';
+      renderCdpSnippetTab(cdpActiveTab || 'claude_code');
+      refreshState();
+    } catch (e) {
+      $('cdpLoadingBox').style.display = 'none';
+      $('cdpErrorBox').style.display = 'block';
+      $('cdpErrorText').textContent = `启动 CDP 桥接失败：${e.message}`;
+    }
+  }
+
+  function closeCdpModal() {
+    $('cdpModal').classList.remove('open');
+    cdpAccountId = null;
+  }
+
+  /* ------------------------------------------------------------------------
+     Local Edge / Chrome Profile Importer Modal
+     ------------------------------------------------------------------------ */
+
+  function renderImportBrowserSection(browserKey, title, info) {
+    const installed = Boolean(info && info.installed);
+    const running = Boolean(info && info.browser_running);
+    const profiles = (info && info.profiles) || [];
+
+    const statusBadge = !installed
+      ? '<span class="pill-tag">未检测到</span>'
+      : running
+        ? '<span class="pill-tag hot">主浏览器运行中</span>'
+        : '<span class="pill-tag running">未运行 · 可完整复制</span>';
+
+    const warningHtml = installed && running ? `
+      <div class="import-warning">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4M12 17h.01"/></svg>
+        <span>检测到主 ${esc(title)} 正在运行：为避免 Cookies 文件被占用导致登录态未完整复制，建议先关闭主浏览器几秒再点「一键导入」（绝不会修改原浏览器数据）。</span>
+      </div>` : '';
+
+    let bodyHtml = '';
+    if (!installed) {
+      bodyHtml = `<div class="import-empty">未在默认目录检测到 ${esc(title)} 用户数据。</div>`;
+    } else if (profiles.length === 0) {
+      bodyHtml = `<div class="import-empty">未扫描到可导入的配置文件。</div>`;
+    } else {
+      bodyHtml = `<div class="import-list">${profiles.map((p) => {
+        const email = p.google_email || p.account_name || '';
+        const defaultAlias = p.google_email ? p.google_email.split('@')[0] : (p.display_name || p.profile_dir);
+        return `
+          <div class="import-profile-row">
+            <div class="import-profile-info">
+              <div class="import-profile-top">
+                <span class="import-profile-name">${esc(p.display_name || p.profile_dir)}</span>
+                <span class="meta-chip mono">${esc(p.profile_dir)}</span>
+                <span class="meta-chip">${p.size_mb ?? 0} MB</span>
+                ${p.has_cookies ? '<span class="meta-chip">含 Cookies</span>' : ''}
+              </div>
+              <div class="import-profile-email">${email ? esc(email) : '未检测到已登录邮箱（仍可直接导入）'}</div>
+            </div>
+            <div class="import-profile-actions">
+              <input class="input import-alias-input" type="text" value="${esc(defaultAlias)}" placeholder="账号别名" aria-label="账号别名" />
+              <button class="btn btn-primary btn-sm" type="button"
+                data-import-clone="1"
+                data-browser="${esc(browserKey)}"
+                data-profile-dir="${esc(p.profile_dir)}"
+                data-email="${esc(p.google_email || p.account_name || '')}">
+                一键导入
+              </button>
+            </div>
+          </div>`;
+      }).join('')}</div>`;
+    }
+
+    return `
+      <div class="import-section">
+        <div class="import-section-head">
+          <div class="import-browser-title">
+            <span>${esc(title)}</span>
+            <span class="pill-tag">${profiles.length} 个配置</span>
+          </div>
+          ${statusBadge}
+        </div>
+        ${warningHtml}
+        ${bodyHtml}
+      </div>`;
+  }
+
+  async function scanLocalProfiles() {
+    $('importLoadingBox').style.display = 'flex';
+    $('importErrorBox').style.display = 'none';
+    $('importContent').style.display = 'none';
+    $('importResultNotice').style.display = 'none';
+
+    try {
+      const data = await api('/api/import/scan');
+      const browsers = data.browsers || {};
+      $('importContent').innerHTML =
+        renderImportBrowserSection('edge', 'Microsoft Edge', browsers.edge) +
+        renderImportBrowserSection('chrome', 'Google Chrome', browsers.chrome);
+      $('importLoadingBox').style.display = 'none';
+      $('importContent').style.display = 'block';
+    } catch (e) {
+      $('importLoadingBox').style.display = 'none';
+      $('importErrorBox').style.display = 'block';
+      $('importErrorText').textContent = `扫描本机浏览器失败：${e.message}`;
+    }
+  }
+
+  function openImportModal() {
+    $('importModal').classList.add('open');
+    scanLocalProfiles();
+  }
+
+  function closeImportModal() {
+    $('importModal').classList.remove('open');
+  }
+
+  async function cloneLocalProfile(btn) {
+    const row = btn.closest('.import-profile-row');
+    const aliasInput = row ? row.querySelector('.import-alias-input') : null;
+    const browser = btn.dataset.browser;
+    const profileDir = btn.dataset.profileDir;
+    const email = btn.dataset.email || '';
+    const label = aliasInput ? aliasInput.value.trim() : '';
+
+    let importedOk = false;
+    await withButtonBusy(btn, '导入中...', async () => {
+      try {
+        const res = await api('/api/import/clone', {
+          method: 'POST',
+          body: JSON.stringify({
+            browser,
+            profile_dir: profileDir,
+            label,
+            email,
+          }),
+        });
+        importedOk = true;
+        const accLabel = (res.account && res.account.label) || label || profileDir;
+        if (res.warning) {
+          $('importResultNotice').style.display = 'flex';
+          $('importResultNotice').textContent = `⚠️ 「${accLabel}」已导入，但有提示：${res.warning}`;
+          toast(`已导入「${accLabel}」：${res.warning}`, 'info');
+        } else {
+          toast(`已导入「${accLabel}」（Cookies 已完整复制，${res.size_mb ?? 0} MB）`, 'success');
+        }
+        refreshState();
+      } catch (e) {
+        toast('导入失败: ' + e.message, 'error');
+      }
+    });
+    if (importedOk && btn.isConnected) {
+      btn.textContent = '✓ 已导入';
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Official Login Flow (Configure -> Launch -> User-Confirmed Save)
+     ------------------------------------------------------------------------ */
+
+  function setStepperState(step) {
+    const s1 = $('olStep1');
+    const s2 = $('olStep2');
+    const s3 = $('olStep3');
+
+    if (step === 1) {
+      s1.className = 'step-node active';
+      s1.querySelector('.step-circle').textContent = '1';
+      s2.className = 'step-node';
+      s2.querySelector('.step-circle').textContent = '2';
+      s3.className = 'step-node';
+      s3.querySelector('.step-circle').textContent = '3';
+    } else if (step === 2) {
+      s1.className = 'step-node done';
+      s1.querySelector('.step-circle').textContent = '✓';
+      s2.className = 'step-node active';
+      s2.querySelector('.step-circle').textContent = '2';
+      s3.className = 'step-node';
+      s3.querySelector('.step-circle').textContent = '3';
+    } else {
+      s1.className = 'step-node done';
+      s1.querySelector('.step-circle').textContent = '✓';
+      s2.className = 'step-node done';
+      s2.querySelector('.step-circle').textContent = '✓';
+      s3.className = 'step-node active';
+      s3.querySelector('.step-circle').textContent = '3';
+    }
+  }
+
+  function openOfficialLoginModal() {
+    clearInterval(olPollTimer);
+    olProfileId = null;
+    olBrowser = state.settings.default_browser || 'edge';
+
+    $('olLabel').value = '';
+    $('olStartUrl').value = 'about:blank';
+    $('olEmail').value = '';
+    $('olTags').value = '';
+
+    $('olStatusBox').style.display = 'none';
+    $('olStatusBox').className = 'ol-status-box';
+    $('olStartUrlRow').style.display = '';
+    $('olEmailRow').style.display = 'none';
+    $('olLaunchBtn').style.display = '';
+    $('olFinishBtn').style.display = 'none';
+    setStepperState(1);
+
+    $('officialLoginModal').classList.add('open');
+    $('olLabel').focus();
+  }
+
+  async function launchOfficialLoginWindow(btn) {
+    const startUrl = ($('olStartUrl').value || '').trim() || 'about:blank';
+    return withButtonBusy(btn, '正在打开...', async () => {
+      try {
+        const res = await api('/api/official-login/start', {
+          method: 'POST',
+          body: JSON.stringify({ start_url: startUrl }),
+        });
+        olProfileId = res.profile_id;
+        olBrowser = res.browser || 'edge';
+
+        $('olStartUrlRow').style.display = 'none';
+        $('olEmailRow').style.display = '';
+        $('olStatusBox').style.display = 'flex';
+        $('olStatusBox').className = 'ol-status-box';
+        $('olSpinner').style.display = 'block';
+        $('olStatusTitle').textContent = `已打开独立 ${olBrowser.toUpperCase()} 窗口（代理: ${res.proxy}）`;
+        $('olStatusSub').textContent = '请在弹出窗口自由访问并登录任意网站（登录阶段零 CDP，兼容 Passkey / 2FA）。登录完成后点击下方「我已登录完成，保存会话」。';
+        $('olLaunchBtn').style.display = 'none';
+        $('olFinishBtn').style.display = '';
+        setStepperState(2);
+
+        clearInterval(olPollTimer);
+        olPollTimer = setInterval(pollOfficialLogin, 2000);
+      } catch (e) {
+        toast('启动独立窗口失败: ' + e.message, 'error');
+      }
+    });
+  }
+
+  async function pollOfficialLogin() {
+    if (!olProfileId) return;
+    try {
+      const info = await api(`/api/official-login/poll/${olProfileId}`);
+      if (info.detected && info.email) {
+        if (!$('olEmail').value) $('olEmail').value = info.email;
+        if (!$('olLabel').value) {
+          $('olLabel').value = info.name || info.email.split('@')[0];
+        }
+        $('olStatusBox').className = 'ol-status-box detected';
+        $('olSpinner').style.display = 'none';
+        $('olStatusTitle').textContent = `已检测到登录账号：${info.email}`;
+        $('olStatusSub').textContent = '已自动预填上方信息，确认名称、网址与标签无误后，请点击右下角「我已登录完成，保存会话」。';
+        setStepperState(3);
+      } else if (info.has_session) {
+        $('olStatusBox').className = 'ol-status-box session';
+        $('olStatusTitle').textContent = '已检测到新会话写入';
+        $('olStatusSub').textContent = '如果窗口里已经登录完成，点击右下角「我已登录完成，保存会话」即可落盘保存。';
+      }
+    } catch (e) {
+      console.error('pollOfficialLogin error:', e);
+    }
+  }
+
+  async function finishOfficialLogin(btn) {
+    if (!olProfileId) return;
+    clearInterval(olPollTimer);
+    const pid = olProfileId;
+    const rawStartUrl = ($('olStartUrl').value || '').trim();
+    const appUrl = rawStartUrl && rawStartUrl !== 'about:blank' ? rawStartUrl : 'about:blank';
+    const tags = parseTagsInput($('olTags').value);
+
+    return withButtonBusy(btn, '保存中...', async () => {
+      try {
+        const acc = await api('/api/official-login/finish', {
+          method: 'POST',
+          body: JSON.stringify({
+            profile_id: pid,
+            label: $('olLabel').value.trim(),
+            email: $('olEmail').value.trim(),
+            app_url: appUrl,
+            tags,
+            browser: olBrowser,
+          }),
+        });
+        olProfileId = null;
+        $('officialLoginModal').classList.remove('open');
+        toast(`已保存独立窗口会话：${acc.label}`, 'success');
+        refreshState();
+      } catch (e) {
+        toast('保存失败: ' + e.message, 'error');
+      }
+    });
+  }
+
+  async function cancelOfficialLogin() {
+    clearInterval(olPollTimer);
+    const pid = olProfileId;
+    olProfileId = null;
+    $('officialLoginModal').classList.remove('open');
+    if (pid) {
+      try {
+        await api('/api/official-login/cancel', { method: 'POST', body: JSON.stringify({ profile_id: pid }) });
+      } catch {}
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Network / Proxy (FlClash), Router, Settings & Backup/Restore
+     ------------------------------------------------------------------------ */
+
+  function switchFlclashMode(mode) {
+    flclashMode = mode;
+    document.querySelectorAll('[data-flclash-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.flclashMode === mode);
+    });
+    $('flclashSinglePane').style.display = mode === 'single' ? '' : 'none';
+    $('flclashMultiPane').style.display = mode === 'multi' ? '' : 'none';
+  }
+
+  function renderFlclashAssignments(assignments) {
+    const wrap = $('flclashAssignmentsList');
+    if (!wrap) return;
+    if (!assignments || assignments.length === 0) {
+      wrap.innerHTML = '<div class="import-empty">当前还没有账号，添加账号后即可自动分配独立本地端口。</div>';
+      return;
+    }
+    wrap.innerHTML = assignments.map((item) => `
+      <div class="assignment-row">
+        <div><strong>${esc(item.label)}</strong> <span style="color:var(--text-muted)">(${esc(item.email || '')})</span></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <span class="meta-chip mono">${esc(item.proxy_url || `http://127.0.0.1:${item.port}`)}</span>
+          <span class="pill-tag cdp">${esc(item.group)}</span>
+        </div>
+      </div>`).join('');
+  }
+
+  async function loadFlclashRules() {
+    try {
+      flclashRules = await api('/api/flclash/rules');
+      flclashRulesLoaded = true;
+      $('flclashJsPre').textContent = flclashRules.js || '';
+      $('flclashYamlPre').textContent = flclashRules.yaml || '';
+      $('flclashMultiJsPre').textContent = flclashRules.multiport_js || '';
+      $('flclashMultiYamlPre').textContent = flclashRules.multiport_yaml || '';
+      renderFlclashAssignments(flclashRules.assignments || []);
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function assignFlclashMultiPorts(btn) {
+    const basePort = parseInt($('multiBasePort').value || '17890', 10) || 17890;
+    return withButtonBusy(btn, '分配中...', async () => {
+      try {
+        const res = await api('/api/flclash/assign-ports', {
+          method: 'POST',
+          body: JSON.stringify({ base_port: basePort }),
+        });
+        flclashRules.multiport_js = res.multiport_js || '';
+        flclashRules.multiport_yaml = res.multiport_yaml || '';
+        flclashRules.assignments = res.assignments || [];
+        $('flclashMultiJsPre').textContent = flclashRules.multiport_js;
+        $('flclashMultiYamlPre').textContent = flclashRules.multiport_yaml;
+        renderFlclashAssignments(flclashRules.assignments);
+        toast(res.message || `已为 ${(res.assignments || []).length} 个账号分配独立端口`, 'success');
+        refreshState();
+      } catch (e) {
+        toast('分配失败: ' + e.message, 'error');
+      }
+    });
+  }
+
+  async function saveFlclashSettings() {
+    try {
+      await api('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({
+          flclash_host: $('setHost').value.trim(),
+          flclash_port: $('setPort').value.trim(),
+          flclash_group_name: $('setGroup').value.trim(),
+          flclash_node_name: $('setNode').value.trim(),
+        }),
+      });
+      await loadFlclashRules();
+      await refreshState();
+      toast('代理与规则设置已保存', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function probeExitIp() {
+    toast('正在检测当前代理出口 IP...');
+    const chip = $('sidebarExitIp');
+    const panelRes = $('flclashProbeResult');
+    try {
+      const res = await api('/api/flclash/probe');
+      if (res.ok) {
+        const loc = [res.country, res.region, res.city].filter(Boolean).join(' ');
+        chip.innerHTML = `<strong>${esc(res.ip)}</strong><br>${esc(loc)} · ${esc(res.isp || '')}`;
+        chip.classList.add('visible');
+        panelRes.className = 'probe-result visible';
+        panelRes.innerHTML = `<span><strong>当前出口 IP：</strong><code>${esc(res.ip)}</code> · ${esc(loc)}</span><span>${esc(res.isp || '')}</span>`;
+        toast(`出口 IP: ${res.ip} (${loc})`, 'success');
+      } else {
+        chip.textContent = res.error || '出口检测失败';
+        chip.classList.add('visible');
+        panelRes.className = 'probe-result visible error';
+        panelRes.textContent = res.error || '出口检测失败，请确认本地代理已开启';
+        toast(res.error || '出口检测失败', 'error');
+      }
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function saveGeneralSettings() {
+    try {
+      await api('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({
+          default_browser: $('setBrowser').value,
+          clipboard_clear_sec: $('setClipSec').value,
+        }),
+      });
+      await refreshState();
+      toast('常规设置已保存', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function saveRouterSettings() {
+    try {
+      await api('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({
+          router_fallback_browser: $('setRouterFallback').value,
+          router_patterns: $('setRouterPatterns').value,
+        }),
+      });
+      await refreshState();
+      toast('链接选号规则已保存', 'success');
+    } catch (e) {
+      toast('保存失败: ' + e.message, 'error');
+    }
+  }
+
+  async function registerRouter(btn) {
+    return withButtonBusy(btn, '注册中...', async () => {
+      try {
+        const res = await api('/api/router/register', {
+          method: 'POST',
+          body: JSON.stringify({ open_settings: true }),
+        });
+        toast(res.message || '已注册为系统浏览器选项，请在默认应用中选择 Handoff', 'success');
+        refreshState();
+      } catch (e) {
+        toast('注册失败: ' + e.message, 'error');
+      }
+    });
+  }
+
+  async function unregisterRouter(btn) {
+    return withButtonBusy(btn, '取消中...', async () => {
+      try {
+        const res = await api('/api/router/unregister', { method: 'POST', body: JSON.stringify({}) });
+        toast(res.message || '已取消系统浏览器注册', 'info');
+        refreshState();
+      } catch (e) {
+        toast('取消注册失败: ' + e.message, 'error');
+      }
+    });
+  }
+
+  async function openRouterSettings() {
+    try {
+      const res = await api('/api/router/open-settings', { method: 'POST', body: JSON.stringify({}) });
+      toast(res.message || '已打开 Windows 默认应用设置', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function testRouterPopup(btn) {
+    return withButtonBusy(btn, '弹出中...', async () => {
+      try {
+        const res = await api('/api/router/test', { method: 'POST', body: JSON.stringify({}) });
+        toast(res.message || '已弹出选号浮窗预览', 'success');
+      } catch (e) {
+        toast('启动测试浮窗失败: ' + e.message, 'error');
+      }
+    });
+  }
+
+  async function saveSyncConfig(btn) {
+    const folder = $('syncFolderInput').value.trim();
+    const passphrase = $('syncPassInput').value;
+    const payload = { sync_folder: folder, sync_auto: syncAutoLocal };
+    if (passphrase !== '') payload.passphrase = passphrase;
+
+    return withButtonBusy(btn, '保存中...', async () => {
+      try {
+        const res = await api('/api/sync/config', { method: 'POST', body: JSON.stringify(payload) });
+        $('syncPassInput').value = '';
+        toast(res.message || '云盘自动备份配置已保存', 'success');
+        refreshState();
+      } catch (e) {
+        toast('保存失败: ' + e.message, 'error');
+      }
+    });
+  }
+
+  async function pushCloudSync(btn) {
+    const payload = {};
+    const folder = $('syncFolderInput').value.trim();
+    const passphrase = $('syncPassInput').value;
+    if (folder) payload.sync_folder = folder;
+    if (passphrase) payload.passphrase = passphrase;
+
+    return withButtonBusy(btn, '备份中...', async () => {
+      try {
+        const res = await api('/api/sync/push', { method: 'POST', body: JSON.stringify(payload) });
+        toast(res.message || `已备份 ${res.accounts_count ?? 0} 个账号到目录`, 'success');
+        refreshState();
+      } catch (e) {
+        toast('备份失败: ' + e.message, 'error');
+      }
+    });
+  }
+
+  async function pullCloudSync(btn) {
+    const payload = {};
+    const folder = $('syncFolderInput').value.trim();
+    const passphrase = $('syncPassInput').value;
+    if (folder) payload.sync_folder = folder;
+    if (passphrase) payload.passphrase = passphrase;
+
+    return withButtonBusy(btn, '恢复中...', async () => {
+      try {
+        const res = await api('/api/sync/pull', { method: 'POST', body: JSON.stringify(payload) });
+        toast(res.message || `已合并备份数据：新增 ${res.imported ?? 0}，更新 ${res.updated ?? 0}`, 'success');
+        refreshState();
+      } catch (e) {
+        toast('恢复失败: ' + e.message, 'error');
+      }
+    });
+  }
+
+  async function toggleAutostart() {
+    try {
+      const res = await api('/api/autostart', { method: 'POST', body: JSON.stringify({ enabled: !state.autostart }) });
+      state.autostart = Boolean(res.autostart);
+      const sw = $('autostartSwitch');
+      sw.classList.toggle('on', state.autostart);
+      sw.setAttribute('aria-checked', String(state.autostart));
+      $('autostartMiniText').textContent = `自启: ${state.autostart ? '开' : '关'}`;
+      toast(state.autostart ? '已开启 Windows 开机静默自启' : '已关闭开机自启', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function exportVault() {
+    const passphrase = $('vaultPass').value;
+    if (passphrase.length < 6) return toast('请先输入至少 6 位的备份密码', 'error');
+    try {
+      const bundle = await api('/api/vault/export', { method: 'POST', body: JSON.stringify({ passphrase }) });
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `handoff_backup_${new Date().toISOString().slice(0, 10)}.ghub`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      toast('已导出加密备份文件', 'success');
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  }
+
+  async function importVault(evt) {
+    const file = evt.target.files[0];
+    evt.target.value = '';
+    if (!file) return;
+    const passphrase = $('vaultPass').value;
+    if (!passphrase) return toast('请先在上方输入导出时设置的备份密码', 'error');
+    try {
+      const text = await file.text();
+      const bundle = JSON.parse(text);
+      const res = await api('/api/vault/import', { method: 'POST', body: JSON.stringify({ bundle, passphrase }) });
+      toast(`恢复成功：新增 ${res.imported} 个，更新 ${res.updated} 个账号`, 'success');
+      refreshState();
+    } catch (e) {
+      toast('恢复失败: ' + e.message, 'error');
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Event Delegation & Wiring
+     ------------------------------------------------------------------------ */
+
+  function bindEvents() {
+    // Sidebar nav
+    document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+
+    // Primary CTAs
+    $('sidebarOfficialLoginBtn').addEventListener('click', openOfficialLoginModal);
+    $('topbarOfficialLoginBtn').addEventListener('click', openOfficialLoginModal);
+    $('sidebarImportLocalBtn').addEventListener('click', openImportModal);
+    $('topbarImportLocalBtn').addEventListener('click', openImportModal);
+    $('manualAddBtn').addEventListener('click', () => openAccountDrawer(null, 'create'));
+
+    // Search & filter bar
+    $('accountSearchInput').addEventListener('input', (e) => {
+      searchQuery = e.target.value;
+      renderAccounts();
+    });
+    $('accountFilterBar').addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-filter]');
+      if (!chip) return;
+      activeFilter = chip.dataset.filter || 'all';
+      renderAccounts();
+    });
+
+    // Quick-add tag chips in Official Login modal & Account Drawer
+    document.querySelectorAll('.quick-tags[data-tag-target]').forEach((wrap) => {
+      const targetId = wrap.dataset.tagTarget;
+      wrap.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-add-tag]');
+        if (btn) appendTagToInput(targetId, btn.dataset.addTag);
+      });
+    });
+
+    // Account card & empty hero delegated clicks
+    $('accountsContainer').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      const id = btn.dataset.id;
+
+      if (action === 'toggle-menu') {
+        e.stopPropagation();
+        openMenuAccId = openMenuAccId === id ? null : id;
+        renderAccounts();
+        return;
+      }
+
+      if (openMenuAccId) {
+        openMenuAccId = null;
+        renderAccounts();
+      }
+
+      if (action === 'official-login') return openOfficialLoginModal();
+      if (action === 'import-local') return openImportModal();
+      if (action === 'manual-add') return openAccountDrawer(null, 'create');
+      if (action === 'toggle-pin') return togglePinAccount(id);
+      if (action === 'launch') return launchAccount(id, btn.dataset.mode || 'normal', btn);
+      if (action === 'reauth') return reauthAccount(id, btn);
+      if (action === 'stop') return stopAccount(id, btn);
+      if (action === 'open-cdp') return openCdpModal(id);
+      if (action === 'copy-secret') return copyAccountSecret(id, btn.dataset.field);
+      if (action === 'copy-email') return copyPlainText(btn.dataset.email, '已复制邮箱');
+      if (action === 'shortcut') return createShortcut(id);
+      if (action === 'clear-cache') return clearCache(id);
+      if (action === 'delete') return deleteAccount(id, btn.dataset.label || '');
+      if (action === 'open-secrets') {
+        const acc = state.accounts.find((a) => a.id === id);
+        if (acc) openAccountDrawer(acc, 'secrets');
+      }
+      if (action === 'open-edit') {
+        const acc = state.accounts.find((a) => a.id === id);
+        if (acc) openAccountDrawer(acc, 'edit');
+      }
+    });
+
+    // Close overflow menu on outside click
+    document.addEventListener('click', (e) => {
+      if (openMenuAccId && !e.target.closest('.menu-anchor')) {
+        openMenuAccId = null;
+        renderAccounts();
+      }
+    });
+
+    // Drawer controls
+    $('drawerCloseBtn').addEventListener('click', closeDrawer);
+    $('drawerCancelBtn').addEventListener('click', closeDrawer);
+    $('drawerDoneBtn').addEventListener('click', closeDrawer);
+    $('drawerSaveBtn').addEventListener('click', saveDrawerAccount);
+    $('drawerSwitchToEditBtn').addEventListener('click', () => setDrawerTab('edit'));
+    document.querySelectorAll('[data-url-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const urlInput = $('accUrl');
+        urlInput.value = btn.dataset.urlPreset || '';
+        urlInput.focus();
+      });
+    });
+    $('accountDrawer').addEventListener('click', (e) => {
+      if (e.target === $('accountDrawer')) closeDrawer();
+    });
+    document.querySelectorAll('.drawer-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.drawerTab;
+        setDrawerTab(tab);
+        if (tab === 'secrets' && drawerAccountId) loadSecretsIntoDrawer(drawerAccountId);
+      });
+    });
+
+    // Official Login Modal controls
+    $('olCancelBtn').addEventListener('click', cancelOfficialLogin);
+    $('olCloseXBtn').addEventListener('click', cancelOfficialLogin);
+    $('olLaunchBtn').addEventListener('click', (e) => launchOfficialLoginWindow(e.currentTarget));
+    $('olFinishBtn').addEventListener('click', (e) => finishOfficialLogin(e.currentTarget));
+    document.querySelectorAll('[data-ol-url]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $('olStartUrl').value = btn.dataset.olUrl || 'about:blank';
+        $('olStartUrl').focus();
+      });
+    });
+
+    // Per-Account MCP / CDP Modal controls
+    $('cdpCloseXBtn').addEventListener('click', closeCdpModal);
+    $('cdpDoneBtn').addEventListener('click', closeCdpModal);
+    $('cdpModal').addEventListener('click', (e) => {
+      if (e.target === $('cdpModal')) closeCdpModal();
+    });
+    $('cdpRetryBtn').addEventListener('click', () => {
+      if (cdpAccountId) openCdpModal(cdpAccountId);
+    });
+    $('cdpRefreshBtn').addEventListener('click', () => {
+      if (cdpAccountId) openCdpModal(cdpAccountId);
+    });
+    $('cdpSwitchUnifiedBtn').addEventListener('click', () => {
+      closeCdpModal();
+      switchView('agent');
+    });
+    document.querySelectorAll('[data-cdp-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => renderCdpSnippetTab(btn.dataset.cdpTab));
+    });
+    $('copyCdpHttpBtn').addEventListener('click', (e) => {
+      if (cdpData && cdpData.cdp_http) copyPlainText(cdpData.cdp_http, '已复制 CDP HTTP Endpoint', e.currentTarget);
+    });
+    $('copyCdpWsBtn').addEventListener('click', (e) => {
+      if (cdpData && cdpData.cdp_ws) copyPlainText(cdpData.cdp_ws, '已复制 WebSocket Debugger URL', e.currentTarget);
+    });
+    $('copyCdpSnippetBtn').addEventListener('click', (e) => {
+      const txt = (cdpData && cdpData.snippets && cdpData.snippets[cdpActiveTab]) || '';
+      if (txt) copyPlainText(txt, '已复制 MCP / Agent 配置', e.currentTarget);
+    });
+
+    // Agent 接入 View controls
+    $('agentRefreshMcpBtn').addEventListener('click', loadUnifiedMcp);
+    document.querySelectorAll('[data-unified-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => renderUnifiedMcpTab(btn.dataset.unifiedTab));
+    });
+    $('copyAgentMcpBtn').addEventListener('click', (e) => {
+      const txt = (unifiedMcpData && unifiedMcpData[unifiedMcpTab]) || '';
+      if (txt) copyPlainText(txt, '已复制统一 MCP 配置', e.currentTarget);
+    });
+    $('copySkillCmdBtn').addEventListener('click', (e) => {
+      copyPlainText($('skillCmdPre').textContent, '已复制 Skill 安装命令', e.currentTarget);
+    });
+    $('agentActiveCdpList').addEventListener('click', (e) => {
+      const copyBtn = e.target.closest('[data-agent-copy-http]');
+      if (copyBtn) return copyPlainText(copyBtn.dataset.agentCopyHttp, '已复制 CDP HTTP Endpoint', copyBtn);
+      const openBtn = e.target.closest('[data-agent-open-cdp]');
+      if (openBtn) return openCdpModal(openBtn.dataset.agentOpenCdp);
+      const stopBtn = e.target.closest('[data-agent-stop]');
+      if (stopBtn) return stopAccount(stopBtn.dataset.agentStop, stopBtn);
+    });
+
+    // Local Edge / Chrome Importer Modal controls
+    $('importCloseXBtn').addEventListener('click', closeImportModal);
+    $('importDoneBtn').addEventListener('click', closeImportModal);
+    $('importRescanBtn').addEventListener('click', scanLocalProfiles);
+    $('importRetryBtn').addEventListener('click', scanLocalProfiles);
+    $('importModal').addEventListener('click', (e) => {
+      if (e.target === $('importModal')) closeImportModal();
+    });
+    $('importContent').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-import-clone]');
+      if (btn) cloneLocalProfile(btn);
+    });
+
+    // Network / Proxy (FlClash) controls inside Settings
+    document.querySelectorAll('[data-flclash-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => switchFlclashMode(btn.dataset.flclashMode));
+    });
+    $('flclashRulesDetails').addEventListener('toggle', (e) => {
+      if (e.currentTarget.open && !flclashRulesLoaded) loadFlclashRules();
+    });
+    $('assignMultiPortsBtn').addEventListener('click', (e) => assignFlclashMultiPorts(e.currentTarget));
+    $('copyMultiJsBtn').addEventListener('click', (e) => copyPlainText(flclashRules.multiport_js, '已复制 FlClash 多口 JS 脚本', e.currentTarget));
+    $('copyMultiYamlBtn').addEventListener('click', (e) => copyPlainText(flclashRules.multiport_yaml, '已复制 FlClash 多口 YAML 规则', e.currentTarget));
+    $('sidebarProbeBtn').addEventListener('click', probeExitIp);
+    $('flclashProbeBtn').addEventListener('click', probeExitIp);
+    $('saveFlclashBtn').addEventListener('click', saveFlclashSettings);
+    $('saveFlclashRulesBtn').addEventListener('click', saveFlclashSettings);
+    $('copyJsBtn').addEventListener('click', (e) => copyPlainText(flclashRules.js, '已复制 FlClash JS 覆写脚本', e.currentTarget));
+    $('copyYamlBtn').addEventListener('click', (e) => copyPlainText(flclashRules.yaml, '已复制 YAML 规则片段', e.currentTarget));
+
+    // Backup & General Settings controls
+    $('exportVaultBtn').addEventListener('click', exportVault);
+    $('importVaultBtn').addEventListener('click', () => $('importFile').click());
+    $('importFile').addEventListener('change', importVault);
+    $('saveGeneralBtn').addEventListener('click', saveGeneralSettings);
+    $('autostartSwitch').addEventListener('click', toggleAutostart);
+
+    // Cloud Folder Auto-Sync controls
+    $('syncAutoSwitch').addEventListener('click', () => {
+      syncAutoLocal = !syncAutoLocal;
+      const sw = $('syncAutoSwitch');
+      sw.classList.toggle('on', syncAutoLocal);
+      sw.setAttribute('aria-checked', String(syncAutoLocal));
+    });
+    $('syncSaveConfigBtn').addEventListener('click', (e) => saveSyncConfig(e.currentTarget));
+    $('syncPushBtn').addEventListener('click', (e) => pushCloudSync(e.currentTarget));
+    $('syncPullBtn').addEventListener('click', (e) => pullCloudSync(e.currentTarget));
+
+    // OAuth Default Browser Router controls
+    $('routerRegisterBtn').addEventListener('click', (e) => registerRouter(e.currentTarget));
+    $('routerUnregisterBtn').addEventListener('click', (e) => unregisterRouter(e.currentTarget));
+    $('routerOpenSettingsBtn').addEventListener('click', openRouterSettings);
+    $('routerTestBtn').addEventListener('click', (e) => testRouterPopup(e.currentTarget));
+    $('saveRouterSettingsBtn').addEventListener('click', saveRouterSettings);
+
+    // Keyboard Escape
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (openMenuAccId) {
+        openMenuAccId = null;
+        renderAccounts();
+      } else if ($('accountDrawer').classList.contains('open')) {
+        closeDrawer();
+      } else if ($('importModal').classList.contains('open')) {
+        closeImportModal();
+      } else if ($('cdpModal').classList.contains('open')) {
+        closeCdpModal();
+      } else if ($('officialLoginModal').classList.contains('open')) {
+        cancelOfficialLogin();
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     Bootstrap
+     ------------------------------------------------------------------------ */
+
+  initTheme();
+  bindEvents();
+  refreshState();
+  setInterval(refreshState, 5000);
+  setInterval(tickTotpBars, 1000);
+})();

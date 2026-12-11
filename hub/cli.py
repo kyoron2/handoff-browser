@@ -1,0 +1,409 @@
+"""CLI-first interface (`handoff`) for Handoff — Isolated Browser & AI Agent Bridge."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import threading
+import time
+from typing import Any
+
+from hub.flclash import generate_flclash_override_js, generate_flclash_yaml_rules
+from hub.importer import clone_local_profile, scan_local_browser_profiles
+from hub.launcher import BrowserLauncher, build_agent_snippets
+from hub.router import (
+    is_router_registered,
+    launch_test_picker,
+    register_as_browser,
+    unregister_as_browser,
+)
+from hub.store import BASE_DIR, VaultStore
+
+
+def _resolve_account(store: VaultStore, query: str) -> dict[str, Any]:
+    q = (query or "").strip()
+    if not q:
+        raise SystemExit("Error: please specify an account label, email, or ID.")
+
+    accounts = store.list_accounts()
+    # 1. Exact ID match
+    for acc in accounts:
+        if acc["id"] == q:
+            return acc
+    # 2. Case-insensitive exact label or email match
+    q_low = q.lower()
+    for acc in accounts:
+        if acc["label"].lower() == q_low or acc["email"].lower() == q_low:
+            return acc
+    # 3. Prefix match on ID or label
+    matches = [acc for acc in accounts if acc["id"].startswith(q) or acc["label"].lower().startswith(q_low)]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        names = ", ".join(f"{m['label']} ({m['id']})" for m in matches)
+        raise SystemExit(f"Error: ambiguous account '{q}'. Matches: {names}")
+    raise SystemExit(f"Error: account '{q}' not found. Run `ghub ls` to list accounts.")
+
+
+def _cmd_ls(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
+    accounts = store.list_accounts()
+    running = set(launcher.running_ids())
+    cdp_ports = launcher.running_cdp_ports()
+
+    rows = []
+    for acc in accounts:
+        cport = cdp_ports.get(acc["id"])
+        proxy = launcher._resolve_proxy(acc) or "direct"
+        rows.append(
+            {
+                "id": acc["id"],
+                "label": acc["label"],
+                "email": acc["email"],
+                "tier": acc["tier"],
+                "browser": acc["browser"],
+                "running": acc["id"] in running,
+                "cdp_port": cport,
+                "cdp_http": f"http://127.0.0.1:{cport}" if cport else None,
+                "proxy": proxy,
+            }
+        )
+
+    if args.json:
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+        return 0
+
+    if not rows:
+        print("No profiles yet. Run `ghub login` to sign in via official Google Login.")
+        return 0
+
+    headers = ("ID", "LABEL", "EMAIL", "TIER", "BROWSER", "STATUS", "CDP", "PROXY")
+    table = [
+        (
+            r["id"],
+            r["label"],
+            r["email"],
+            r["tier"],
+            r["browser"],
+            "running" if r["running"] else "stopped",
+            f":{r['cdp_port']}" if r["cdp_port"] else "-",
+            r["proxy"],
+        )
+        for r in rows
+    ]
+    widths = [max(len(headers[i]), *(len(str(row[i])) for row in table)) for i in range(len(headers))]
+    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+    print(fmt.format(*headers))
+    print("  ".join("-" * w for w in widths))
+    for row in table:
+        print(fmt.format(*row))
+    return 0
+
+
+def _cmd_login(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
+    settings = store.get_settings()
+    browser = args.browser or settings.get("default_browser", "edge")
+    proxy_url = (args.proxy or "").strip()
+
+    res = launcher.start_official_login(browser=browser, proxy_url=proxy_url)
+    profile_id = res["profile_id"]
+    print(f"Started pure official login ({res['browser']}, proxy: {res['proxy']}, profile: {profile_id})")
+    print("Complete Google Sign-In in the opened browser window.")
+    print("Waiting for automatic account detection... (press Enter to save manually, Ctrl+C to cancel)")
+
+    enter_pressed = threading.Event()
+
+    def _wait_enter() -> None:
+        try:
+            sys.stdin.readline()
+            enter_pressed.set()
+        except Exception:
+            pass
+
+    if sys.stdin and not sys.stdin.closed:
+        threading.Thread(target=_wait_enter, daemon=True).start()
+
+    detected: dict[str, Any] = {}
+    try:
+        while not enter_pressed.is_set():
+            detected = launcher.detect_signed_in_account(profile_id)
+            if detected.get("detected"):
+                print(f"Detected signed-in account: {detected['email']}")
+                break
+            time.sleep(1.5)
+    except KeyboardInterrupt:
+        print("\nCancelled. Cleaning up temporary profile...")
+        launcher.delete_profile_dir(profile_id)
+        return 130
+
+    email = (detected.get("email") or "").strip()
+    label = (args.label or detected.get("name") or (email.split("@")[0] if email else "Google Profile")).strip()
+    tier = args.tier or ("hot" if len(store.list_accounts()) == 0 else "cold")
+    acc = store.create_account(
+        {
+            "id": profile_id,
+            "label": label,
+            "email": email or f"{label} (official-login)",
+            "tier": tier,
+            "browser": res["browser"],
+            "proxy_url": proxy_url,
+            "notes": "Saved via `ghub login` official Google Sign-In",
+        }
+    )
+    store.touch_launched(acc["id"])
+    print(f"Saved profile: {acc['label']} ({acc['email']}) [id={acc['id']}, tier={acc['tier']}]")
+    return 0
+
+
+def _cmd_up(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
+    acc = _resolve_account(store, args.target)
+    mode = "app" if args.app else "normal"
+    res = launcher.launch(acc["id"], mode=mode, enable_cdp=bool(args.cdp))
+    print(res.get("message") or f"Launched {acc['label']} (pid={res.get('pid')})")
+    if res.get("cdp_http"):
+        print(f"CDP HTTP: {res['cdp_http']}")
+    if res.get("cdp_ws"):
+        print(f"CDP WS:   {res['cdp_ws']}")
+    return 0
+
+
+def _cmd_down(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
+    acc = _resolve_account(store, args.target)
+    res = launcher.stop(acc["id"])
+    if res.get("stopped"):
+        print(f"Stopped {acc['label']} ({acc['id']})")
+    else:
+        print(f"{acc['label']} ({acc['id']}) is not running")
+    return 0
+
+
+def _cmd_cdp(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
+    acc = _resolve_account(store, args.target)
+    res = launcher.launch(acc["id"], mode="normal", enable_cdp=True)
+    if args.ws:
+        ws = res.get("cdp_ws") or ""
+        if not ws:
+            raise SystemExit(f"Error: CDP WebSocket URL not ready yet on {res['cdp_http']}")
+        print(ws)
+    else:
+        print(res["cdp_http"])
+    return 0
+
+
+def _cmd_mcp(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
+    acc = _resolve_account(store, args.target)
+    res = launcher.launch(acc["id"], mode="normal", enable_cdp=True)
+    snippets = build_agent_snippets(res["cdp_http"], res.get("cdp_ws", ""), acc["label"])
+
+    key_map = {
+        "playwright-mcp": "playwright_mcp",
+        "chrome-devtools-mcp": "chrome_devtools_mcp",
+        "claude-code": "claude_code",
+        "playwright-py": "playwright_py",
+    }
+    if args.client == "all":
+        for name, key in key_map.items():
+            print(f"# === {name} ===")
+            print(snippets[key])
+            print()
+    else:
+        print(snippets[key_map[args.client]])
+    return 0
+
+
+def _cmd_mcp_server(_args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
+    from hub.mcp_server import run_mcp_server
+
+    return int(run_mcp_server(store=store, launcher=launcher))
+
+
+def _cmd_proxy(args: argparse.Namespace, store: VaultStore, _launcher: BrowserLauncher) -> int:
+    settings = store.get_settings()
+    group = settings.get("flclash_group_name", "Google-固定节点")
+    node = settings.get("flclash_node_name", "美国-01")
+    if args.format == "yaml":
+        print(generate_flclash_yaml_rules(group))
+    else:
+        print(generate_flclash_override_js(group, node))
+    return 0
+
+
+def _cmd_import(args: argparse.Namespace, store: VaultStore, _launcher: BrowserLauncher) -> int:
+    if args.scan or (not args.browser and not args.profile):
+        data = scan_local_browser_profiles()
+        if args.json:
+            print(json.dumps(data, indent=2, ensure_ascii=False))
+            return 0
+        profiles = data["profiles"]
+        if not profiles:
+            print("No local Edge or Chrome profiles detected.")
+            return 0
+        for bkey in ("edge", "chrome"):
+            binfo = data["browsers"][bkey]
+            if binfo["browser_running"]:
+                print(f"[!] Main {bkey.upper()} is currently running (close it for a few seconds before cloning for clean Cookies copy).")
+        headers = ("BROWSER", "PROFILE", "DISPLAY NAME", "GOOGLE EMAIL", "ACCOUNT", "SIZE(MB)")
+        table = [
+            (
+                p["browser"],
+                p["profile_dir"],
+                p["display_name"],
+                p["google_email"] or "-",
+                p["account_name"] or "-",
+                f"{p['size_mb']:.1f}",
+            )
+            for p in profiles
+        ]
+        widths = [max(len(headers[i]), *(len(str(r[i])) for r in table)) for i in range(len(headers))]
+        fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+        print(fmt.format(*headers))
+        print("  ".join("-" * w for w in widths))
+        for row in table:
+            print(fmt.format(*row))
+        return 0
+
+    if not args.browser or not args.profile:
+        raise SystemExit("Error: specify both --browser (edge|chrome) and --profile (e.g. 'Default'), or use --scan.")
+
+    res = clone_local_profile(
+        browser=args.browser,
+        profile_dir=args.profile,
+        store=store,
+        label=args.label,
+        email=args.email,
+        tier=args.tier,
+        proxy_url=args.proxy,
+    )
+    acc = res["account"]
+    print(f"Cloned {args.browser.upper()} '{args.profile}' -> {acc['label']} ({acc['email']}) [id={acc['id']}, {res['size_mb']} MB]")
+    print(f"Cookies copied: {'yes' if res['cookies_copied'] else 'NO'}")
+    if res["warning"]:
+        print(f"Warning: {res['warning']}")
+    return 0
+
+
+def _cmd_ui(args: argparse.Namespace, _store: VaultStore, _launcher: BrowserLauncher) -> int:
+    cmd = [sys.executable, str(BASE_DIR / "app.py"), "--port", str(args.port)]
+    if args.no_browser:
+        cmd.append("--no-browser")
+    if args.no_tray:
+        cmd.append("--no-tray")
+    return subprocess.call(cmd)
+
+
+def _cmd_router(args: argparse.Namespace, store: VaultStore, _launcher: BrowserLauncher) -> int:
+    if args.register:
+        res = register_as_browser(open_settings=bool(args.open_settings))
+        print(res["message"])
+        print(f"Command: {res['command']}")
+        return 0
+    if args.unregister:
+        res = unregister_as_browser()
+        print(res["message"])
+        return 0
+    if args.test:
+        res = launch_test_picker()
+        print(res["message"])
+        return 0
+    # Default: --status
+    settings = store.get_settings()
+    reg = is_router_registered()
+    print(f"Router registered (HKCU): {'yes' if reg else 'no'}")
+    print(f"Fallback browser:         {settings.get('router_fallback_browser', 'edge')}")
+    patterns = [p.strip() for p in settings.get("router_patterns", "").splitlines() if p.strip() and not p.strip().startswith("#")]
+    print(f"Intercept patterns ({len(patterns)}):  {', '.join(patterns)}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="handoff",
+        description="Handoff — You log in. Your AI agent drives. Isolated browser profiles & MCP/CDP bridge.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_ls = sub.add_parser("ls", help="List isolated browser profiles and live status")
+    p_ls.add_argument("--json", action="store_true", help="Output as JSON")
+    p_ls.set_defaults(func=_cmd_ls)
+
+    p_login = sub.add_parser("login", help="Add a profile via pure official Google Sign-In (no CDP flags)")
+    p_login.add_argument("label", nargs="?", default="", help="Optional friendly profile label")
+    p_login.add_argument("--browser", choices=["edge", "chrome"], default="", help="Browser engine")
+    p_login.add_argument("--proxy", default="", help="Custom proxy URL or 'direct'")
+    p_login.add_argument("--tier", choices=["hot", "cold"], default="", help="Profile tier")
+    p_login.set_defaults(func=_cmd_login)
+
+    p_up = sub.add_parser("up", help="Launch an isolated browser profile")
+    p_up.add_argument("target", help="Profile label, email, or ID")
+    p_up.add_argument("--cdp", action="store_true", help="Enable localhost-only CDP remote debugging")
+    p_up.add_argument("--app", action="store_true", help="Launch in distraction-free App mode")
+    p_up.set_defaults(func=_cmd_up)
+
+    p_down = sub.add_parser("down", help="Stop a running isolated browser profile")
+    p_down.add_argument("target", help="Profile label, email, or ID")
+    p_down.set_defaults(func=_cmd_down)
+
+    p_cdp = sub.add_parser("cdp", help="Ensure CDP is running for a profile and print its localhost endpoint")
+    p_cdp.add_argument("target", help="Profile label, email, or ID")
+    p_cdp.add_argument("--ws", action="store_true", help="Print WebSocket debugger URL instead of HTTP")
+    p_cdp.set_defaults(func=_cmd_cdp)
+
+    p_mcp = sub.add_parser("mcp", help="Print ready-to-paste MCP / Playwright config for a profile")
+    p_mcp.add_argument("target", help="Profile label, email, or ID")
+    p_mcp.add_argument(
+        "--client",
+        choices=["playwright-mcp", "chrome-devtools-mcp", "claude-code", "playwright-py", "all"],
+        default="playwright-mcp",
+        help="Target AI Agent / MCP client format",
+    )
+    p_mcp.set_defaults(func=_cmd_mcp)
+
+    p_mcp_srv = sub.add_parser("mcp-server", help="Run the unified stdio MCP JSON-RPC 2.0 server for all profiles")
+    p_mcp_srv.set_defaults(func=_cmd_mcp_server)
+
+    p_proxy = sub.add_parser("proxy", help="Generate fixed-node proxy routing rules")
+    proxy_sub = p_proxy.add_subparsers(dest="proxy_target", required=True)
+    p_flclash = proxy_sub.add_parser("flclash", help="Generate FlClash / Clash Meta override script or YAML rules")
+    p_flclash.add_argument("--format", choices=["js", "yaml"], default="js", help="Rule format")
+    p_flclash.set_defaults(func=_cmd_proxy)
+
+    p_import = sub.add_parser("import", help="Scan or non-destructively clone local Edge/Chrome profiles")
+    p_import.add_argument("--scan", action="store_true", help="Scan and list local Edge/Chrome profiles")
+    p_import.add_argument("--json", action="store_true", help="Output scan results as JSON")
+    p_import.add_argument("--browser", choices=["edge", "chrome"], default="", help="Source browser to clone from")
+    p_import.add_argument("--profile", default="", help="Source profile folder name (e.g. 'Default', 'Profile 1')")
+    p_import.add_argument("--label", default="", help="Optional friendly alias for the cloned profile")
+    p_import.add_argument("--email", default="", help="Optional email override")
+    p_import.add_argument("--tier", choices=["hot", "cold"], default="cold", help="Profile tier")
+    p_import.add_argument("--proxy", default="", help="Custom proxy URL or 'direct'")
+    p_import.set_defaults(func=_cmd_import)
+
+    p_ui = sub.add_parser("ui", help="Launch the local Web UI & system tray dashboard")
+    p_ui.add_argument("--port", type=int, default=18420, help="Localhost port (default: 18420)")
+    p_ui.add_argument("--no-browser", action="store_true", help="Do not auto-open browser tab")
+    p_ui.add_argument("--no-tray", action="store_true", help="Run foreground without system tray")
+    p_ui.set_defaults(func=_cmd_ui)
+
+    p_router = sub.add_parser("router", help="Manage Windows HKCU OAuth Default Browser Router")
+    router_grp = p_router.add_mutually_exclusive_group()
+    router_grp.add_argument("--status", action="store_true", help="Show router registration status and rules")
+    router_grp.add_argument("--register", action="store_true", help="Register under HKCU as a Windows browser option")
+    router_grp.add_argument("--unregister", action="store_true", help="Remove HKCU browser registration")
+    router_grp.add_argument("--test", action="store_true", help="Preview the OAuth account picker popup")
+    p_router.add_argument("--open-settings", action="store_true", help="Open Windows Default Apps after --register")
+    p_router.set_defaults(func=_cmd_router)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    store = VaultStore()
+    launcher = BrowserLauncher(store)
+    return int(args.func(args, store, launcher))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

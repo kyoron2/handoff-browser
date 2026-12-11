@@ -1,0 +1,27 @@
+# Local vault, profiles, cookies, and encrypted backups (NEVER commit)
+data/
+profiles/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.ghub
+
+# Python / Virtualenv / Packaging
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log

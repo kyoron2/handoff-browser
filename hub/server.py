@@ -1,0 +1,624 @@
+"""Localhost HTTP API + static UI server for Google Account Hub."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import subprocess
+import sys
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlparse
+
+from hub.dpapi import copy_secret_to_clipboard
+from hub.flclash import (
+    build_multiport_assignments,
+    check_flclash_port,
+    generate_flclash_multiport_js,
+    generate_flclash_multiport_yaml,
+    generate_flclash_override_js,
+    generate_flclash_yaml_rules,
+    probe_proxy_exit_ip,
+)
+from hub.importer import clone_local_profile, scan_local_browser_profiles
+from hub.launcher import BrowserLauncher, build_agent_snippets, detect_browsers
+from hub.router import (
+    is_router_registered,
+    launch_test_picker,
+    open_windows_default_apps,
+    register_as_browser,
+    unregister_as_browser,
+)
+from hub.store import BASE_DIR, VaultStore
+from hub.totp import generate_totp
+
+WEB_DIR = BASE_DIR / "web"
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 18420
+
+_STATIC_MIME_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".map": "application/json; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def _guess_mime_type(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in _STATIC_MIME_TYPES:
+        return _STATIC_MIME_TYPES[ext]
+    guessed, _ = mimetypes.guess_type(str(path))
+    return guessed or "application/octet-stream"
+
+
+def _resolve_static_file(url_path: str) -> tuple[Path | None, bool]:
+    """Resolve a URL path safely inside WEB_DIR. Returns (path_or_none, is_forbidden)."""
+    decoded = unquote(url_path)
+    if "\x00" in decoded or "\\" in decoded:
+        return None, True
+
+    rel = "index.html" if decoded in ("", "/") else decoded.lstrip("/")
+    web_root = WEB_DIR.resolve()
+    try:
+        candidate = (web_root / rel).resolve()
+    except OSError:
+        return None, True
+
+    if not candidate.is_relative_to(web_root):
+        return None, True
+    if candidate.is_file():
+        return candidate, False
+    return None, False
+
+
+def _startup_shortcut_path() -> Path:
+    return Path(os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Handoff.lnk"))
+
+
+def _legacy_startup_shortcut_path() -> Path:
+    return Path(os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\GoogleAccountHub.lnk"))
+
+
+def is_autostart_enabled() -> bool:
+    if sys.platform != "win32":
+        return False
+    return _startup_shortcut_path().exists() or _legacy_startup_shortcut_path().exists()
+
+
+def set_autostart(enabled: bool) -> bool:
+    if sys.platform != "win32":
+        raise RuntimeError("开机自启快捷方式目前仅支持 Windows")
+    lnk = _startup_shortcut_path()
+    legacy = _legacy_startup_shortcut_path()
+    if not enabled:
+        for p in (lnk, legacy):
+            if p.exists():
+                p.unlink()
+        return False
+
+    if legacy.exists():
+        legacy.unlink()
+    vbs = BASE_DIR / "start_silent.vbs"
+    ico = WEB_DIR / "app.ico"
+    ps_script = (
+        "$ws = New-Object -ComObject WScript.Shell; "
+        f"$s = $ws.CreateShortcut('{str(lnk).replace(chr(39), chr(39)*2)}'); "
+        f"$s.TargetPath = 'wscript.exe'; "
+        f"$s.Arguments = '\"{str(vbs).replace(chr(39), chr(39)*2)}\"'; "
+        f"$s.WorkingDirectory = '{str(BASE_DIR).replace(chr(39), chr(39)*2)}'; "
+        f"$s.IconLocation = '{str(ico).replace(chr(39), chr(39)*2)}'; "
+        "$s.Description = 'Handoff — Isolated Browser & Agent Bridge'; "
+        "$s.Save()"
+    )
+    res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], capture_output=True, text=True, timeout=15)
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or "设置开机自启失败")
+    return True
+
+
+def make_handler(
+    store: VaultStore,
+    launcher: BrowserLauncher,
+    on_accounts_changed: Any = None,
+    on_show_window: Any = None,
+):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _send_json(self, data: Any, status: int = 200) -> None:
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_file(self, path: Path, content_type: str) -> None:
+            if not path.exists() or not path.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            raw = path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length <= 0:
+                return {}
+            body = self.rfile.read(length)
+            return json.loads(body.decode("utf-8"))
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+
+            try:
+                if path == "/api/state":
+                    settings = store.get_settings()
+                    sync_st = store.get_sync_status()
+                    public_settings = {k: v for k, v in settings.items() if k != "sync_passphrase_enc"}
+                    running = set(launcher.running_ids())
+                    cdp_ports = launcher.running_cdp_ports()
+                    accounts = store.list_accounts()
+                    for acc in accounts:
+                        acc["running"] = acc["id"] in running
+                        acc["size_mb"] = launcher.profile_size_mb(acc["id"])
+                        cport = cdp_ports.get(acc["id"])
+                        acc["cdp_port"] = cport
+                        acc["cdp_http"] = f"http://127.0.0.1:{cport}" if cport else None
+                    fl_ok = check_flclash_port(
+                        settings.get("flclash_host", "127.0.0.1"),
+                        int(settings.get("flclash_port", "7890") or "7890"),
+                    )
+                    self._send_json(
+                        {
+                            "accounts": accounts,
+                            "settings": public_settings,
+                            "browsers": detect_browsers(),
+                            "flclash_online": fl_ok,
+                            "running_count": len(running),
+                            "autostart": is_autostart_enabled(),
+                            "router_registered": is_router_registered(),
+                            "sync_configured": sync_st["sync_configured"],
+                            "sync_has_passphrase": sync_st["sync_has_passphrase"],
+                            "sync_last_at": sync_st["sync_last_at"],
+                        }
+                    )
+                    return
+
+                if path == "/api/mcp/unified":
+                    from hub.mcp_server import build_unified_mcp_snippets
+
+                    snippets = build_unified_mcp_snippets()
+                    self._send_json({"ok": True, **snippets})
+                    return
+
+                if path == "/api/import/scan":
+                    self._send_json(scan_local_browser_profiles())
+                    return
+
+                if path == "/api/flclash/rules":
+                    settings = store.get_settings()
+                    group = settings.get("flclash_group_name", "Google-固定节点")
+                    node = settings.get("flclash_node_name", "美国-01")
+                    accounts = store.list_accounts()
+                    self._send_json(
+                        {
+                            "js": generate_flclash_override_js(group, node),
+                            "yaml": generate_flclash_yaml_rules(group),
+                            "multiport_js": generate_flclash_multiport_js(accounts),
+                            "multiport_yaml": generate_flclash_multiport_yaml(accounts),
+                            "assignments": build_multiport_assignments(accounts),
+                        }
+                    )
+                    return
+
+                if path == "/api/flclash/probe":
+                    settings = store.get_settings()
+                    res = probe_proxy_exit_ip(
+                        settings.get("flclash_host", "127.0.0.1"),
+                        int(settings.get("flclash_port", "7890") or "7890"),
+                    )
+                    self._send_json(res)
+                    return
+
+                if path.startswith("/api/accounts/") and path.endswith("/secrets"):
+                    acc_id = path.split("/")[3]
+                    secrets = store.get_account_secrets(acc_id)
+                    totp_info = generate_totp(secrets["totp_secret"]) if secrets["totp_secret"] else None
+                    self._send_json({**secrets, "totp": totp_info})
+                    return
+
+                if path.startswith("/api/official-login/poll/"):
+                    profile_id = path[len("/api/official-login/poll/"):].strip("/")
+                    self._send_json(launcher.detect_signed_in_account(profile_id))
+                    return
+
+                if not path.startswith("/api/"):
+                    static_file, is_forbidden = _resolve_static_file(path)
+                    if is_forbidden:
+                        self._send_json({"error": "Forbidden"}, status=403)
+                        return
+                    if static_file is not None:
+                        self._send_file(static_file, _guess_mime_type(static_file))
+                        return
+
+                self._send_json({"error": "Not Found"}, status=404)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            except KeyError as exc:
+                self._send_json({"error": str(exc)}, status=404)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=500)
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+
+            try:
+                body = self._read_json()
+
+                if path == "/api/import/clone":
+                    res = clone_local_profile(
+                        browser=str(body.get("browser") or ""),
+                        profile_dir=str(body.get("profile_dir") or ""),
+                        store=store,
+                        label=str(body.get("label") or ""),
+                        email=str(body.get("email") or ""),
+                        tier=str(body.get("tier") or "cold"),
+                        proxy_url=str(body.get("proxy_url") or ""),
+                    )
+                    store.maybe_auto_sync_push()
+                    if on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json(res, status=201)
+                    return
+
+                if path == "/api/accounts":
+                    acc = store.create_account(body)
+                    store.maybe_auto_sync_push()
+                    if on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json(acc, status=201)
+                    return
+
+                if path == "/api/official-login/start":
+                    settings = store.get_settings()
+                    browser = body.get("browser") or settings.get("default_browser", "edge")
+                    proxy_url = (body.get("proxy_url") or "").strip()
+                    start_url = (body.get("start_url") or "").strip()
+                    res = launcher.start_official_login(browser=browser, proxy_url=proxy_url, start_url=start_url)
+                    self._send_json(res)
+                    return
+
+                if path == "/api/official-login/finish":
+                    profile_id = (body.get("profile_id") or "").strip()
+                    if not profile_id:
+                        raise ValueError("缺少 profile_id")
+                    detected = launcher.detect_signed_in_account(profile_id)
+                    existing = store.get_account(profile_id)
+                    if existing:
+                        self._send_json(existing, status=200)
+                        return
+                    email = (body.get("email") or detected.get("email") or "").strip()
+                    label = (body.get("label") or detected.get("name") or (email.split("@")[0] if email else "Google 账号")).strip()
+                    acc = store.create_account(
+                        {
+                            "id": profile_id,
+                            "label": label,
+                            "email": email or f"{label} (已通过官方登录)",
+                            "tier": body.get("tier") or ("hot" if len(store.list_accounts()) == 0 else "cold"),
+                            "browser": body.get("browser") or store.get_settings().get("default_browser", "edge"),
+                            "proxy_url": (body.get("proxy_url") or "").strip(),
+                            "app_url": (body.get("app_url") or "https://mail.google.com").strip(),
+                            "color": body.get("color") or "#3b82f6",
+                            "notes": (body.get("notes") or "通过官方登录自动保存独立会话").strip(),
+                            "pinned": bool(body.get("pinned", False)),
+                            "tags": body.get("tags") or [],
+                        }
+                    )
+                    store.touch_launched(acc["id"])
+                    store.maybe_auto_sync_push()
+                    if on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json(acc, status=201)
+                    return
+
+                if path == "/api/official-login/cancel":
+                    profile_id = (body.get("profile_id") or "").strip()
+                    if profile_id and not store.get_account(profile_id):
+                        launcher.delete_profile_dir(profile_id)
+                    self._send_json({"ok": True, "profile_id": profile_id})
+                    return
+
+                if path == "/api/flclash/assign-ports":
+                    base_port = int(body.get("base_port", 17890) or 17890)
+                    accounts = store.list_accounts()
+                    assignments = build_multiport_assignments(accounts, base_port=base_port)
+                    for item in assignments:
+                        store.update_account(item["id"], {"proxy_url": item["proxy_url"]})
+                    updated_accounts = store.list_accounts()
+                    store.maybe_auto_sync_push()
+                    if on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "base_port": base_port,
+                            "assignments": assignments,
+                            "multiport_js": generate_flclash_multiport_js(updated_accounts, base_port=base_port),
+                            "multiport_yaml": generate_flclash_multiport_yaml(updated_accounts, base_port=base_port),
+                            "message": f"已为 {len(assignments)} 个账号分配独立端口 ({base_port + 1}~{base_port + len(assignments)})"
+                            if assignments
+                            else "当前暂无账号可分配端口",
+                        }
+                    )
+                    return
+
+                if path == "/api/sync/config":
+                    st = store.configure_sync(
+                        sync_folder=str(body.get("sync_folder") or ""),
+                        sync_auto=body.get("sync_auto", False),
+                        passphrase=body.get("passphrase"),
+                    )
+                    self._send_json({"ok": True, **st, "message": "云盘同步配置已保存"})
+                    return
+
+                if path == "/api/sync/push":
+                    res = store.sync_push(
+                        folder=str(body.get("sync_folder") or ""),
+                        passphrase=str(body.get("passphrase") or ""),
+                    )
+                    self._send_json(res)
+                    return
+
+                if path == "/api/sync/pull":
+                    res = store.sync_pull(
+                        folder=str(body.get("sync_folder") or ""),
+                        passphrase=str(body.get("passphrase") or ""),
+                    )
+                    if on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json(res)
+                    return
+
+                if path == "/api/settings":
+                    settings = store.update_settings(body)
+                    self._send_json(settings)
+                    return
+
+                if path == "/api/window/show":
+                    shown = False
+                    if on_show_window:
+                        on_show_window()
+                        shown = True
+                    self._send_json({"ok": True, "shown": shown})
+                    return
+
+                if path == "/api/router/register":
+                    res = register_as_browser(open_settings=bool(body.get("open_settings", False)))
+                    self._send_json(res)
+                    return
+
+                if path == "/api/router/unregister":
+                    res = unregister_as_browser()
+                    self._send_json(res)
+                    return
+
+                if path == "/api/router/open-settings":
+                    open_windows_default_apps()
+                    self._send_json({"ok": True, "message": "已打开 Windows 默认应用设置"})
+                    return
+
+                if path == "/api/router/test":
+                    res = launch_test_picker(str(body.get("url") or ""))
+                    self._send_json(res)
+                    return
+
+                if path == "/api/autostart":
+                    enabled = set_autostart(bool(body.get("enabled")))
+                    self._send_json({"autostart": enabled})
+                    return
+
+                if path == "/api/vault/export":
+                    bundle = store.export_portable(body.get("passphrase", ""))
+                    self._send_json(bundle)
+                    return
+
+                if path == "/api/vault/import":
+                    res = store.import_portable(body.get("bundle", {}), body.get("passphrase", ""))
+                    if on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json(res)
+                    return
+
+                parts = path.strip("/").split("/")
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "accounts":
+                    acc_id, action = parts[2], parts[3]
+
+                    if action == "launch":
+                        mode = body.get("mode", "normal")
+                        target_url = body.get("url")
+                        enable_cdp = bool(body.get("enable_cdp", False))
+                        res = launcher.launch(acc_id, mode=mode, target_url=target_url, enable_cdp=enable_cdp)
+                        self._send_json(res)
+                        return
+
+                    if action == "cdp":
+                        acc = store.get_account(acc_id)
+                        if not acc:
+                            raise KeyError("账号不存在")
+                        res = launcher.launch(acc_id, mode="normal", enable_cdp=True)
+                        snippets = build_agent_snippets(
+                            res["cdp_http"],
+                            res.get("cdp_ws", ""),
+                            label=acc["label"],
+                            app_url=acc.get("app_url", ""),
+                            email=acc.get("email", ""),
+                        )
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "account_id": acc_id,
+                                "label": acc["label"],
+                                "cdp_port": res["cdp_port"],
+                                "cdp_http": res["cdp_http"],
+                                "cdp_ws": res.get("cdp_ws", ""),
+                                "reused": bool(res.get("reused")),
+                                "snippets": snippets,
+                                "message": res.get("message") or f"CDP / MCP 桥接已就绪 (127.0.0.1:{res['cdp_port']})",
+                            }
+                        )
+                        return
+
+                    if action == "pin":
+                        pinned_val = bool(body["pinned"]) if "pinned" in body and body["pinned"] is not None else None
+                        acc = store.toggle_pin(acc_id, pinned=pinned_val)
+                        store.maybe_auto_sync_push()
+                        if on_accounts_changed:
+                            on_accounts_changed()
+                        self._send_json(acc)
+                        return
+
+                    if action == "stop":
+                        if not store.get_account(acc_id):
+                            raise KeyError("账号不存在")
+                        res = launcher.stop(acc_id)
+                        self._send_json(res)
+                        return
+
+                    if action == "reauth":
+                        # 1. Launch isolated profile directly to Google ServiceLogin?Email=...
+                        res = launcher.launch(acc_id, mode="reauth")
+                        # 2. Optionally pre-copy password to clipboard (auto-clears in 30s)
+                        secrets = store.get_account_secrets(acc_id)
+                        settings = store.get_settings()
+                        clear_sec = int(settings.get("clipboard_clear_sec", "30") or "30")
+                        copied = ""
+                        if secrets["password"]:
+                            copy_secret_to_clipboard(secrets["password"], clear_after_seconds=clear_sec)
+                            copied = "password"
+                        totp_info = generate_totp(secrets["totp_secret"]) if secrets["totp_secret"] else None
+                        self._send_json(
+                            {
+                                **res,
+                                "copied": copied,
+                                "clear_after_sec": clear_sec,
+                                "has_totp": bool(secrets["totp_secret"]),
+                                "totp": totp_info,
+                            }
+                        )
+                        return
+
+                    if action == "copy":
+                        field = body.get("field", "password")
+                        secrets = store.get_account_secrets(acc_id)
+                        settings = store.get_settings()
+                        clear_sec = int(settings.get("clipboard_clear_sec", "30") or "30")
+                        if field == "totp":
+                            if not secrets["totp_secret"]:
+                                raise ValueError("该账号未配置 2FA 密钥")
+                            val = str(generate_totp(secrets["totp_secret"])["code"])
+                        elif field in ("email", "password", "backup_codes", "extra_keys"):
+                            val = secrets[field]
+                            if not val:
+                                raise ValueError("该字段为空")
+                        else:
+                            raise ValueError("不支持的复制字段")
+                        copy_secret_to_clipboard(val, clear_after_seconds=clear_sec)
+                        self._send_json({"ok": True, "field": field, "clear_after_sec": clear_sec})
+                        return
+
+                    if action == "shortcut":
+                        lnk = launcher.create_desktop_shortcut(acc_id, app_mode=bool(body.get("app_mode")))
+                        self._send_json({"ok": True, "path": lnk})
+                        return
+
+                    if action == "clear-cache":
+                        res = launcher.clear_profile_cache(acc_id)
+                        self._send_json(res)
+                        return
+
+                self._send_json({"error": "Not Found"}, status=404)
+            except (ValueError, KeyError) as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=500)
+
+        def do_PUT(self) -> None:
+            parsed = urlparse(self.path)
+            parts = parsed.path.strip("/").split("/")
+            try:
+                if len(parts) == 3 and parts[0] == "api" and parts[1] == "accounts":
+                    acc = store.update_account(parts[2], self._read_json())
+                    store.maybe_auto_sync_push()
+                    if on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json(acc)
+                    return
+                self._send_json({"error": "Not Found"}, status=404)
+            except (ValueError, KeyError) as exc:
+                self._send_json({"error": str(exc)}, status=400)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=500)
+
+        def do_DELETE(self) -> None:
+            parsed = urlparse(self.path)
+            parts = parsed.path.strip("/").split("/")
+            try:
+                if len(parts) == 3 and parts[0] == "api" and parts[1] == "accounts":
+                    acc_id = parts[2]
+                    store.delete_account(acc_id)
+                    if "wipe=1" in parsed.query:
+                        launcher.delete_profile_dir(acc_id)
+                    store.maybe_auto_sync_push()
+                    if on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json({"ok": True})
+                    return
+                self._send_json({"error": "Not Found"}, status=404)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=500)
+
+    return Handler
+
+
+def create_server(
+    store: VaultStore,
+    launcher: BrowserLauncher,
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+    on_accounts_changed: Any = None,
+    on_show_window: Any = None,
+) -> ThreadingHTTPServer:
+    handler_cls = make_handler(
+        store,
+        launcher,
+        on_accounts_changed=on_accounts_changed,
+        on_show_window=on_show_window,
+    )
+    return ThreadingHTTPServer((host, port), handler_cls)

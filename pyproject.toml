@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "handoff-browser"
+version = "1.0.0"
+description = "You log in. Your AI agent drives. Isolated, logged-in browser profiles for every account."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "cryptography>=42.0.0",
+    "pystray>=0.19.5",
+    "Pillow>=10.0.0",
+    "pywebview>=5.0.0",
+]
+
+[project.scripts]
+handoff = "hub.cli:main"
+ghub = "hub.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["hub*"]

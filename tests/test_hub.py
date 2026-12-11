@@ -1,0 +1,875 @@
+"""End-to-end verification tests for Google Account Hub."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import hub.cli as cli_mod
+import hub.importer as importer_mod
+import hub.launcher as launcher_mod
+import hub.router as router_mod
+import hub.server as server_mod
+import hub.store as store_mod
+from hub.dpapi import decrypt_portable_bundle, dpapi_decrypt, dpapi_encrypt, encrypt_portable_bundle
+from hub.flclash import (
+    generate_flclash_multiport_js,
+    generate_flclash_multiport_yaml,
+    generate_flclash_override_js,
+    generate_flclash_yaml_rules,
+)
+from hub.launcher import BrowserLauncher, build_agent_snippets, detect_browsers
+from hub.server import create_server
+from hub.store import VaultStore
+from hub.totp import generate_totp, normalize_totp_secret
+
+
+def test_dpapi_and_portable() -> None:
+    secret = "P@ssw0rd-中文-!#$"
+    enc = dpapi_encrypt(secret)
+    assert enc != secret
+    assert dpapi_decrypt(enc) == secret
+
+    bundle = encrypt_portable_bundle({"hello": "world", "n": 42}, "StrongPass123")
+    dec = decrypt_portable_bundle(bundle, "StrongPass123")
+    assert dec == {"hello": "world", "n": 42}
+
+    try:
+        decrypt_portable_bundle(bundle, "WrongPass")
+        raise AssertionError("Should fail on wrong passphrase")
+    except ValueError:
+        pass
+
+
+def test_totp() -> None:
+    # RFC 6238 / Google Authenticator standard Base32 test
+    sec = normalize_totp_secret("otpauth://totp/Google:test@gmail.com?secret=JBSWY3DPEHPK3PXP&issuer=Google")
+    assert sec == "JBSWY3DPEHPK3PXP"
+    info = generate_totp(sec)
+    assert len(str(info["code"])) == 6
+    assert 1 <= int(info["remaining"]) <= 30
+
+
+def test_store_and_http_api() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "test_vault.db"
+        store = VaultStore(db_path=db_path)
+        launcher = BrowserLauncher(store)
+        server = create_server(store, launcher, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+
+            # 1. Create account via API
+            req = urllib.request.Request(
+                f"{base}/api/accounts",
+                data=json.dumps({
+                    "label": "测试主号",
+                    "email": "demo@gmail.com",
+                    "tier": "hot",
+                    "browser": "edge",
+                    "password": "my-secret-password",
+                    "totp_secret": "JBSWY3DPEHPK3PXP",
+                    "backup_codes": "12345678\n87654321",
+                    "extra_keys": "GEMINI_API_KEY=abc",
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req) as resp:
+                created = json.loads(resp.read().decode("utf-8"))
+            assert created["email"] == "demo@gmail.com"
+            assert created["has_password"] is True
+            assert created["has_totp"] is True
+            acc_id = created["id"]
+
+            # 2. Check /api/state
+            with urllib.request.urlopen(f"{base}/api/state") as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+            assert len(st["accounts"]) == 1
+            assert st["accounts"][0]["id"] == acc_id
+
+            # 3. Check secrets endpoint
+            with urllib.request.urlopen(f"{base}/api/accounts/{acc_id}/secrets") as resp:
+                sec = json.loads(resp.read().decode("utf-8"))
+            assert sec["password"] == "my-secret-password"
+            assert len(sec["totp"]["code"]) == 6
+
+            # 4. Check FlClash rules
+            with urllib.request.urlopen(f"{base}/api/flclash/rules") as resp:
+                rules = json.loads(resp.read().decode("utf-8"))
+            assert "DOMAIN-SUFFIX,accounts.google.com" in rules["js"]
+            assert "DOMAIN-SUFFIX,google.com" in rules["yaml"]
+
+            # 5. Export & import into fresh store
+            bundle = store.export_portable("SyncPass999")
+            store2 = VaultStore(db_path=Path(tmp) / "test_vault2.db")
+            res = store2.import_portable(bundle, "SyncPass999")
+            assert res == {"imported": 1, "updated": 0}
+            accs2 = store2.list_accounts()
+            assert accs2[0]["email"] == "demo@gmail.com"
+            assert store2.get_account_secrets(accs2[0]["id"])["password"] == "my-secret-password"
+
+            # 6. Check homepage HTML loads
+            with urllib.request.urlopen(f"{base}/") as resp:
+                html = resp.read().decode("utf-8")
+                assert "text/html" in resp.headers.get("Content-Type", "")
+            assert "Handoff" in html
+
+            # 7. Check POST /api/accounts/<id>/stop (when not running)
+            stop_req = urllib.request.Request(
+                f"{base}/api/accounts/{acc_id}/stop",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(stop_req) as resp:
+                stop_res = json.loads(resp.read().decode("utf-8"))
+            assert stop_res == {"ok": True, "stopped": False, "account_id": acc_id}
+
+            # 8. Check POST /api/accounts/<missing>/stop returns 400
+            bad_stop_req = urllib.request.Request(
+                f"{base}/api/accounts/nonexistent123/stop",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                urllib.request.urlopen(bad_stop_req)
+                raise AssertionError("Expected 400 for missing account stop")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400
+        finally:
+            server.shutdown()
+
+
+def test_static_asset_serving_and_traversal() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        fake_web = tmp_path / "web"
+        fake_web.mkdir()
+        (fake_web / "index.html").write_text("<html><title>Hub</title></html>", encoding="utf-8")
+        (fake_web / "styles.css").write_text("body { color: #fff; }", encoding="utf-8")
+        (fake_web / "app.js").write_text("console.log('ok');", encoding="utf-8")
+        (fake_web / "favicon.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+        (tmp_path / "secret.txt").write_text("do-not-leak", encoding="utf-8")
+
+        orig_web_dir = server_mod.WEB_DIR
+        server_mod.WEB_DIR = fake_web
+        store = VaultStore(db_path=tmp_path / "vault.db")
+        launcher = BrowserLauncher(store)
+        server = create_server(store, launcher, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            for url_path, expected_mime, expected_body in (
+                ("/", "text/html; charset=utf-8", "<title>Hub</title>"),
+                ("/index.html", "text/html; charset=utf-8", "<title>Hub</title>"),
+                ("/styles.css", "text/css; charset=utf-8", "body { color: #fff; }"),
+                ("/app.js", "application/javascript; charset=utf-8", "console.log('ok');"),
+                ("/favicon.svg", "image/svg+xml; charset=utf-8", "<svg"),
+            ):
+                with urllib.request.urlopen(f"{base}{url_path}") as resp:
+                    assert resp.status == 200
+                    assert resp.headers.get("Content-Type") == expected_mime
+                    assert expected_body in resp.read().decode("utf-8")
+
+            # Missing static file -> 404
+            try:
+                urllib.request.urlopen(f"{base}/does-not-exist.js")
+                raise AssertionError("Expected 404 for missing static asset")
+            except urllib.error.HTTPError as err:
+                assert err.code == 404
+
+            # Path traversal attempts -> 403
+            for bad_path in ("/%2e%2e/secret.txt", "/..%2fsecret.txt", "/%5csecret.txt"):
+                try:
+                    urllib.request.urlopen(f"{base}{bad_path}")
+                    raise AssertionError(f"Expected 403 for traversal {bad_path}")
+                except urllib.error.HTTPError as err:
+                    assert err.code == 403
+        finally:
+            server.shutdown()
+            server_mod.WEB_DIR = orig_web_dir
+
+
+def test_official_login_detect_finish_and_cancel() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        fake_profiles = tmp_path / "profiles"
+        fake_profiles.mkdir()
+
+        orig_launcher_profiles = launcher_mod.PROFILES_DIR
+        orig_store_profiles = store_mod.PROFILES_DIR
+        launcher_mod.PROFILES_DIR = fake_profiles
+        store_mod.PROFILES_DIR = fake_profiles
+
+        store = VaultStore(db_path=tmp_path / "vault.db")
+        launcher = BrowserLauncher(store)
+        server = create_server(store, launcher, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+
+            # Case 1: Preferences detection
+            p1 = "profprefs001"
+            d1 = fake_profiles / p1 / "Default"
+            d1.mkdir(parents=True)
+            (d1 / "Preferences").write_text(
+                json.dumps({"account_info": [{"email": "prefs.user@gmail.com", "full_name": "Prefs User"}]}),
+                encoding="utf-8",
+            )
+            with urllib.request.urlopen(f"{base}/api/official-login/poll/{p1}") as resp:
+                poll1 = json.loads(resp.read().decode("utf-8"))
+            assert poll1["detected"] is True
+            assert poll1["email"] == "prefs.user@gmail.com"
+            assert poll1["name"] == "Prefs User"
+            assert poll1["running"] is False
+
+            # Case 2: Gmail History detection
+            p2 = "profgmail002"
+            d2 = fake_profiles / p2 / "Default"
+            d2.mkdir(parents=True)
+            conn = sqlite3.connect(str(d2 / "History"))
+            conn.execute("CREATE TABLE urls (url TEXT, title TEXT, last_visit_time INTEGER)")
+            conn.execute(
+                "INSERT INTO urls VALUES (?, ?, ?)",
+                ("https://mail.google.com/mail/u/0/#inbox", "收件箱 - alice.work@gmail.com - Gmail", 100),
+            )
+            conn.commit()
+            conn.close()
+            with urllib.request.urlopen(f"{base}/api/official-login/poll/{p2}") as resp:
+                poll2 = json.loads(resp.read().decode("utf-8"))
+            assert poll2["detected"] is True
+            assert poll2["email"] == "alice.work@gmail.com"
+            assert poll2["has_session"] is True
+
+            # Case 3: myaccount.google.com History detection
+            p3 = "profmyacc003"
+            d3 = fake_profiles / p3 / "Default"
+            d3.mkdir(parents=True)
+            conn = sqlite3.connect(str(d3 / "History"))
+            conn.execute("CREATE TABLE urls (url TEXT, title TEXT, last_visit_time INTEGER)")
+            conn.execute(
+                "INSERT INTO urls VALUES (?, ?, ?)",
+                ("https://myaccount.google.com/", "Google 账号 - bob.dev@gmail.com", 200),
+            )
+            conn.commit()
+            conn.close()
+            with urllib.request.urlopen(f"{base}/api/official-login/poll/{p3}") as resp:
+                poll3 = json.loads(resp.read().decode("utf-8"))
+            assert poll3["detected"] is True
+            assert poll3["email"] == "bob.dev@gmail.com"
+            assert poll3["has_session"] is True
+
+            # Finish official login for p1 -> creates account (201)
+            fin_req = urllib.request.Request(
+                f"{base}/api/official-login/finish",
+                data=json.dumps({"profile_id": p1, "browser": "edge"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(fin_req) as resp:
+                assert resp.status == 201
+                acc1 = json.loads(resp.read().decode("utf-8"))
+            assert acc1["id"] == p1
+            assert acc1["email"] == "prefs.user@gmail.com"
+            assert acc1["label"] == "Prefs User"
+
+            # Repeat finish is idempotent (200)
+            fin_req2 = urllib.request.Request(
+                f"{base}/api/official-login/finish",
+                data=json.dumps({"profile_id": p1}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(fin_req2) as resp:
+                assert resp.status == 200
+                acc1_again = json.loads(resp.read().decode("utf-8"))
+            assert acc1_again["id"] == p1
+
+            # Cancel unsaved profile p2 -> removes profile directory
+            cancel_req = urllib.request.Request(
+                f"{base}/api/official-login/cancel",
+                data=json.dumps({"profile_id": p2}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(cancel_req) as resp:
+                cancel_res = json.loads(resp.read().decode("utf-8"))
+            assert cancel_res["ok"] is True
+            assert not (fake_profiles / p2).exists()
+
+            # Cancel already-saved profile p1 -> must NOT delete saved profile dir
+            cancel_saved_req = urllib.request.Request(
+                f"{base}/api/official-login/cancel",
+                data=json.dumps({"profile_id": p1}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(cancel_saved_req) as resp:
+                assert json.loads(resp.read().decode("utf-8"))["ok"] is True
+            assert (fake_profiles / p1).exists()
+        finally:
+            server.shutdown()
+            launcher_mod.PROFILES_DIR = orig_launcher_profiles
+            store_mod.PROFILES_DIR = orig_store_profiles
+
+
+def test_browsers_and_flclash_gen() -> None:
+    browsers = detect_browsers()
+    assert browsers["edge"] or browsers["chrome"], "Neither Edge nor Chrome found"
+    js = generate_flclash_override_js("Google-固定节点", "美国-01")
+    yaml_str = generate_flclash_yaml_rules("Google-固定节点")
+    assert "Google-固定节点" in js
+    assert "Google-固定节点" in yaml_str
+
+
+def test_cdp_snippets_and_endpoint_and_cli() -> None:
+    # 1. Test build_agent_snippets
+    snippets = build_agent_snippets(
+        "http://127.0.0.1:19222",
+        "ws://127.0.0.1:19222/devtools/browser/abc",
+        "Work Main",
+    )
+    assert "claude mcp add handoff-work-main -- npx -y @playwright/mcp@latest --cdp-endpoint http://127.0.0.1:19222" == snippets["claude_code"]
+    pw_cfg = json.loads(snippets["playwright_mcp"])
+    assert pw_cfg["mcpServers"]["handoff-work-main"]["args"][-1] == "http://127.0.0.1:19222"
+    dt_cfg = json.loads(snippets["chrome_devtools_mcp"])
+    assert "--browserUrl" in dt_cfg["mcpServers"]["handoff-work-main"]["args"]
+    assert 'connect_over_cdp("http://127.0.0.1:19222")' in snippets["playwright_py"]
+
+    # 2. Test POST /api/accounts/<id>/cdp & /api/state cdp fields (mocked launch)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        store = VaultStore(db_path=tmp_path / "vault.db")
+        launcher = BrowserLauncher(store)
+        acc = store.create_account({"label": "AgentWork", "email": "agent@gmail.com", "tier": "hot"})
+
+        def _fake_launch(account_id: str, mode: str = "normal", target_url=None, enable_cdp: bool = False):
+            assert account_id == acc["id"]
+            assert enable_cdp is True
+            return {
+                "account_id": account_id,
+                "pid": 12345,
+                "mode": mode,
+                "reused": False,
+                "proxy": "http://127.0.0.1:7890",
+                "profile_dir": str(tmp_path / account_id),
+                "cdp_port": 19234,
+                "cdp_http": "http://127.0.0.1:19234",
+                "cdp_ws": "ws://127.0.0.1:19234/devtools/browser/test",
+                "message": "CDP / MCP 桥接已就绪 (127.0.0.1:19234)",
+            }
+
+        launcher.launch = _fake_launch  # type: ignore[method-assign]
+        launcher.running_cdp_ports = lambda force=False: {acc["id"]: 19234}  # type: ignore[method-assign]
+
+        server = create_server(store, launcher, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            req = urllib.request.Request(
+                f"{base}/api/accounts/{acc['id']}/cdp",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req) as resp:
+                assert resp.status == 200
+                cdp_res = json.loads(resp.read().decode("utf-8"))
+            assert cdp_res["ok"] is True
+            assert cdp_res["cdp_port"] == 19234
+            assert cdp_res["cdp_http"] == "http://127.0.0.1:19234"
+            assert cdp_res["cdp_ws"] == "ws://127.0.0.1:19234/devtools/browser/test"
+            assert set(cdp_res["snippets"].keys()) == {
+                "claude_code",
+                "playwright_mcp",
+                "chrome_devtools_mcp",
+                "playwright_py",
+            }
+
+            with urllib.request.urlopen(f"{base}/api/state") as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+            assert st["accounts"][0]["cdp_port"] == 19234
+            assert st["accounts"][0]["cdp_http"] == "http://127.0.0.1:19234"
+        finally:
+            server.shutdown()
+
+    # 3. Test ghub CLI parser & subcommands
+    parser = cli_mod.build_parser()
+    assert parser.parse_args(["ls"]).command == "ls"
+    assert parser.parse_args(["up", "demo", "--cdp"]).cdp is True
+    assert parser.parse_args(["cdp", "demo", "--ws"]).ws is True
+    assert parser.parse_args(["mcp", "demo", "--client", "claude-code"]).client == "claude-code"
+    assert parser.parse_args(["proxy", "flclash", "--format", "yaml"]).format == "yaml"
+
+    import io
+    from contextlib import redirect_stdout
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = cli_mod.main(["proxy", "flclash", "--format", "yaml"])
+    assert rc == 0
+    assert "DOMAIN-SUFFIX,accounts.google.com" in buf.getvalue()
+
+    buf2 = io.StringIO()
+    with redirect_stdout(buf2):
+        rc2 = cli_mod.main(["ls", "--json"])
+    assert rc2 == 0
+    assert isinstance(json.loads(buf2.getvalue()), list)
+
+
+def test_local_profile_scanner_and_cloner() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        fake_edge = tmp_path / "EdgeUserData"
+        fake_chrome = tmp_path / "ChromeUserData"
+        fake_profiles = tmp_path / "hub_profiles"
+        fake_profiles.mkdir()
+
+        # Build realistic Edge Default + Profile 1
+        edge_def = fake_edge / "Default"
+        (edge_def / "Network").mkdir(parents=True)
+        (edge_def / "Cache").mkdir(parents=True)
+        (edge_def / "GPUCache").mkdir(parents=True)
+        (edge_def / "Service Worker" / "CacheStorage").mkdir(parents=True)
+
+        (fake_edge / "Local State").write_text(
+            json.dumps(
+                {
+                    "os_crypt": {"encrypted_key": "DPAPI_TEST_KEY"},
+                    "profile": {
+                        "info_cache": {
+                            "Default": {"name": "主工作配置", "user_name": "edge_user@outlook.com"},
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        (edge_def / "Preferences").write_text(
+            json.dumps({"account_info": [{"email": "main.google@gmail.com"}]}),
+            encoding="utf-8",
+        )
+        (edge_def / "Network" / "Cookies").write_bytes(b"SQLite format 3\x00" + b"A" * 1024)
+        (edge_def / "Cache" / "big_cache.bin").write_bytes(b"X" * 4096)
+        (edge_def / "GPUCache" / "shader.bin").write_bytes(b"Y" * 2048)
+        (edge_def / "Service Worker" / "CacheStorage" / "sw.bin").write_bytes(b"Z" * 1024)
+        (edge_def / "LOCK").write_text("locked", encoding="utf-8")
+        (edge_def / "SingletonLock").write_text("singleton", encoding="utf-8")
+        (edge_def / "Login Data").write_bytes(b"SENSITIVE_PASSWORDS")
+        (edge_def / "Login Data For Account").write_bytes(b"SENSITIVE_ACCOUNT_PW")
+        (edge_def / "Web Data").write_bytes(b"SENSITIVE_CARDS")
+
+        fake_dirs = {"edge": fake_edge, "chrome": fake_chrome}
+        scanned = importer_mod.scan_local_browser_profiles(user_data_dirs=fake_dirs, check_running=False)
+        assert scanned["browsers"]["edge"]["installed"] is True
+        assert scanned["browsers"]["chrome"]["installed"] is False
+        assert len(scanned["profiles"]) == 1
+        p0 = scanned["profiles"][0]
+        assert p0["browser"] == "edge"
+        assert p0["profile_dir"] == "Default"
+        assert p0["display_name"] == "主工作配置"
+        assert p0["google_email"] == "main.google@gmail.com"
+        assert p0["has_cookies"] is True
+
+        # Clone into isolated Hub profiles dir
+        orig_store_profiles = store_mod.PROFILES_DIR
+        store_mod.PROFILES_DIR = fake_profiles
+        try:
+            store = VaultStore(db_path=tmp_path / "vault.db")
+            res = importer_mod.clone_local_profile(
+                browser="edge",
+                profile_dir="Default",
+                store=store,
+                label="克隆主号",
+                user_data_dirs=fake_dirs,
+            )
+            assert res["ok"] is True
+            assert res["cookies_copied"] is True
+            assert res["warning"] == ""
+            acc = res["account"]
+            assert acc["label"] == "克隆主号"
+            assert acc["email"] == "main.google@gmail.com"
+            assert acc["browser"] == "edge"
+
+            dst_root = fake_profiles / acc["id"]
+            assert (dst_root / "Local State").exists()
+            assert (dst_root / "Default" / "Network" / "Cookies").exists()
+            assert not (dst_root / "Default" / "Cache").exists()
+            assert not (dst_root / "Default" / "GPUCache").exists()
+            assert not (dst_root / "Default" / "Service Worker" / "CacheStorage").exists()
+            assert not (dst_root / "Default" / "LOCK").exists()
+            assert not (dst_root / "Default" / "SingletonLock").exists()
+            assert not (dst_root / "Default" / "Login Data").exists()
+            assert not (dst_root / "Default" / "Login Data For Account").exists()
+            assert not (dst_root / "Default" / "Web Data").exists()
+
+            # Path traversal must raise ValueError
+            try:
+                importer_mod.clone_local_profile("edge", "../etc", store, user_data_dirs=fake_dirs)
+                raise AssertionError("Expected ValueError on traversal profile_dir")
+            except ValueError:
+                pass
+        finally:
+            store_mod.PROFILES_DIR = orig_store_profiles
+
+    # CLI import parser check
+    parser = cli_mod.build_parser()
+    assert parser.parse_args(["import", "--scan"]).scan is True
+    p_args = parser.parse_args(["import", "--browser", "edge", "--profile", "Default", "--label", "Work"])
+    assert p_args.browser == "edge" and p_args.profile == "Default" and p_args.label == "Work"
+
+
+def test_oauth_router_matching_state_and_cli() -> None:
+    patterns = (
+        "# comment line\n"
+        "accounts.google.com/o/oauth2\n"
+        "accounts.google.com/v3/signin\n"
+        "accounts.google.com/ServiceLogin\n"
+    )
+    assert router_mod.url_matches_patterns(
+        "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback",
+        patterns,
+    ) is True
+    assert router_mod.url_matches_patterns("https://ACCOUNTS.GOOGLE.COM/ServiceLogin?continue=...", patterns) is True
+    assert router_mod.url_matches_patterns("https://github.com/openai/codex", patterns) is False
+    assert router_mod.url_matches_patterns("https://example.com/# comment line", patterns) is False
+    assert router_mod.url_matches_patterns("", patterns) is False
+
+    # Verify /api/state exposes router_registered and router settings
+    with tempfile.TemporaryDirectory() as tmp:
+        store = VaultStore(db_path=Path(tmp) / "vault.db")
+        launcher = BrowserLauncher(store)
+        server = create_server(store, launcher, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state") as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+            assert isinstance(st["router_registered"], bool)
+            assert st["settings"]["router_fallback_browser"] == "edge"
+            assert "accounts.google.com/o/oauth2" in st["settings"]["router_patterns"]
+        finally:
+            server.shutdown()
+
+    # Verify ghub router --status CLI (read-only, does not modify HKCU)
+    import io
+    from contextlib import redirect_stdout
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = cli_mod.main(["router", "--status"])
+    assert rc == 0
+    out = buf.getvalue()
+    assert "Router registered (HKCU):" in out
+    assert "Fallback browser:" in out
+
+
+def test_native_webview_and_window_show_endpoint() -> None:
+    import webview  # noqa: F401
+
+    ico_path = server_mod.WEB_DIR / "app.ico"
+    assert ico_path.exists() and ico_path.stat().st_size > 1000
+
+    called = {"count": 0}
+
+    def _on_show() -> None:
+        called["count"] += 1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = VaultStore(db_path=Path(tmp) / "vault.db")
+        launcher = BrowserLauncher(store)
+        server = create_server(store, launcher, host="127.0.0.1", port=0, on_show_window=_on_show)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/window/show",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req) as resp:
+                assert resp.status == 200
+                data = json.loads(resp.read().decode("utf-8"))
+            assert data == {"ok": True, "shown": True}
+            assert called["count"] == 1
+        finally:
+            server.shutdown()
+
+
+def test_multiport_flclash_and_cloud_folder_sync() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        sync_dir = tmp_path / "OneDriveSync"
+        store = VaultStore(db_path=tmp_path / "vault1.db")
+        launcher = BrowserLauncher(store)
+        a1 = store.create_account({"label": "美区主号", "email": "us@gmail.com", "tier": "hot", "password": "pw1"})
+        a2 = store.create_account({"label": "日区备号", "email": "jp@gmail.com", "tier": "cold", "password": "pw2"})
+
+        # 1. Pure multiport generator checks
+        js_mp = generate_flclash_multiport_js([a1, a2], base_port=17890)
+        yaml_mp = generate_flclash_multiport_yaml([a1, a2], base_port=17890)
+        assert "17891" in js_mp and "17892" in js_mp
+        assert "Google-美区主号" in js_mp and "Google-日区备号" in js_mp
+        assert "listeners:" in yaml_mp and "port: 17891" in yaml_mp
+
+        server = create_server(store, launcher, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+
+            # 2. GET /api/flclash/rules includes multiport fields
+            with urllib.request.urlopen(f"{base}/api/flclash/rules") as resp:
+                rules = json.loads(resp.read().decode("utf-8"))
+            assert "multiport_js" in rules and "multiport_yaml" in rules
+            assert len(rules["assignments"]) == 2
+
+            # 3. POST /api/flclash/assign-ports updates accounts' proxy_url
+            req = urllib.request.Request(
+                f"{base}/api/flclash/assign-ports",
+                data=json.dumps({"base_port": 17890}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req) as resp:
+                ap_res = json.loads(resp.read().decode("utf-8"))
+            assert ap_res["ok"] is True
+            assert store.get_account(a1["id"])["proxy_url"] == "http://127.0.0.1:17891"
+            assert store.get_account(a2["id"])["proxy_url"] == "http://127.0.0.1:17892"
+
+            # 4. Cloud-folder sync config + push + auto-push + pull into fresh store
+            cfg_req = urllib.request.Request(
+                f"{base}/api/sync/config",
+                data=json.dumps({
+                    "sync_folder": str(sync_dir),
+                    "sync_auto": True,
+                    "passphrase": "CloudSyncPass123",
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(cfg_req) as resp:
+                cfg_res = json.loads(resp.read().decode("utf-8"))
+            assert cfg_res["ok"] is True
+            assert cfg_res["sync_configured"] is True
+            assert cfg_res["sync_has_passphrase"] is True
+
+            # Verify sync_passphrase_enc is NEVER exposed in /api/state
+            with urllib.request.urlopen(f"{base}/api/state") as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+            assert st["sync_configured"] is True
+            assert "sync_passphrase_enc" not in st["settings"]
+
+            # Push to sync folder
+            push_req = urllib.request.Request(
+                f"{base}/api/sync/push",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(push_req) as resp:
+                push_res = json.loads(resp.read().decode("utf-8"))
+            assert push_res["ok"] is True
+            assert (sync_dir / "vault_sync.ghub").exists()
+
+            # Auto-push when creating a 3rd account via API
+            add_req = urllib.request.Request(
+                f"{base}/api/accounts",
+                data=json.dumps({"label": "欧区号", "email": "eu@gmail.com", "password": "pw3"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(add_req) as resp:
+                assert resp.status == 201
+
+            # Pull into a brand-new VaultStore and verify all 3 accounts + secrets arrived
+            store2 = VaultStore(db_path=tmp_path / "vault2.db")
+            pull_res = store2.sync_pull(folder=str(sync_dir), passphrase="CloudSyncPass123")
+            assert pull_res["ok"] is True
+            assert pull_res["imported"] == 3
+            emails2 = {a["email"] for a in store2.list_accounts()}
+            assert emails2 == {"us@gmail.com", "jp@gmail.com", "eu@gmail.com"}
+
+            # 5. CLI parser includes mcp-server
+            assert cli_mod.build_parser().parse_args(["mcp-server"]).command == "mcp-server"
+        finally:
+            server.shutdown()
+
+
+def test_pinned_tags_migration_pin_endpoint_and_portable() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        db_path = tmp_path / "legacy_vault.db"
+
+        # 1. Simulate legacy DB lacking pinned and tags columns
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            """
+            CREATE TABLE accounts (
+                id TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                email TEXT NOT NULL,
+                tier TEXT NOT NULL DEFAULT 'cold',
+                browser TEXT NOT NULL DEFAULT 'edge',
+                proxy_url TEXT NOT NULL DEFAULT '',
+                app_url TEXT NOT NULL DEFAULT 'https://mail.google.com',
+                color TEXT NOT NULL DEFAULT '#3b82f6',
+                notes TEXT NOT NULL DEFAULT '',
+                password_enc TEXT NOT NULL DEFAULT '',
+                totp_secret_enc TEXT NOT NULL DEFAULT '',
+                backup_codes_enc TEXT NOT NULL DEFAULT '',
+                extra_keys_enc TEXT NOT NULL DEFAULT '',
+                last_launched_at REAL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO accounts (id, label, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            ("legacy000001", "LegacyAcc", "legacy@gmail.com", 100.0, 100.0),
+        )
+        conn.commit()
+        conn.close()
+
+        # VaultStore should auto-migrate without losing existing row
+        store = VaultStore(db_path=db_path)
+        legacy_acc = store.get_account("legacy000001")
+        assert legacy_acc is not None
+        assert legacy_acc["pinned"] is False
+        assert legacy_acc["tags"] == []
+
+        launcher = BrowserLauncher(store)
+        server = create_server(store, launcher, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+
+            # 2. POST /api/accounts with pinned & noisy tags -> normalized
+            create_req = urllib.request.Request(
+                f"{base}/api/accounts",
+                data=json.dumps({
+                    "label": "DevMain",
+                    "email": "dev@github.com",
+                    "pinned": True,
+                    "tags": ["  工作 ", "AI", "", "工作", "开发  "],
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(create_req) as resp:
+                assert resp.status == 201
+                acc = json.loads(resp.read().decode("utf-8"))
+            assert acc["pinned"] is True
+            assert acc["tags"] == ["工作", "AI", "开发"]
+            acc_id = acc["id"]
+
+            # 3. PUT /api/accounts/<id> updating tags & pinned
+            put_req = urllib.request.Request(
+                f"{base}/api/accounts/{acc_id}",
+                data=json.dumps({"tags": ["Google", "AI", "Google"], "pinned": False}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="PUT",
+            )
+            with urllib.request.urlopen(put_req) as resp:
+                updated = json.loads(resp.read().decode("utf-8"))
+            assert updated["pinned"] is False
+            assert updated["tags"] == ["Google", "AI"]
+
+            # 4. POST /api/accounts/<id>/pin (no body -> toggle False -> True -> False)
+            pin_toggle1 = urllib.request.Request(
+                f"{base}/api/accounts/{acc_id}/pin",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(pin_toggle1) as resp:
+                p1 = json.loads(resp.read().decode("utf-8"))
+            assert p1["pinned"] is True
+
+            pin_explicit = urllib.request.Request(
+                f"{base}/api/accounts/{acc_id}/pin",
+                data=json.dumps({"pinned": False}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(pin_explicit) as resp:
+                p2 = json.loads(resp.read().decode("utf-8"))
+            assert p2["pinned"] is False
+
+            pin_explicit_true = urllib.request.Request(
+                f"{base}/api/accounts/{acc_id}/pin",
+                data=json.dumps({"pinned": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(pin_explicit_true) as resp:
+                p3 = json.loads(resp.read().decode("utf-8"))
+            assert p3["pinned"] is True
+
+            # 5. Export & import preserves pinned and tags
+            bundle = store.export_portable("PinTagsPass123")
+            store2 = VaultStore(db_path=tmp_path / "vault_copy.db")
+            res = store2.import_portable(bundle, "PinTagsPass123")
+            assert res == {"imported": 2, "updated": 0}
+            by_email = {a["email"]: a for a in store2.list_accounts()}
+            assert by_email["dev@github.com"]["pinned"] is True
+            assert by_email["dev@github.com"]["tags"] == ["Google", "AI"]
+            assert by_email["legacy@gmail.com"]["pinned"] is False
+            assert by_email["legacy@gmail.com"]["tags"] == []
+
+            # 6. Legacy .ghub bundle without pinned/tags imports cleanly
+            legacy_bundle = encrypt_portable_bundle(
+                {
+                    "exported_at": 123.0,
+                    "settings": {},
+                    "accounts": [{"label": "OldExport", "email": "old@gmail.com", "tier": "cold"}],
+                },
+                "OldPass123",
+            )
+            store3 = VaultStore(db_path=tmp_path / "vault_old_import.db")
+            res3 = store3.import_portable(legacy_bundle, "OldPass123")
+            assert res3 == {"imported": 1, "updated": 0}
+            old_acc = store3.list_accounts()[0]
+            assert old_acc["pinned"] is False
+            assert old_acc["tags"] == []
+        finally:
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    test_dpapi_and_portable()
+    test_totp()
+    test_browsers_and_flclash_gen()
+    test_store_and_http_api()
+    test_static_asset_serving_and_traversal()
+    test_official_login_detect_finish_and_cancel()
+    test_cdp_snippets_and_endpoint_and_cli()
+    test_local_profile_scanner_and_cloner()
+    test_oauth_router_matching_state_and_cli()
+    test_native_webview_and_window_show_endpoint()
+    test_multiport_flclash_and_cloud_folder_sync()
+    test_pinned_tags_migration_pin_endpoint_and_portable()
+    print("ALL TESTS PASSED!")
