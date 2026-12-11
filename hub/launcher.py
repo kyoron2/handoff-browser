@@ -40,6 +40,7 @@ _CDP_PORT_START = 19222
 _CDP_PORT_END = 19322
 _DWMWA_CLOAKED = 14
 _SW_SHOWNORMAL = 1
+_SW_SHOWMINNOACTIVE = 7
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -203,6 +204,32 @@ def _make_visible_startupinfo() -> Any:
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     si.wShowWindow = _SW_SHOWNORMAL
     return si
+
+
+def _make_minimized_startupinfo() -> Any:
+    """Start CDP/MCP browser windows minimized without stealing focus (SW_SHOWMINNOACTIVE)."""
+    if os.name != "nt":
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = _SW_SHOWMINNOACTIVE
+    return si
+
+
+def _minimize_windows(hwnds: list[int]) -> bool:
+    """Minimize browser windows without stealing focus. Returns True if any window was minimized."""
+    if not hwnds or os.name != "nt":
+        return False
+    user32 = ctypes.windll.user32
+    minimized = False
+    for hwnd in hwnds:
+        try:
+            if not user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, _SW_SHOWMINNOACTIVE)
+            minimized = True
+        except Exception:
+            pass
+    return minimized
 
 
 def _find_visible_windows(pids: set[int]) -> list[int]:
@@ -677,7 +704,7 @@ class BrowserLauncher:
             proc = subprocess.Popen(
                 args,
                 creationflags=creationflags,
-                startupinfo=_make_visible_startupinfo(),
+                startupinfo=_make_minimized_startupinfo(),
                 close_fds=True,
             )
             with self._lock:
@@ -687,13 +714,30 @@ class BrowserLauncher:
             self.store.touch_launched(account_id)
 
             cdp_ws = ""
+            minimized_once = False
             deadline = time.monotonic() + 4.0
             while time.monotonic() < deadline:
+                if os.name == "nt" and not minimized_once:
+                    pids_now = self._find_profile_pids(account_id, force=True)
+                    hwnds_now = _find_visible_windows(pids_now)
+                    if hwnds_now:
+                        minimized_once = _minimize_windows(hwnds_now)
                 ver = _query_cdp_version(cdp_port, timeout=0.5)
                 if ver and ver.get("webSocketDebuggerUrl"):
                     cdp_ws = str(ver["webSocketDebuggerUrl"])
                     break
                 time.sleep(0.25)
+
+            if os.name == "nt" and not minimized_once:
+                def _minimize_later(aid: str) -> None:
+                    for _ in range(8):
+                        time.sleep(0.25)
+                        pids_now = self._find_profile_pids(aid, force=True)
+                        hwnds_now = _find_visible_windows(pids_now)
+                        if hwnds_now and _minimize_windows(hwnds_now):
+                            return
+
+                threading.Thread(target=_minimize_later, args=(account_id,), daemon=True).start()
 
             return {
                 "account_id": account_id,
@@ -705,7 +749,7 @@ class BrowserLauncher:
                 "cdp_port": cdp_port,
                 "cdp_http": f"http://127.0.0.1:{cdp_port}",
                 "cdp_ws": cdp_ws,
-                "message": f"CDP / MCP 桥接已就绪 (127.0.0.1:{cdp_port})",
+                "message": f"CDP / MCP 桥接已就绪，窗口已最小化 (127.0.0.1:{cdp_port})",
             }
 
         # ── Standard (non-CDP) launch / reuse path ────────────────────────────
