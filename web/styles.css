@@ -2671,3 +2671,298 @@ textarea.input {
     padding: 18px 18px 40px;
   }
 }
+
+/* ==========================================================================
+   Skeleton Loading Cards (Zero-Blank First Paint)
+   ========================================================================== */
+
+@keyframes skelPulse {
+  0%, 100% { opacity: 0.48; }
+  50% { opacity: 0.92; }
+}
+
+.account-skeleton {
+  pointer-events: none;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.skel-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.skel-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  animation: skelPulse 1.3s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.skel-lines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skel-line {
+  height: 12px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  animation: skelPulse 1.3s ease-in-out infinite;
+}
+
+.skel-line.w-48 { width: 48%; }
+.skel-line.w-72 { width: 72%; height: 10px; }
+
+.skel-chips {
+  display: flex;
+  gap: 8px;
+}
+
+.skel-chip {
+  width: 76px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  animation: skelPulse 1.3s ease-in-out infinite;
+}
+
+.skel-footer {
+  height: 34px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  animation: skelPulse 1.3s ease-in-out infinite;
+  margin-top: 2px;
+}
+
+/* ==========================================================================
+   Agent Bridge Enhancements (Client Hints, Capability List & Skill Highlights)
+   ========================================================================== */
+
+.mcp-client-hint {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 12px;
+  margin: 10px 0 10px;
+  line-height: 1.45;
+}
+
+.mcp-client-hint:empty {
+  display: none;
+}
+
+.mcp-cap-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+.mcp-cap-item {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+.mcp-cap-item-wide {
+  grid-column: 1 / -1;
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.mcp-cap-desc {
+  font-size: 12.5px;
+  color: var(--text-primary);
+  line-height: 1.45;
+}
+
+.mcp-cap-code {
+  align-self: flex-start;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
+.skill-highlights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.skill-highlight-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 11px;
+}
+
+.skill-highlight-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--emerald);
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   Router View Enhancements (Flow Diagram, Step Cards & Quick Presets)
+   ========================================================================== */
+
+.router-flow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.router-flow-node {
+  flex: 1;
+  min-width: 170px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.router-flow-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.router-flow-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.router-flow-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.router-flow-arrow {
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.router-steps-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.router-step-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 15px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-xs);
+}
+
+.router-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.router-step-num {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.router-step-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.router-step-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.router-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.router-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.router-preset-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+@media (max-width: 860px) {
+  .router-steps-grid {
+    grid-template-columns: 1fr;
+  }
+  .router-flow-arrow {
+    display: none;
+  }
+}

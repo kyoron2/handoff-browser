@@ -194,8 +194,6 @@ def main() -> None:
                 return True
             try:
                 win.hide()
-                state["unloaded"] = True
-                win.load_url("about:blank")
                 _set_webview2_memory_level(win, low=True)
             except Exception:
                 pass

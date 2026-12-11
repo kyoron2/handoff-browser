@@ -507,6 +507,7 @@ class BrowserLauncher:
         self._os_scan_cache: dict[str, set[int]] = {}
         self._os_cdp_cache: dict[str, int] = {}
         self._os_scan_ts: float = 0.0
+        self._size_cache: dict[str, tuple[float, float]] = {}
 
     def enforce_max_active_windows(
         self,
@@ -1111,14 +1112,23 @@ class BrowserLauncher:
             if target.exists():
                 shutil.rmtree(target, ignore_errors=True)
         after = _dir_size_mb(profile_dir)
+        self._size_cache[account_id] = (time.monotonic(), after)
         return {"freed_mb": round(max(0.0, before - after), 1), "size_mb": after}
 
-    def profile_size_mb(self, account_id: str) -> float:
-        return _dir_size_mb(PROFILES_DIR / account_id)
+    def profile_size_mb(self, account_id: str, force: bool = False) -> float:
+        now = time.monotonic()
+        if not force:
+            cached = self._size_cache.get(account_id)
+            if cached is not None and (now - cached[0]) < 60.0:
+                return cached[1]
+        mb = _dir_size_mb(PROFILES_DIR / account_id)
+        self._size_cache[account_id] = (now, mb)
+        return mb
 
     def delete_profile_dir(self, account_id: str) -> None:
         pid_str = _validate_profile_id(account_id)
         self.stop(pid_str)
+        self._size_cache.pop(pid_str, None)
         profile_dir = PROFILES_DIR / pid_str
         if profile_dir.exists():
             shutil.rmtree(profile_dir, ignore_errors=True)

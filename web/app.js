@@ -27,7 +27,16 @@
     claude_code: 'claude-code.sh',
     cursor_json: 'cursor-mcp.json',
     antigravity_json: 'antigravity-mcp.json',
+    codex_toml: 'config.toml',
+    windsurf_json: 'windsurf-mcp.json',
+    generic_json: 'mcp.json',
   };
+
+  const DEFAULT_ROUTER_PATTERNS = [
+    'accounts.google.com/o/oauth2',
+    'accounts.google.com/v3/signin',
+    'accounts.google.com/ServiceLogin',
+  ].join('\n');
 
   let state = {
     accounts: [],
@@ -40,6 +49,8 @@
     sync_has_passphrase: false,
     sync_last_at: 0,
   };
+  const STATE_CACHE_KEY = 'handoff_state_cache_v1';
+  let hasInitialStateLoaded = false;
   let flclashRules = { js: '', yaml: '', multiport_js: '', multiport_yaml: '', assignments: [] };
   let flclashMode = 'single';
   let flclashRulesLoaded = false;
@@ -322,6 +333,7 @@
     renderAccounts();
 
     if (unifiedMcpData) {
+      renderUnifiedMcpCapabilities(unifiedMcpData.tools || []);
       renderUnifiedMcpTab(unifiedMcpTab || 'claude_code');
       renderSkillTab(skillTab || 'local');
     }
@@ -686,11 +698,40 @@
      Agent Bridge Page (Unified MCP + Skill + Active CDP Accounts)
      ------------------------------------------------------------------------ */
 
+  function renderUnifiedMcpCapabilities(tools) {
+    const wrap = $('agentMcpTools');
+    if (!wrap) return;
+    const items = (tools || []).map((tool) => {
+      const name = typeof tool === 'string' ? tool : (tool && tool.name) || '';
+      const fallbackDesc = typeof tool === 'object' && tool && tool.description ? tool.description : '';
+      const i18nKey = `agent.cap_${name}`;
+      const localized = t(i18nKey);
+      const desc = localized !== i18nKey ? localized : fallbackDesc;
+      return `
+        <div class="mcp-cap-item">
+          <div class="mcp-cap-desc">${esc(desc)}</div>
+          <code class="mcp-cap-code">${esc(name)}</code>
+        </div>`;
+    });
+    items.push(`
+      <div class="mcp-cap-item mcp-cap-item-wide">
+        <div class="mcp-cap-desc"><strong>${esc(t('agent.cap_playwright_title'))}</strong> — ${esc(t('agent.cap_playwright_desc'))}</div>
+        <code class="mcp-cap-code">browser_*(account="...")</code>
+      </div>`);
+    wrap.innerHTML = items.join('');
+  }
+
   function renderUnifiedMcpTab(tab) {
     unifiedMcpTab = tab;
     document.querySelectorAll('[data-unified-tab]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.unifiedTab === tab);
     });
+    const hintEl = $('agentMcpHint');
+    if (hintEl) {
+      const hintKey = `agent.hint_${tab}`;
+      const hintText = t(hintKey);
+      hintEl.textContent = hintText !== hintKey ? hintText : '';
+    }
     $('agentMcpFilename').textContent = UNIFIED_TAB_FILES[tab] || 'mcp.json';
     $('agentMcpPre').textContent = (unifiedMcpData && unifiedMcpData[tab]) || t('agent.mcp_empty_snippet');
   }
@@ -701,6 +742,14 @@
       btn.classList.toggle('active', btn.dataset.skillTab === tab);
     });
     const skill = (unifiedMcpData && unifiedMcpData.skill) || {};
+    const copyBtn = $('copySkillCmdBtn');
+    if (tab === 'manual') {
+      $('skillTabHint').textContent = t('agent.skill_hint_manual');
+      $('skillCmdFilename').textContent = 'skills/handoff';
+      $('skillCmdPre').textContent = skill.local_skill_dir || t('agent.skill_loading');
+      if (copyBtn) copyBtn.textContent = t('agent.skill_copy_path');
+      return;
+    }
     const isLocal = tab === 'local';
     $('skillTabHint').textContent = isLocal ? t('agent.skill_hint_local') : t('agent.skill_hint_github');
     $('skillCmdFilename').textContent = isLocal ? 'install-local.sh' : 'install-github.sh';
@@ -708,6 +757,7 @@
       ? (skill.local_cmd || t('agent.skill_loading'))
       : (skill.github_cmd || 'npx skills add kyoron2/handoff-browser');
     $('skillCmdPre').textContent = cmd;
+    if (copyBtn) copyBtn.textContent = t('agent.skill_copy');
   }
 
   async function loadUnifiedMcp() {
@@ -717,12 +767,7 @@
     try {
       const data = await api('/api/mcp/unified');
       unifiedMcpData = data;
-      const tools = data.tools || [];
-      $('agentMcpTools').innerHTML = tools.map((tool) => {
-        const name = typeof tool === 'string' ? tool : (tool && tool.name) || '';
-        const desc = typeof tool === 'object' && tool && tool.description ? tool.description : '';
-        return `<span class="mcp-tool-chip" title="${esc(desc)}">${esc(name)}</span>`;
-      }).join('');
+      renderUnifiedMcpCapabilities(data.tools || []);
       renderUnifiedMcpTab(unifiedMcpTab || 'claude_code');
       renderSkillTab(skillTab || 'local');
       $('agentMcpLoading').style.display = 'none';
@@ -761,54 +806,123 @@
      State Polling & Smooth TOTP Ticker
      ------------------------------------------------------------------------ */
 
+  function renderAccountsSkeleton() {
+    const wrap = $('accountsContainer');
+    if (!wrap) return;
+    const skel = `
+      <div class="account-grid accounts-skeleton-grid" aria-busy="true">
+        ${[0, 1, 2].map(() => `
+          <div class="account-card account-skeleton">
+            <div class="skel-row">
+              <div class="skel-avatar"></div>
+              <div class="skel-lines">
+                <div class="skel-line w-48"></div>
+                <div class="skel-line w-72"></div>
+              </div>
+            </div>
+            <div class="skel-chips">
+              <div class="skel-chip"></div>
+              <div class="skel-chip"></div>
+            </div>
+            <div class="skel-footer"></div>
+          </div>`).join('')}
+      </div>`;
+    wrap.innerHTML = skel;
+    lastAccountsHtml = null;
+  }
+
+  function applyStateToUI(nextState) {
+    state = nextState || state;
+    lastStateFetchMs = Date.now();
+
+    applyDynamicStateTexts();
+
+    const sw = $('autostartSwitch');
+    if (sw) {
+      sw.classList.toggle('on', Boolean(state.autostart));
+      sw.setAttribute('aria-checked', String(Boolean(state.autostart)));
+    }
+
+    const unregBtn = $('routerUnregisterBtn');
+    if (unregBtn) unregBtn.disabled = !Boolean(state.router_registered);
+
+    syncAutoLocal = state.settings && state.settings.sync_auto === '1';
+    const syncAutoSw = $('syncAutoSwitch');
+    if (syncAutoSw) {
+      syncAutoSw.classList.toggle('on', syncAutoLocal);
+      syncAutoSw.setAttribute('aria-checked', String(syncAutoLocal));
+    }
+
+    const s = state.settings || {};
+    const fieldMap = {
+      setHost: s.flclash_host,
+      setPort: s.flclash_port,
+      setGroup: s.flclash_group_name,
+      setNode: s.flclash_node_name,
+      setBrowser: s.default_browser,
+      setClipSec: s.clipboard_clear_sec,
+      setMaxWindows: s.max_active_windows ?? '0',
+      setRouterFallback: s.router_fallback_browser || 'edge',
+      setRouterPatterns: s.router_patterns ?? '',
+      syncFolderInput: s.sync_folder ?? '',
+    };
+    for (const [id, val] of Object.entries(fieldMap)) {
+      const el = $(id);
+      if (el && document.activeElement !== el) el.value = val ?? '';
+    }
+
+    renderAccounts();
+    if (activeView === 'agent') renderAgentActiveCdp();
+    if ($('accountDrawer').classList.contains('open') && drawerAccountId) {
+      const curAcc = (state.accounts || []).find((a) => a.id === drawerAccountId);
+      if (curAcc) refreshDrawerDynamicMeta(curAcc);
+    }
+  }
+
+  function hydrateCachedState() {
+    try {
+      const raw = localStorage.getItem(STATE_CACHE_KEY);
+      if (!raw) {
+        renderAccountsSkeleton();
+        return false;
+      }
+      const cached = JSON.parse(raw);
+      if (cached && Array.isArray(cached.accounts)) {
+        hasInitialStateLoaded = true;
+        applyStateToUI(cached);
+        return true;
+      }
+    } catch {}
+    renderAccountsSkeleton();
+    return false;
+  }
+
+  function saveCachedState(data) {
+    try {
+      const snapshot = {
+        accounts: data.accounts || [],
+        settings: data.settings || {},
+        flclash_online: Boolean(data.flclash_online),
+        running_count: Number(data.running_count || 0),
+        autostart: Boolean(data.autostart),
+        router_registered: Boolean(data.router_registered),
+        sync_configured: Boolean(data.sync_configured),
+        sync_has_passphrase: Boolean(data.sync_has_passphrase),
+        sync_last_at: Number(data.sync_last_at || 0),
+      };
+      localStorage.setItem(STATE_CACHE_KEY, JSON.stringify(snapshot));
+    } catch {}
+  }
+
   async function refreshState() {
     try {
-      state = await api('/api/state');
-      lastStateFetchMs = Date.now();
-
-      applyDynamicStateTexts();
-
-      const sw = $('autostartSwitch');
-      if (sw) {
-        sw.classList.toggle('on', Boolean(state.autostart));
-        sw.setAttribute('aria-checked', String(Boolean(state.autostart)));
-      }
-
-      const unregBtn = $('routerUnregisterBtn');
-      if (unregBtn) unregBtn.disabled = !Boolean(state.router_registered);
-
-      syncAutoLocal = state.settings.sync_auto === '1';
-      const syncAutoSw = $('syncAutoSwitch');
-      if (syncAutoSw) {
-        syncAutoSw.classList.toggle('on', syncAutoLocal);
-        syncAutoSw.setAttribute('aria-checked', String(syncAutoLocal));
-      }
-
-      const fieldMap = {
-        setHost: state.settings.flclash_host,
-        setPort: state.settings.flclash_port,
-        setGroup: state.settings.flclash_group_name,
-        setNode: state.settings.flclash_node_name,
-        setBrowser: state.settings.default_browser,
-        setClipSec: state.settings.clipboard_clear_sec,
-        setMaxWindows: state.settings.max_active_windows ?? '0',
-        setRouterFallback: state.settings.router_fallback_browser || 'edge',
-        setRouterPatterns: state.settings.router_patterns ?? '',
-        syncFolderInput: state.settings.sync_folder ?? '',
-      };
-      for (const [id, val] of Object.entries(fieldMap)) {
-        const el = $(id);
-        if (el && document.activeElement !== el) el.value = val ?? '';
-      }
-
-      renderAccounts();
-      if (activeView === 'agent') renderAgentActiveCdp();
-      if ($('accountDrawer').classList.contains('open') && drawerAccountId) {
-        const curAcc = (state.accounts || []).find((a) => a.id === drawerAccountId);
-        if (curAcc) refreshDrawerDynamicMeta(curAcc);
-      }
+      const fresh = await api('/api/state');
+      hasInitialStateLoaded = true;
+      applyStateToUI(fresh);
+      saveCachedState(fresh);
     } catch (err) {
       console.error('refreshState failed:', err);
+      if (!hasInitialStateLoaded) renderAccounts();
     }
   }
 
@@ -2164,7 +2278,13 @@
     });
     $('copySkillCmdBtn').addEventListener('click', (e) => {
       const skill = (unifiedMcpData && unifiedMcpData.skill) || {};
-      const cmd = (skillTab === 'local' ? skill.local_cmd : skill.github_cmd) || $('skillCmdPre').textContent;
+      const cmd = (
+        skillTab === 'manual'
+          ? skill.local_skill_dir
+          : skillTab === 'local'
+            ? skill.local_cmd
+            : skill.github_cmd
+      ) || $('skillCmdPre').textContent;
       if (cmd && cmd !== t('agent.skill_loading')) {
         copyPlainText(cmd.trim(), t('toast.copied_skill'), e.currentTarget);
       }
@@ -2232,6 +2352,31 @@
     $('routerOpenSettingsBtn').addEventListener('click', openRouterSettings);
     $('routerTestBtn').addEventListener('click', (e) => testRouterPopup(e.currentTarget));
     $('saveRouterSettingsBtn').addEventListener('click', saveRouterSettings);
+    const resetRouterBtn = $('resetRouterPatternsBtn');
+    if (resetRouterBtn) {
+      resetRouterBtn.addEventListener('click', () => {
+        $('setRouterPatterns').value = DEFAULT_ROUTER_PATTERNS;
+        toast(t('router.toast_reset_done'), 'info');
+      });
+    }
+    document.querySelectorAll('[data-router-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rule = (btn.dataset.routerPreset || '').trim();
+        if (!rule) return;
+        const ta = $('setRouterPatterns');
+        const lines = String(ta.value || '')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        if (lines.some((l) => l.toLowerCase() === rule.toLowerCase())) {
+          toast(t('router.toast_preset_exists', { rule }), 'info');
+          return;
+        }
+        lines.push(rule);
+        ta.value = lines.join('\n');
+        toast(t('router.toast_preset_added', { rule }), 'success');
+      });
+    });
 
     // Keyboard Escape
     document.addEventListener('keydown', (e) => {
@@ -2258,7 +2403,15 @@
   initTheme();
   initLanguage();
   bindEvents();
+  hydrateCachedState();
   refreshState();
-  setInterval(refreshState, 5000);
-  setInterval(tickTotpBars, 1000);
+  setInterval(() => {
+    if (document.visibilityState !== 'hidden') refreshState();
+  }, 5000);
+  setInterval(() => {
+    if (document.visibilityState !== 'hidden') tickTotpBars();
+  }, 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshState();
+  });
 })();

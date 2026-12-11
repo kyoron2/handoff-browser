@@ -230,7 +230,7 @@ def _resolve_ghub_command(
 
 
 def build_unified_mcp_snippets(ghub_cmd: str | None = None) -> dict[str, Any]:
-    """Return ready-to-paste unified MCP server configs for Claude Code, Cursor, and Antigravity."""
+    """Return ready-to-paste unified MCP server configs for mainstream AI Agent clients."""
     cmd = _resolve_ghub_command(ghub_cmd)
     quoted_cmd = f'"{cmd}"' if (" " in cmd and not (cmd.startswith('"') and cmd.endswith('"'))) else cmd
     args = ["mcp-server"]
@@ -244,9 +244,19 @@ def build_unified_mcp_snippets(ghub_cmd: str | None = None) -> dict[str, Any]:
         }
     }
     json_config = json.dumps(mcp_entry, indent=2, ensure_ascii=False)
+    toml_cmd = cmd.replace("\\", "\\\\").replace('"', '\\"')
+    codex_toml = (
+        f'# ~/.codex/config.toml\n'
+        f'[mcp_servers.handoff]\n'
+        f'command = "{toml_cmd}"\n'
+        f'args = ["mcp-server"]\n\n'
+        f'# Or via CLI:\n'
+        f'# codex mcp add handoff -- {quoted_cmd} mcp-server'
+    )
 
     project_root = RESOURCE_DIR
     local_skill_dir = RESOURCE_DIR / "skills" / "handoff"
+    local_skill_file = local_skill_dir / "SKILL.md"
 
     return {
         "server_name": "handoff",
@@ -259,10 +269,14 @@ def build_unified_mcp_snippets(ghub_cmd: str | None = None) -> dict[str, Any]:
         "claude_code": f"claude mcp add handoff -- {quoted_cmd} mcp-server",
         "cursor_json": json_config,
         "antigravity_json": json_config,
+        "codex_toml": codex_toml,
+        "windsurf_json": json_config,
+        "generic_json": json_config,
         "skill": {
             "local_cmd": f'npx skills add "{project_root}"',
             "github_cmd": "npx skills add kyoron2/handoff-browser",
             "local_skill_dir": str(local_skill_dir),
+            "local_skill_file": str(local_skill_file),
         },
     }
 

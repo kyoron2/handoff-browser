@@ -133,13 +133,16 @@
               </div>
 
               <div id="agentMcpReady" style="display:none">
-                <div class="mcp-tools-strip" id="agentMcpTools"></div>
-
                 <div class="snippet-tabs" role="tablist">
                   <button class="snippet-tab active" data-unified-tab="claude_code" type="button">Claude Code</button>
                   <button class="snippet-tab" data-unified-tab="cursor_json" type="button">Cursor</button>
                   <button class="snippet-tab" data-unified-tab="antigravity_json" type="button">Antigravity</button>
+                  <button class="snippet-tab" data-unified-tab="codex_toml" type="button">Codex CLI</button>
+                  <button class="snippet-tab" data-unified-tab="windsurf_json" type="button">Windsurf</button>
+                  <button class="snippet-tab" data-unified-tab="generic_json" type="button" data-i18n="agent.tab_generic">通用 MCP</button>
                 </div>
+
+                <div class="mcp-client-hint" id="agentMcpHint"></div>
 
                 <div class="code-window">
                   <div class="code-toolbar">
@@ -151,6 +154,15 @@
                   </div>
                   <pre id="agentMcpPre"></pre>
                 </div>
+
+                <details class="settings-details" style="margin-top:14px">
+                  <summary>
+                    <span data-i18n="agent.tools_summary">查看 AI 可调用的能力清单（8 项账号管理 + 全套网页操作）</span>
+                  </summary>
+                  <div class="settings-details-body">
+                    <div class="mcp-cap-grid" id="agentMcpTools"></div>
+                  </div>
+                </details>
               </div>
             </div>
 
@@ -158,12 +170,18 @@
               <div class="panel-head">
                 <div>
                   <h3 data-i18n="agent.skill_title">Agent Skill 一行安装</h3>
-                  <p id="skillTabHint" data-i18n="agent.skill_hint_local">直接从当前本机目录安装 Skill 到 Claude Code / Cursor / Antigravity / Codex。</p>
+                  <p id="skillTabHint" data-i18n="agent.skill_hint_local">直接从当前本机目录安装 Skill 到 Claude Code / Cursor / Antigravity / Codex / Windsurf 等支持 Agent Skills 标准的工具。</p>
                 </div>
+              </div>
+              <div class="skill-highlights">
+                <span class="skill-highlight-pill" data-i18n="agent.skill_hl_1">优先复用已登录独立窗口</span>
+                <span class="skill-highlight-pill" data-i18n="agent.skill_hl_2">自动查阅网页操作手册 (Playbook)</span>
+                <span class="skill-highlight-pill" data-i18n="agent.skill_hl_3">严守不碰主浏览器 / 不读密码红线</span>
               </div>
               <div class="snippet-tabs" role="tablist">
                 <button class="snippet-tab active" data-skill-tab="local" type="button" data-i18n="agent.skill_tab_local">本机安装（立即可用）</button>
                 <button class="snippet-tab" data-skill-tab="github" type="button" data-i18n="agent.skill_tab_github">GitHub 安装（公开后）</button>
+                <button class="snippet-tab" data-skill-tab="manual" type="button" data-i18n="agent.skill_tab_manual">手动导入路径</button>
               </div>
               <div class="code-window">
                 <div class="code-toolbar">
@@ -199,14 +217,68 @@
                 <span class="pill-tag" id="routerStatusPill" data-i18n="router.status_unregistered">未注册</span>
               </div>
 
-              <div class="router-actions">
-                <button class="btn btn-primary" id="routerRegisterBtn" type="button" data-i18n="router.btn_register">1. 注册为系统浏览器</button>
-                <button class="btn" id="routerOpenSettingsBtn" type="button" data-i18n="router.btn_open_settings">2. 打开 Windows 默认应用设置</button>
-                <button class="btn" id="routerTestBtn" type="button" data-i18n="router.btn_test">测试选号浮窗</button>
-                <button class="btn btn-danger" id="routerUnregisterBtn" type="button" disabled data-i18n="router.btn_unregister">取消注册</button>
+              <div class="router-flow">
+                <div class="router-flow-node">
+                  <span class="router-flow-badge">1</span>
+                  <div>
+                    <div class="router-flow-title" data-i18n="router.flow_1_title">本地软件发起登录</div>
+                    <div class="router-flow-sub" data-i18n="router.flow_1_sub">IDE / CLI / 工具触发系统浏览器</div>
+                  </div>
+                </div>
+                <div class="router-flow-arrow">→</div>
+                <div class="router-flow-node">
+                  <span class="router-flow-badge">2</span>
+                  <div>
+                    <div class="router-flow-title" data-i18n="router.flow_2_title">智能分流识别</div>
+                    <div class="router-flow-sub" data-i18n="router.flow_2_sub">普通网页直接放行，命中规则弹出选号窗</div>
+                  </div>
+                </div>
+                <div class="router-flow-arrow">→</div>
+                <div class="router-flow-node">
+                  <span class="router-flow-badge">3</span>
+                  <div>
+                    <div class="router-flow-title" data-i18n="router.flow_3_title">独立窗口完成回调</div>
+                    <div class="router-flow-sub" data-i18n="router.flow_3_sub">按 1-9 秒选账号，无需反复切换登录</div>
+                  </div>
+                </div>
               </div>
 
-              <div class="form-grid" style="margin-top:16px">
+              <div class="router-steps-grid">
+                <div class="router-step-card">
+                  <div class="router-step-head">
+                    <span class="router-step-num">Step 1</span>
+                    <span class="router-step-title" data-i18n="router.step1_title">加入 Windows 系统浏览器列表</span>
+                  </div>
+                  <p class="router-step-desc" data-i18n="router.step1_desc">仅写入当前用户注册表（HKCU），无需管理员权限，随时可一键取消。</p>
+                  <div class="router-step-actions">
+                    <button class="btn btn-primary btn-sm" id="routerRegisterBtn" type="button" data-i18n="router.btn_register">1. 加入系统浏览器列表</button>
+                    <button class="btn btn-danger btn-sm" id="routerUnregisterBtn" type="button" disabled data-i18n="router.btn_unregister">取消注册</button>
+                  </div>
+                </div>
+
+                <div class="router-step-card">
+                  <div class="router-step-head">
+                    <span class="router-step-num">Step 2</span>
+                    <span class="router-step-title" data-i18n="router.step2_title">在系统设置中设为默认浏览器</span>
+                  </div>
+                  <p class="router-step-desc" data-i18n="router.step2_desc">在 Windows「默认应用」中找到 Handoff，将 HTTP / HTTPS 设为默认即可生效。</p>
+                  <div class="router-step-actions">
+                    <button class="btn btn-sm" id="routerOpenSettingsBtn" type="button" data-i18n="router.btn_open_settings">2. 去系统设置将 Handoff 设为默认</button>
+                    <button class="btn btn-indigo btn-sm" id="routerTestBtn" type="button" data-i18n="router.btn_test">测试选号浮窗</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <div class="panel-head">
+                <div>
+                  <h3 data-i18n="router.rules_card_title">分流与拦截规则</h3>
+                  <p data-i18n="router.rules_card_desc">未命中下方关键词的所有普通链接，将零延迟直接交给日常浏览器打开。</p>
+                </div>
+              </div>
+
+              <div class="form-grid" style="max-width:460px">
                 <label class="field">
                   <span class="field-label" data-i18n="router.fallback_label">普通链接默认放行浏览器</span>
                   <select class="input" id="setRouterFallback">
@@ -215,11 +287,25 @@
                   </select>
                 </label>
               </div>
-              <label class="field" style="margin-bottom:14px">
+
+              <label class="field" style="margin-bottom:10px">
                 <span class="field-label" data-i18n-html="router.patterns_label_html">拦截弹窗匹配规则 <span class="field-hint">（每行一条关键词，不区分大小写，# 开头为注释）</span></span>
-                <textarea class="input" id="setRouterPatterns" rows="4" placeholder="accounts.google.com/o/oauth2&#10;accounts.google.com/v3/signin&#10;accounts.google.com/ServiceLogin"></textarea>
+                <textarea class="input mono" id="setRouterPatterns" rows="5" placeholder="accounts.google.com/o/oauth2&#10;accounts.google.com/v3/signin&#10;accounts.google.com/ServiceLogin"></textarea>
               </label>
-              <button class="btn btn-primary" id="saveRouterSettingsBtn" type="button" data-i18n="router.save_btn">保存路由规则</button>
+
+              <div class="router-preset-bar">
+                <span class="router-preset-label" data-i18n="router.preset_label">一键追加常见授权规则：</span>
+                <button class="quick-tag-btn" type="button" data-router-preset="accounts.google.com/o/oauth2">+ Google OAuth</button>
+                <button class="quick-tag-btn" type="button" data-router-preset="github.com/login">+ GitHub</button>
+                <button class="quick-tag-btn" type="button" data-router-preset="auth.openai.com">+ OpenAI</button>
+                <button class="quick-tag-btn" type="button" data-router-preset="claude.ai/oauth">+ Claude</button>
+                <button class="quick-tag-btn" type="button" data-router-preset="login.microsoftonline.com">+ Microsoft</button>
+              </div>
+
+              <div class="router-actions" style="margin-top:16px">
+                <button class="btn btn-primary" id="saveRouterSettingsBtn" type="button" data-i18n="router.save_btn">保存路由规则</button>
+                <button class="btn btn-ghost" id="resetRouterPatternsBtn" type="button" data-i18n="router.reset_btn">恢复默认规则</button>
+              </div>
             </div>
           </section>
 
@@ -247,7 +333,7 @@
                 </label>
                 <label class="field">
                   <span class="field-label" data-i18n="settings.max_windows">最大同时运行窗口数（省内存）</span>
-                  <select class="select" id="setMaxWindows">
+                  <select class="input" id="setMaxWindows">
                     <option value="0" data-i18n="settings.max_windows_0">不限制</option>
                     <option value="2" data-i18n="settings.max_windows_2">最多 2 个</option>
                     <option value="3" data-i18n="settings.max_windows_3">最多 3 个（16GB 推荐）</option>
