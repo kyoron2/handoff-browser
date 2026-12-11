@@ -302,14 +302,18 @@ class PlaywrightMCPProxy:
         cache_path: Path | None = None,
         cache_ttl_seconds: float = _CACHE_TTL_SECONDS,
         idle_ttl_seconds: float = _IDLE_TTL_SECONDS,
+        browser_idle_ttl_seconds: float = 900.0,
         discovery_timeout: float = 15.0,
     ) -> None:
         self._command_override = command_override
         self._cache_path = cache_path or _DEFAULT_CACHE_PATH
         self._cache_ttl = float(cache_ttl_seconds)
         self._idle_ttl = float(idle_ttl_seconds)
+        self._browser_idle_ttl = float(browser_idle_ttl_seconds)
         self._discovery_timeout = float(discovery_timeout)
         self._pool: dict[str, _PooledSession] = {}
+        # Tracks ONLY browser windows spawned by MCP itself (reused=False) for graceful idle auto-close
+        self._mcp_owned_browsers: dict[str, tuple[Any, float]] = {}
         self._tools_lock = asyncio.Lock()
         self._cached_injected_tools: list[dict[str, Any]] | None = None
         self._proxied_tool_names: set[str] = set()
@@ -417,6 +421,11 @@ class PlaywrightMCPProxy:
         forwarded_args = {k: v for k, v in arguments.items() if k != "account"}
 
         launch_res = await asyncio.to_thread(launcher.launch, acc_id, mode="normal", enable_cdp=True)
+        now = time.monotonic()
+        if not launch_res.get("reused"):
+            self._mcp_owned_browsers[acc_id] = (launcher, now)
+        elif acc_id in self._mcp_owned_browsers:
+            self._mcp_owned_browsers[acc_id] = (launcher, now)
         cdp_port = int(launch_res.get("cdp_port") or 0)
         cdp_http = str(launch_res.get("cdp_http") or (f"http://127.0.0.1:{cdp_port}" if cdp_port else ""))
         if not cdp_http:
@@ -466,6 +475,7 @@ class PlaywrightMCPProxy:
 
     async def close_account(self, account_id: str) -> None:
         """Close only the pooled MCP child process for account_id (never touches the browser)."""
+        self._mcp_owned_browsers.pop(account_id, None)
         pooled = self._pool.pop(account_id, None)
         if pooled is None:
             return
@@ -475,7 +485,7 @@ class PlaywrightMCPProxy:
                 pooled.session = None
 
     async def reap_idle_sessions(self) -> int:
-        """Close child MCP processes idle longer than idle_ttl_seconds (never closes user browsers)."""
+        """Close idle MCP child processes (>10m) and gracefully close idle MCP-spawned browsers (>15m)."""
         now = time.monotonic()
         reaped = 0
         for acc_id in list(self._pool.keys()):
@@ -483,8 +493,27 @@ class PlaywrightMCPProxy:
             if pooled is None:
                 continue
             if (now - pooled.last_used) > self._idle_ttl and not pooled.lock.locked():
-                await self.close_account(acc_id)
-                reaped += 1
+                pooled_obj = self._pool.pop(acc_id, None)
+                if pooled_obj is not None:
+                    async with pooled_obj.lock:
+                        if pooled_obj.session is not None:
+                            await pooled_obj.session.close()
+                            pooled_obj.session = None
+                    reaped += 1
+
+        # Gracefully close ONLY background browsers that MCP itself launched (never user-opened ones)
+        for acc_id, (launcher_obj, last_used) in list(self._mcp_owned_browsers.items()):
+            pooled = self._pool.get(acc_id)
+            if pooled is not None and pooled.lock.locked():
+                continue
+            if (now - last_used) > self._browser_idle_ttl:
+                self._mcp_owned_browsers.pop(acc_id, None)
+                close_fn = getattr(launcher_obj, "graceful_close_cdp", None)
+                if callable(close_fn):
+                    try:
+                        await asyncio.to_thread(close_fn, acc_id)
+                    except Exception:
+                        pass
         return reaped
 
     async def close_all(self) -> None:

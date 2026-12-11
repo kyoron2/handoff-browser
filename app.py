@@ -79,6 +79,9 @@ def main() -> None:
         win = state.get("window")
         if win is not None:
             try:
+                if state.get("unloaded"):
+                    state["unloaded"] = False
+                    win.load_url(url)
                 win.show()
                 win.restore()
             except Exception:
@@ -130,9 +133,11 @@ def main() -> None:
             state["tray"] = tray
             tray.run_detached()
 
+        initial_url = "about:blank" if args.start_minimized else url
+        state["unloaded"] = bool(args.start_minimized)
         win = webview.create_window(
             "Handoff — Isolated Browser & Agent Bridge",
-            url,
+            initial_url,
             width=1240,
             height=820,
             min_size=(960, 640),
@@ -147,6 +152,8 @@ def main() -> None:
                 return True
             try:
                 win.hide()
+                state["unloaded"] = True
+                win.load_url("about:blank")
             except Exception:
                 pass
             return False

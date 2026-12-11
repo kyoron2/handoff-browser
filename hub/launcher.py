@@ -388,6 +388,45 @@ _EDGE_NO_SIGNIN_FLAGS = [
 ]
 
 
+_EDGE_MEMORY_PREFS_PATCH: dict[str, Any] = {
+    "background_mode": {"enabled": False},
+    "startup_boost": {"enabled": False},
+    "browser": {"show_hub_apps_tower": False},
+    "edge": {
+        "sleeping_tabs": {"enabled": True, "timeout": 300},
+        "efficiency_mode": 1,
+        "sidebar": {"hidden": True},
+        "hub_sidebar": {"enabled": False},
+        "discover_enabled": False,
+    },
+}
+
+
+def _deep_merge_dict(dst: dict[str, Any], patch: dict[str, Any]) -> None:
+    for k, v in patch.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            _deep_merge_dict(dst[k], v)
+        else:
+            dst[k] = v
+
+
+def _apply_edge_memory_prefs(profile_dir: Path) -> None:
+    """Safely enable Sleeping Tabs (5m) and hide Edge Sidebar/Copilot in this profile only."""
+    prefs_path = profile_dir / "Default" / "Preferences"
+    if not prefs_path.exists():
+        return
+    try:
+        data = json.loads(prefs_path.read_text(encoding="utf-8", errors="ignore"))
+        if not isinstance(data, dict):
+            return
+        _deep_merge_dict(data, _EDGE_MEMORY_PREFS_PATCH)
+        tmp = prefs_path.with_suffix(".handoff.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, prefs_path)
+    except Exception:
+        pass
+
+
 def _seed_edge_no_signin(profile_dir: Path) -> None:
     """Pre-seed a brand-new Edge sandbox so Edge skips FRE and never auto-signs into the Windows MSA."""
     default_dir = profile_dir / "Default"
@@ -408,6 +447,7 @@ def _seed_edge_no_signin(profile_dir: Path) -> None:
             "browser": {
                 "has_seen_welcome_page": True,
                 "fre": {"has_completed_fre": True},
+                "show_hub_apps_tower": False,
             },
             "background_mode": {
                 "enabled": False,
@@ -418,6 +458,11 @@ def _seed_edge_no_signin(profile_dir: Path) -> None:
             "edge": {
                 "implicit_signin_enabled": False,
                 "sync": {"enabled": False},
+                "sleeping_tabs": {"enabled": True, "timeout": 300},
+                "efficiency_mode": 1,
+                "sidebar": {"hidden": True},
+                "hub_sidebar": {"enabled": False},
+                "discover_enabled": False,
             },
             "sync": {
                 "suppress_start": True,
@@ -617,9 +662,11 @@ class BrowserLauncher:
             args.append(f"--remote-debugging-port={cdp_port}")
             args.append("--remote-debugging-address=127.0.0.1")
 
-        # Prevent Edge from auto-binding Windows Microsoft Account & syncing main browser data
+        # Prevent Edge from auto-binding Windows Microsoft Account & apply safe memory-saving prefs
         if "msedge" in Path(exe).name.lower():
             _seed_edge_no_signin(profile_dir)
+            if not self._find_profile_pids(account["id"], force=False):
+                _apply_edge_memory_prefs(profile_dir)
             args.extend(_EDGE_NO_SIGNIN_FLAGS)
 
         proxy = self._resolve_proxy(account)
@@ -805,6 +852,45 @@ class BrowserLauncher:
             "profile_dir": str(PROFILES_DIR / account_id),
             "message": f"已启动独立浏览器窗口（代理: {proxy_str}）",
         }
+
+    def graceful_close_cdp(self, account_id: str) -> bool:
+        """Gracefully close an idle MCP-launched browser window via WM_CLOSE so cookies flush cleanly."""
+        pid_str = _validate_profile_id(account_id)
+        pids = self._find_profile_pids(pid_str, force=True)
+        if not pids:
+            with self._lock:
+                self._procs.pop(pid_str, None)
+                self._cdp_ports.pop(pid_str, None)
+            return False
+
+        if sys.platform == "win32":
+            hwnds = _find_visible_windows(pids)
+            if not hwnds:
+                return False
+            user32 = ctypes.windll.user32
+            WM_CLOSE = 0x0010
+            for hwnd in hwnds:
+                try:
+                    user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                except Exception:
+                    pass
+        else:
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            if not self._find_profile_pids(pid_str, force=True):
+                with self._lock:
+                    self._procs.pop(pid_str, None)
+                    self._cdp_ports.pop(pid_str, None)
+                self._invalidate_scan_cache()
+                return True
+        return False
 
     def stop(self, account_id: str) -> dict[str, Any]:
         """Cleanly terminate any running isolated browser process(es) for account_id."""
