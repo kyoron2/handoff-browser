@@ -52,21 +52,25 @@ uvx --from handoff-browser handoff ls
    ```
    Never attempt to enter credentials or bypass 2FA/CAPTCHA inside a CDP-attached browser; let the user sign in via `handoff login` first.
 
-## 3. Unified MCP Server (`handoff mcp-server`)
+## 3. Unified MCP Server (`handoff mcp-server`) — Recommended
 
-Instead of configuring one MCP server per account, configure `handoff mcp-server` **once**:
+Configure `handoff mcp-server` **once** globally — you do **NOT** need to configure a separate Playwright MCP port per account:
 
 ```bash
 claude mcp add handoff -- handoff mcp-server
 ```
 
-Exposed MCP tools:
-- `list_accounts`: list all isolated profiles, running status, and active CDP ports.
-- `open_account(account, enable_cdp=True, url=None)`: start/reuse a profile with localhost CDP and return `cdp_http` / `cdp_ws`.
-- `stop_account(account)`: cleanly close the profile's browser.
-- `list_tabs(account)`: list open tabs (`id`, `title`, `url`) via localhost CDP.
-- `open_url_in_account(account, url)`: open a URL directly inside that account's isolated browser.
-- `get_totp(account)`: return the current 6-digit 2FA code + remaining seconds (never returns raw secret or password).
+`handoff mcp-server` includes a **stateless multi-account Playwright MCP router**:
+- **6 Core Handoff Tools**:
+  - `list_accounts`: list all isolated profiles, running status, and active CDP ports.
+  - `open_account(account, enable_cdp=True, url=None)`: start/reuse a profile with localhost CDP and return `cdp_http` / `cdp_ws`.
+  - `stop_account(account)`: cleanly close the profile's browser and its pooled MCP worker.
+  - `list_tabs(account)`: list open tabs (`id`, `title`, `url`) via localhost CDP.
+  - `open_url_in_account(account, url)`: open a URL directly inside that account's isolated browser.
+  - `get_totp(account)`: return the current 6-digit 2FA code + remaining seconds (never returns raw secret or password).
+- **Direct Web Automation (`browser_*(account="...")`)**:
+  - Every official `@playwright/mcp` `browser_*` tool (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_take_screenshot`, etc.) is exposed with a required `account` parameter (accepts account ID, display label like `"Work"` or `"抖音"`, or email).
+  - Simply call `browser_navigate(account="Work", url="https://...")` directly — Handoff lazily starts that account's isolated browser + Playwright MCP worker on demand, strips `account`, and routes the call with zero cross-account state pollution.
 
 ## 4. Safety Rules
 

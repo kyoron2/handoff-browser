@@ -120,7 +120,7 @@
               <div class="panel-head">
                 <div>
                   <h3>⚡ 统一 MCP 入口（推荐 · 一次配置，控制全部账号）</h3>
-                  <p>内置零依赖标准 stdio MCP 服务端（<code>handoff mcp-server</code>）。在 AI 客户端配置一次，即可按账号名自动唤起独立窗口、查看标签页与获取实时 2FA 动态码（绝不暴露明文密码）。</p>
+                  <p>全局只配这一次（<code>handoff mcp-server</code>），AI 即可直接操作所有已登录账号的网页——内置无状态多账号 Playwright MCP 路由代理，按账号名自动拉起最小化独立窗口，无需再给每个号单独配端口（绝不暴露明文密码）。</p>
                 </div>
                 <button class="btn btn-sm" id="agentRefreshMcpBtn" type="button">刷新配置</button>
               </div>
@@ -183,7 +183,7 @@
               <div class="panel-head">
                 <div>
                   <h3>当前已开启 CDP 的账号</h3>
-                  <p>所有调试端口仅绑定本机 <code>127.0.0.1</code>。也可在「账号」页点击任意卡片底部的「MCP / CDP 桥接」按需开启。</p>
+                  <p>所有调试端口仅绑定本机 <code>127.0.0.1</code>。如需 Chrome DevTools 抓包或 Python 直连，仍可在「账号」页点击对应卡片底部的「MCP / CDP 桥接」单独打开。</p>
                 </div>
               </div>
               <div id="agentActiveCdpList"></div>

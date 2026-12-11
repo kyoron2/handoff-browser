@@ -6,6 +6,7 @@ unified MCP server (`ghub mcp-server` / `python -m hub.mcp_server`).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ from urllib.parse import quote, urlparse
 import urllib.request
 
 from hub.launcher import BrowserLauncher
+from hub.mcp_proxy import PlaywrightMCPProxy
 from hub.store import VaultStore
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -243,15 +245,18 @@ def _cdp_get_json(url: str, timeout: float = 3.0, method: str = "GET") -> Any:
 
 
 class MCPServer:
-    """Pure-Python MCP JSON-RPC 2.0 server backed by VaultStore and BrowserLauncher."""
+    """Async MCP JSON-RPC 2.0 server backed by VaultStore, BrowserLauncher, and PlaywrightMCPProxy."""
 
     def __init__(
         self,
         store: VaultStore | None = None,
         launcher: BrowserLauncher | None = None,
+        proxy: PlaywrightMCPProxy | None = None,
+        enable_proxy: bool = True,
     ) -> None:
         self.store = store or VaultStore()
         self.launcher = launcher or BrowserLauncher(self.store)
+        self.proxy: PlaywrightMCPProxy | None = proxy if proxy is not None else (PlaywrightMCPProxy() if enable_proxy else None)
 
     # ── Tool implementations ─────────────────────────────────────────────────
 
@@ -524,35 +529,213 @@ class MCPServer:
             return None
         return self._error_response(req_id, -32601, f"Method not found: {method}")
 
-    def serve(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
-        """Run the newline-delimited JSON-RPC 2.0 stdio loop until EOF."""
+    _CORE_TOOL_NAMES = {t["name"] for t in TOOLS_SPEC}
+
+    def handle_request(self, msg: Any) -> dict[str, Any] | None:
+        """Backward-compatible synchronous alias for handle_message."""
+        return self.handle_message(msg)
+
+    async def handle_message_async(self, msg: Any) -> dict[str, Any] | None:
+        """Process a single decoded JSON-RPC 2.0 message asynchronously (with Playwright MCP proxy routing)."""
+        if not isinstance(msg, dict):
+            return self._error_response(None, -32600, "Invalid Request: expected JSON object.")
+
+        req_id = msg.get("id")
+        is_notification = "id" not in msg
+        method = msg.get("method")
+        params = msg.get("params") or {}
+
+        if not isinstance(method, str) or not method:
+            if is_notification:
+                return None
+            return self._error_response(req_id, -32600, "Invalid Request: missing 'method'.")
+
+        if method == "notifications/initialized" or method.startswith("notifications/"):
+            return None
+
+        if method == "initialize":
+            client_version = params.get("protocolVersion") if isinstance(params, dict) else None
+            version = str(client_version) if isinstance(client_version, str) and client_version else PROTOCOL_VERSION
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": version,
+                    "capabilities": {
+                        "tools": {"listChanged": False},
+                    },
+                    "serverInfo": dict(SERVER_INFO),
+                },
+            }
+
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+
+        if method == "tools/list":
+            tools = list(TOOLS_SPEC)
+            if self.proxy is not None:
+                proxied = await self.proxy.get_tools()
+                existing_names = {t["name"] for t in tools}
+                for pt in proxied:
+                    if pt.get("name") not in existing_names:
+                        tools.append(pt)
+                        existing_names.add(str(pt["name"]))
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"tools": tools},
+            }
+
+        if method == "tools/call":
+            if not isinstance(params, dict) or not isinstance(params.get("name"), str):
+                return self._error_response(req_id, -32602, "Invalid params: 'name' is required.")
+            tool_name = params["name"]
+            tool_args = params.get("arguments") or {}
+            if not isinstance(tool_args, dict):
+                return self._error_response(req_id, -32602, "Invalid params: 'arguments' must be an object.")
+
+            # 1. Core Handoff tools
+            if tool_name in self._CORE_TOOL_NAMES:
+                try:
+                    result = await asyncio.to_thread(self.call_tool, tool_name, tool_args)
+                    if tool_name == "stop_account" and self.proxy is not None and result.get("account_id"):
+                        await self.proxy.close_account(str(result["account_id"]))
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": json.dumps(result, ensure_ascii=False, indent=2),
+                                }
+                            ],
+                            "isError": False,
+                        },
+                    }
+                except Exception as exc:
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "content": [{"type": "text", "text": f"Error: {exc}"}],
+                            "isError": True,
+                        },
+                    }
+
+            # 2. Proxied official Playwright MCP tools (stateless per-account routing)
+            if self.proxy is not None:
+                if not self.proxy.is_proxied_tool(tool_name):
+                    await self.proxy.get_tools()
+                if self.proxy.is_proxied_tool(tool_name):
+                    try:
+                        proxied_result = await self.proxy.call_tool(
+                            tool_name,
+                            tool_args,
+                            resolve_account_fn=lambda q: _resolve_account(self.store, q),
+                            launcher=self.launcher,
+                        )
+                        return {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": proxied_result,
+                        }
+                    except Exception as exc:
+                        return {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {
+                                "content": [{"type": "text", "text": f"Error: {exc}"}],
+                                "isError": True,
+                            },
+                        }
+
+            return self._error_response(req_id, -32602, f"Unknown tool: {tool_name}")
+
+        if is_notification:
+            return None
+        return self._error_response(req_id, -32601, f"Method not found: {method}")
+
+    async def serve_async(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
+        """Run the concurrent asyncio newline-delimited JSON-RPC 2.0 stdio loop until EOF."""
         in_stream = stdin if stdin is not None else sys.stdin
         out_stream = stdout if stdout is not None else sys.stdout
+        write_lock = asyncio.Lock()
+        in_flight: set[asyncio.Task[None]] = set()
 
-        def _write(payload: dict[str, Any]) -> None:
-            out_stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
-            out_stream.flush()
+        async def _write(payload: dict[str, Any]) -> None:
+            line_out = json.dumps(payload, ensure_ascii=False) + "\n"
+            async with write_lock:
+                out_stream.write(line_out)
+                out_stream.flush()
 
-        for raw_line in in_stream:
-            line = raw_line.strip()
-            if not line:
-                continue
+        async def _process_line(line: str) -> None:
             try:
                 msg = json.loads(line)
             except json.JSONDecodeError as exc:
-                _write(self._error_response(None, -32700, f"Parse error: {exc}"))
-                continue
+                await _write(self._error_response(None, -32700, f"Parse error: {exc}"))
+                return
 
             try:
-                resp = self.handle_message(msg)
+                resp = await self.handle_message_async(msg)
             except Exception as exc:
                 req_id = msg.get("id") if isinstance(msg, dict) else None
                 resp = self._error_response(req_id, -32603, f"Internal error: {exc}")
 
             if resp is not None:
-                _write(resp)
+                await _write(resp)
+
+        async def _idle_reaper() -> None:
+            while True:
+                await asyncio.sleep(60.0)
+                if self.proxy is not None:
+                    try:
+                        await self.proxy.reap_idle_sessions()
+                    except Exception:
+                        pass
+
+        reaper_task = asyncio.create_task(_idle_reaper())
+        try:
+            while True:
+                raw_line = await asyncio.to_thread(in_stream.readline)
+                if not raw_line:
+                    break
+                line = raw_line.strip()
+                if not line:
+                    continue
+                task = asyncio.create_task(_process_line(line))
+                in_flight.add(task)
+                task.add_done_callback(in_flight.discard)
+
+            if in_flight:
+                await asyncio.gather(*list(in_flight), return_exceptions=True)
+        finally:
+            reaper_task.cancel()
+            try:
+                await reaper_task
+            except asyncio.CancelledError:
+                pass
+            if self.proxy is not None:
+                await self.proxy.close_all()
 
         return 0
+
+    def serve(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
+        """Run the newline-delimited JSON-RPC 2.0 stdio loop until EOF."""
+        return asyncio.run(self.serve_async(stdin=stdin, stdout=stdout))
+
+
+HandoffMCPServer = MCPServer
+
+
+def _ensure_utf8_stream(stream: Any) -> None:
+    """Reconfigure stdio streams to UTF-8 + LF so Chinese labels never break Windows GBK pipes."""
+    reconfigure = getattr(stream, "reconfigure", None)
+    if callable(reconfigure):
+        try:
+            reconfigure(encoding="utf-8", newline="\n")
+        except Exception:
+            pass
 
 
 def run_mcp_server(
@@ -560,9 +743,15 @@ def run_mcp_server(
     launcher: BrowserLauncher | None = None,
     stdin: TextIO | None = None,
     stdout: TextIO | None = None,
+    proxy: PlaywrightMCPProxy | None = None,
+    enable_proxy: bool = True,
 ) -> int:
-    """Entry point for `ghub mcp-server` and `python -m hub.mcp_server`."""
-    server = MCPServer(store=store, launcher=launcher)
+    """Entry point for `handoff mcp-server` and `python -m hub.mcp_server`."""
+    if stdin is None:
+        _ensure_utf8_stream(sys.stdin)
+    if stdout is None:
+        _ensure_utf8_stream(sys.stdout)
+    server = MCPServer(store=store, launcher=launcher, proxy=proxy, enable_proxy=enable_proxy)
     return server.serve(stdin=stdin, stdout=stdout)
 
 

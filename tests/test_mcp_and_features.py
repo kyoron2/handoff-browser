@@ -20,6 +20,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 import build_exe
+from hub.mcp_proxy import PlaywrightMCPProxy
 from hub.mcp_server import (
     MCPServer,
     TOOLS_SPEC,
@@ -148,11 +149,25 @@ class _FakeCDPHandler(BaseHTTPRequestHandler):
 
 
 class TestMCPServer(unittest.TestCase):
-    def _send_stdio(self, store: VaultStore, launcher: Any, messages: list[Any]) -> list[dict[str, Any]]:
-        lines = [m if isinstance(m, str) else json.dumps(m) for m in messages]
+    def _send_stdio(
+        self,
+        store: VaultStore,
+        launcher: Any,
+        messages: list[Any],
+        proxy: PlaywrightMCPProxy | None = None,
+        enable_proxy: bool = False,
+    ) -> list[dict[str, Any]]:
+        lines = [m if isinstance(m, str) else json.dumps(m, ensure_ascii=False) for m in messages]
         stdin = io.StringIO("\n".join(lines) + "\n")
         stdout = io.StringIO()
-        rc = run_mcp_server(store=store, launcher=launcher, stdin=stdin, stdout=stdout)
+        rc = run_mcp_server(
+            store=store,
+            launcher=launcher,
+            stdin=stdin,
+            stdout=stdout,
+            proxy=proxy,
+            enable_proxy=enable_proxy,
+        )
         self.assertEqual(rc, 0)
         return [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
 
@@ -172,29 +187,26 @@ class TestMCPServer(unittest.TestCase):
                     {"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
                 ],
             )
-            # notifications/initialized must NOT emit a response -> 5 responses total
+            # Verify all 5 responses arrived (concurrent asyncio dispatch may complete in any order)
             self.assertEqual(len(responses), 5)
+            by_id = {r.get("id"): r for r in responses}
 
             # 1. initialize
-            self.assertEqual(responses[0]["id"], 1)
-            self.assertEqual(responses[0]["result"]["protocolVersion"], "2024-11-05")
-            self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "handoff-browser")
-            self.assertIn("tools", responses[0]["result"]["capabilities"])
+            self.assertEqual(by_id[1]["result"]["protocolVersion"], "2024-11-05")
+            self.assertEqual(by_id[1]["result"]["serverInfo"]["name"], "handoff-browser")
+            self.assertIn("tools", by_id[1]["result"]["capabilities"])
 
             # 2. ping
-            self.assertEqual(responses[1]["id"], 2)
-            self.assertEqual(responses[1]["result"], {})
+            self.assertEqual(by_id[2]["result"], {})
 
-            # 3. parse error
-            self.assertEqual(responses[2]["error"]["code"], -32700)
+            # 3. parse error (id is None)
+            self.assertEqual(by_id[None]["error"]["code"], -32700)
 
             # 4. method not found
-            self.assertEqual(responses[3]["id"], 3)
-            self.assertEqual(responses[3]["error"]["code"], -32601)
+            self.assertEqual(by_id[3]["error"]["code"], -32601)
 
             # 5. tools/list
-            self.assertEqual(responses[4]["id"], 4)
-            tools = responses[4]["result"]["tools"]
+            tools = by_id[4]["result"]["tools"]
             tool_names = [t["name"] for t in tools]
             self.assertEqual(
                 tool_names,
@@ -251,12 +263,14 @@ class TestMCPServer(unittest.TestCase):
             )
 
             # Verify raw secrets NEVER appear anywhere in serialized output
-            all_text = json.dumps(responses)
+            all_text = json.dumps(responses, ensure_ascii=False)
             self.assertNotIn(raw_secret, all_text)
             self.assertNotIn(raw_password, all_text)
 
+            by_id = {r["id"]: r for r in responses}
+
             # list_accounts
-            res_list = responses[0]["result"]
+            res_list = by_id[10]["result"]
             self.assertFalse(res_list["isError"])
             payload = json.loads(res_list["content"][0]["text"])
             self.assertEqual(payload["count"], 2)
@@ -268,7 +282,7 @@ class TestMCPServer(unittest.TestCase):
             self.assertIsNone(by_label["ColdBackup"]["cdp_port"])
 
             # get_totp on WorkMain
-            res_totp = responses[1]["result"]
+            res_totp = by_id[11]["result"]
             self.assertFalse(res_totp["isError"])
             totp_data = json.loads(res_totp["content"][0]["text"])
             self.assertEqual(len(totp_data["code"]), 6)
@@ -279,9 +293,9 @@ class TestMCPServer(unittest.TestCase):
             self.assertNotIn("password", totp_data)
 
             # get_totp on account without TOTP -> isError=True
-            self.assertTrue(responses[2]["result"]["isError"])
+            self.assertTrue(by_id[12]["result"]["isError"])
             # get_totp on missing account -> isError=True
-            self.assertTrue(responses[3]["result"]["isError"])
+            self.assertTrue(by_id[13]["result"]["isError"])
 
     def test_open_stop_list_tabs_and_open_url(self) -> None:
         cdp_server = HTTPServer(("127.0.0.1", 0), _FakeCDPHandler)
@@ -332,6 +346,8 @@ class TestMCPServer(unittest.TestCase):
             cdp_server.server_close()
 
     def test_mcp_module_subprocess_stdio(self) -> None:
+        import os
+
         payload = (
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}})
             + "\n"
@@ -339,20 +355,183 @@ class TestMCPServer(unittest.TestCase):
             + "\n"
             + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
             + "\n"
+            + json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_totp", "arguments": {"account": "抖音中文测试"}}}, ensure_ascii=False)
+            + "\n"
         )
+        env = dict(os.environ)
+        env["HANDOFF_DISABLE_PLAYWRIGHT_PROXY"] = "1"
         proc = subprocess.run(
             [sys.executable, "-m", "hub.mcp_server"],
-            input=payload,
+            input=payload.encode("utf-8"),
             capture_output=True,
-            text=True,
             cwd=str(ROOT_DIR),
+            env=env,
             timeout=15,
         )
-        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-        lines = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
-        self.assertEqual(len(lines), 2)
-        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "handoff-browser")
-        self.assertEqual(len(lines[1]["result"]["tools"]), 6)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode("utf-8", errors="replace"))
+        decoded_out = proc.stdout.decode("utf-8")
+        lines = [json.loads(line) for line in decoded_out.splitlines() if line.strip()]
+        self.assertEqual(len(lines), 3)
+        by_id = {m["id"]: m for m in lines}
+        self.assertEqual(by_id[1]["result"]["serverInfo"]["name"], "handoff-browser")
+        self.assertEqual(len(by_id[2]["result"]["tools"]), 6)
+        # UTF-8 Chinese account name must survive stdin -> stdout intact (even in error text)
+        self.assertIn("抖音中文测试", by_id[3]["result"]["content"][0]["text"])
+
+    def test_stateless_playwright_proxy_routing_and_cleanup(self) -> None:
+        mock_server_code = '''
+import json, os, sys, time
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8", newline="\\n")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", newline="\\n")
+
+cdp = ""
+for i, arg in enumerate(sys.argv[1:]):
+    if arg == "--cdp-endpoint" and i + 2 < len(sys.argv):
+        cdp = sys.argv[i + 2]
+
+TOOLS = [
+    {
+        "name": "browser_navigate",
+        "description": "Navigate to a URL",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"url": {"type": "string"}},
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "browser_take_screenshot",
+        "description": "Take a PNG screenshot",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    req_id = msg.get("id")
+    method = msg.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock-pw", "version": "1.0"}}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        args = msg["params"].get("arguments") or {}
+        if name == "browser_navigate":
+            time.sleep(0.05)
+            payload = {
+                "cdp": cdp,
+                "pid": os.getpid(),
+                "has_account_key": "account" in args,
+                "args": args,
+            }
+            resp = {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}], "isError": False}}
+        elif name == "browser_take_screenshot":
+            resp = {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}], "isError": False}}
+        else:
+            resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "unknown"}}
+    else:
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {}}
+    sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\\n")
+    sys.stdout.flush()
+'''
+
+        class _MultiPortFakeLauncher(_FakeLauncher):
+            def __init__(self, store: VaultStore, port_map: dict[str, int]) -> None:
+                super().__init__(store)
+                self._port_map = port_map
+
+            def launch(self, account_id: str, mode: str = "normal", target_url: str | None = None, enable_cdp: bool = False) -> dict[str, Any]:
+                res = super().launch(account_id, mode=mode, target_url=target_url, enable_cdp=enable_cdp)
+                if enable_cdp:
+                    port = self._port_map[account_id]
+                    self._cdp_ports[account_id] = port
+                    res.update(
+                        {
+                            "cdp_port": port,
+                            "cdp_http": f"http://127.0.0.1:{port}",
+                            "cdp_ws": f"ws://127.0.0.1:{port}/devtools/browser/fake",
+                        }
+                    )
+                return res
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mock_script = tmp_path / "mock_pw_mcp.py"
+            mock_script.write_text(mock_server_code, encoding="utf-8")
+            cache_file = tmp_path / "tools_cache.json"
+
+            store = VaultStore(db_path=tmp_path / "vault.db")
+            acc_dy = store.create_account({"label": "抖音", "email": "dy@example.com"})
+            acc_wk = store.create_account({"label": "工作", "email": "wk@example.com"})
+            launcher = _MultiPortFakeLauncher(store, {acc_dy["id"]: 19301, acc_wk["id"]: 19302})
+
+            proxy = PlaywrightMCPProxy(
+                command_override=[sys.executable, str(mock_script)],
+                cache_path=cache_file,
+                discovery_timeout=10.0,
+            )
+
+            responses = self._send_stdio(
+                store,
+                launcher,
+                [
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "browser_navigate", "arguments": {"account": "抖音", "url": "https://douyin.com"}}},
+                    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "browser_navigate", "arguments": {"account": "工作", "url": "https://github.com"}}},
+                    {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "browser_take_screenshot", "arguments": {"account": "抖音"}}},
+                    {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "stop_account", "arguments": {"account": "抖音"}}},
+                ],
+                proxy=proxy,
+                enable_proxy=True,
+            )
+            by_id = {r["id"]: r for r in responses}
+
+            # 1. tools/list has 6 core + 2 proxied tools with `account` injected
+            tools = by_id[2]["result"]["tools"]
+            self.assertEqual(len(tools), 8)
+            by_name = {t["name"]: t for t in tools}
+            self.assertIn("account", by_name["browser_navigate"]["inputSchema"]["properties"])
+            self.assertIn("account", by_name["browser_navigate"]["inputSchema"]["required"])
+            self.assertIn("account", by_name["browser_take_screenshot"]["inputSchema"]["required"])
+            self.assertTrue(cache_file.exists())
+
+            # 2. Stateless routing to two distinct accounts with zero cross-account bleed & `account` stripped
+            nav_dy = json.loads(by_id[3]["result"]["content"][0]["text"])
+            nav_wk = json.loads(by_id[4]["result"]["content"][0]["text"])
+            self.assertEqual(nav_dy["cdp"], "http://127.0.0.1:19301")
+            self.assertEqual(nav_wk["cdp"], "http://127.0.0.1:19302")
+            self.assertNotEqual(nav_dy["pid"], nav_wk["pid"])
+            self.assertFalse(nav_dy["has_account_key"])
+            self.assertFalse(nav_wk["has_account_key"])
+            self.assertEqual(nav_dy["args"], {"url": "https://douyin.com"})
+            self.assertEqual(nav_wk["args"], {"url": "https://github.com"})
+
+            # 3. Binary image content preserved verbatim
+            shot_content = by_id[5]["result"]["content"]
+            self.assertEqual(shot_content[0]["type"], "image")
+            self.assertEqual(shot_content[0]["data"], "iVBORw0KGgo=")
+            self.assertEqual(shot_content[0]["mimeType"], "image/png")
+
+            # 4. After serve() exits, all child processes (both pids) must be terminated cleanly
+            self.assertEqual(len(proxy._pool), 0)
+            for pid in (nav_dy["pid"], nav_wk["pid"]):
+                if sys.platform == "win32":
+                    chk = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    self.assertNotIn(str(pid), chk.stdout)
 
     def test_build_unified_mcp_snippets(self) -> None:
         s1 = build_unified_mcp_snippets("handoff")

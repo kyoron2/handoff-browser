@@ -1,0 +1,493 @@
+"""Stateless multi-account Playwright MCP stdio proxy & subprocess pool.
+
+Lazily spawns one official `@playwright/mcp` child process per Handoff account on
+demand (`--cdp-endpoint http://127.0.0.1:<port>`), injects a required `account`
+parameter into every proxied `browser_*` tool schema, strips `account` before
+forwarding `tools/call`, and preserves full MCP responses (text, base64 images,
+errors) verbatim.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import atexit
+import copy
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from hub.store import BASE_DIR, DATA_DIR
+
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_DEFAULT_CACHE_PATH = DATA_DIR / "playwright_mcp_tools_cache.json"
+_CACHE_TTL_SECONDS = 24 * 3600
+_IDLE_TTL_SECONDS = 10 * 60
+_PROTOCOL_VERSION = "2024-11-05"
+
+_ACTIVE_PIDS: set[int] = set()
+
+
+def _kill_process_tree(pid: int | None) -> None:
+    """Forcefully terminate a child process and its entire process tree (zero orphan node.exe)."""
+    if not pid or pid <= 0:
+        return
+    _ACTIVE_PIDS.discard(pid)
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                capture_output=True,
+                timeout=5,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+        except Exception:
+            pass
+    else:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
+@atexit.register
+def _cleanup_remaining_pids() -> None:
+    for pid in list(_ACTIVE_PIDS):
+        _kill_process_tree(pid)
+
+
+def resolve_playwright_mcp_command(command_override: list[str] | None = None) -> list[str] | None:
+    """Resolve the fastest local command to launch `@playwright/mcp` (avoiding npx cold-start when possible)."""
+    if command_override is not None:
+        return list(command_override) if command_override else None
+
+    if os.environ.get("HANDOFF_DISABLE_PLAYWRIGHT_PROXY", "").strip().lower() in ("1", "true", "yes"):
+        return None
+
+    env_cmd = os.environ.get("HANDOFF_PLAYWRIGHT_MCP_CMD", "").strip()
+    if env_cmd:
+        try:
+            parsed = json.loads(env_cmd)
+            if isinstance(parsed, list) and parsed:
+                return [str(x) for x in parsed]
+        except Exception:
+            parts = shlex.split(env_cmd, posix=(sys.platform != "win32"))
+            if parts:
+                return parts
+
+    # 1. Prefer direct `node.exe <cli.js>` from local or global node_modules (fastest, no cmd wrapper)
+    node_exe = shutil.which("node")
+    if node_exe:
+        candidates = [
+            BASE_DIR / "node_modules" / "@playwright" / "mcp" / "cli.js",
+        ]
+        if sys.platform == "win32":
+            appdata = os.environ.get("APPDATA")
+            if appdata:
+                candidates.append(Path(appdata) / "npm" / "node_modules" / "@playwright" / "mcp" / "cli.js")
+        else:
+            candidates.extend(
+                [
+                    Path("/usr/local/lib/node_modules/@playwright/mcp/cli.js"),
+                    Path.home() / ".npm-global" / "lib" / "node_modules" / "@playwright" / "mcp" / "cli.js",
+                ]
+            )
+        for cli_js in candidates:
+            if cli_js.exists():
+                return [node_exe, str(cli_js)]
+
+    # 2. Direct `playwright-mcp` binary on PATH
+    direct_bin = shutil.which("playwright-mcp.cmd") if sys.platform == "win32" else shutil.which("playwright-mcp")
+    if not direct_bin:
+        direct_bin = shutil.which("playwright-mcp")
+    if direct_bin:
+        return [direct_bin]
+
+    # 3. Fallback to npx.cmd / npx
+    npx_exe = (shutil.which("npx.cmd") or shutil.which("npx")) if sys.platform == "win32" else shutil.which("npx")
+    if npx_exe:
+        return [npx_exe, "-y", "@playwright/mcp@latest"]
+
+    return None
+
+
+def inject_account_param(tool_spec: dict[str, Any]) -> dict[str, Any]:
+    """Deep-copy an official MCP tool spec and inject a required `account` parameter."""
+    out = copy.deepcopy(tool_spec)
+    schema = out.get("inputSchema")
+    if not isinstance(schema, dict):
+        schema = {"type": "object", "properties": {}, "required": []}
+    props = schema.get("properties")
+    if not isinstance(props, dict):
+        props = {}
+    props = {
+        "account": {
+            "type": "string",
+            "description": "Target Handoff account ID, label (e.g. 'Work' or '抖音'), or email address.",
+        },
+        **props,
+    }
+    req = list(schema.get("required") or [])
+    if "account" not in req:
+        req.insert(0, "account")
+    schema["type"] = "object"
+    schema["properties"] = props
+    schema["required"] = req
+    out["inputSchema"] = schema
+    return out
+
+
+class _ChildMCPSession:
+    """Async JSON-RPC 2.0 stdio client connected to a single child MCP server subprocess."""
+
+    def __init__(self, cmd: list[str]) -> None:
+        self.cmd = list(cmd)
+        self.proc: asyncio.subprocess.Process | None = None
+        self._reader_task: asyncio.Task[None] | None = None
+        self._write_lock = asyncio.Lock()
+        self._next_id = 1
+        self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self._closed = False
+
+    def is_alive(self) -> bool:
+        return (not self._closed) and self.proc is not None and self.proc.returncode is None
+
+    async def start(self, timeout: float = 20.0) -> None:
+        kwargs: dict[str, Any] = {
+            "stdin": asyncio.subprocess.PIPE,
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.DEVNULL,
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = _CREATE_NO_WINDOW
+        self.proc = await asyncio.create_subprocess_exec(*self.cmd, **kwargs)
+        if self.proc.pid:
+            _ACTIVE_PIDS.add(self.proc.pid)
+        self._reader_task = asyncio.create_task(self._read_loop())
+
+        await self.request(
+            "initialize",
+            {
+                "protocolVersion": _PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "handoff-mcp-proxy", "version": "1.0.0"},
+            },
+            timeout=timeout,
+        )
+        await self.notify("notifications/initialized", {})
+
+    async def _read_loop(self) -> None:
+        assert self.proc is not None and self.proc.stdout is not None
+        try:
+            while True:
+                raw = await self.proc.stdout.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                req_id = msg.get("id")
+                if isinstance(req_id, int) and req_id in self._pending:
+                    fut = self._pending.pop(req_id)
+                    if not fut.done():
+                        fut.set_result(msg)
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+        finally:
+            for fut in self._pending.values():
+                if not fut.done():
+                    fut.set_exception(ConnectionError("Child MCP process exited unexpectedly."))
+            self._pending.clear()
+
+    async def _send_json(self, payload: dict[str, Any]) -> None:
+        if not self.is_alive() or self.proc is None or self.proc.stdin is None:
+            raise ConnectionError("Child MCP process is not running.")
+        data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        async with self._write_lock:
+            self.proc.stdin.write(data)
+            await self.proc.stdin.drain()
+
+    async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+        msg: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        await self._send_json(msg)
+
+    async def request(self, method: str, params: dict[str, Any] | None = None, timeout: float = 60.0) -> dict[str, Any]:
+        req_id = self._next_id
+        self._next_id += 1
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._pending[req_id] = fut
+        try:
+            await self._send_json(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": method,
+                    "params": params if params is not None else {},
+                }
+            )
+            resp = await asyncio.wait_for(fut, timeout=timeout)
+        except Exception:
+            self._pending.pop(req_id, None)
+            raise
+
+        if "error" in resp and resp["error"] is not None:
+            err = resp["error"]
+            msg = err.get("message") if isinstance(err, dict) else str(err)
+            raise RuntimeError(f"Playwright MCP error: {msg}")
+        return resp.get("result") or {}
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        proc = self.proc
+        pid = proc.pid if proc is not None else None
+        if proc is not None and proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+        if self._reader_task is not None and not self._reader_task.done():
+            self._reader_task.cancel()
+            try:
+                await self._reader_task
+            except Exception:
+                pass
+        if pid:
+            await asyncio.to_thread(_kill_process_tree, pid)
+        if proc is not None and proc.returncode is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except Exception:
+                pass
+
+
+class _PooledSession:
+    def __init__(self, account_id: str) -> None:
+        self.account_id = account_id
+        self.lock = asyncio.Lock()
+        self.session: _ChildMCPSession | None = None
+        self.cdp_port: int | None = None
+        self.cdp_http: str = ""
+        self.last_used: float = time.monotonic()
+
+
+class PlaywrightMCPProxy:
+    """Stateless multi-account router pooling one `@playwright/mcp` subprocess per account."""
+
+    def __init__(
+        self,
+        command_override: list[str] | None = None,
+        cache_path: Path | None = None,
+        cache_ttl_seconds: float = _CACHE_TTL_SECONDS,
+        idle_ttl_seconds: float = _IDLE_TTL_SECONDS,
+        discovery_timeout: float = 15.0,
+    ) -> None:
+        self._command_override = command_override
+        self._cache_path = cache_path or _DEFAULT_CACHE_PATH
+        self._cache_ttl = float(cache_ttl_seconds)
+        self._idle_ttl = float(idle_ttl_seconds)
+        self._discovery_timeout = float(discovery_timeout)
+        self._pool: dict[str, _PooledSession] = {}
+        self._tools_lock = asyncio.Lock()
+        self._cached_injected_tools: list[dict[str, Any]] | None = None
+        self._proxied_tool_names: set[str] = set()
+
+    def _get_base_cmd(self) -> list[str] | None:
+        return resolve_playwright_mcp_command(self._command_override)
+
+    def _load_disk_cache(self, cmd_key: str) -> list[dict[str, Any]] | None:
+        try:
+            if not self._cache_path.exists():
+                return None
+            data = json.loads(self._cache_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return None
+            if data.get("cmd_key") != cmd_key:
+                return None
+            cached_at = float(data.get("cached_at") or 0)
+            if (time.time() - cached_at) > self._cache_ttl:
+                return None
+            tools = data.get("tools")
+            if isinstance(tools, list) and tools:
+                return tools
+        except Exception:
+            return None
+        return None
+
+    def _save_disk_cache(self, cmd_key: str, raw_tools: list[dict[str, Any]]) -> None:
+        try:
+            self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._cache_path.with_suffix(".tmp")
+            payload = {
+                "cmd_key": cmd_key,
+                "cached_at": time.time(),
+                "tools": raw_tools,
+            }
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, self._cache_path)
+        except Exception:
+            pass
+
+    async def get_tools(self) -> list[dict[str, Any]]:
+        """Return account-injected official Playwright MCP tool specs (cached for <10ms startup)."""
+        if self._cached_injected_tools is not None:
+            return list(self._cached_injected_tools)
+
+        async with self._tools_lock:
+            if self._cached_injected_tools is not None:
+                return list(self._cached_injected_tools)
+
+            base_cmd = self._get_base_cmd()
+            if not base_cmd:
+                self._cached_injected_tools = []
+                self._proxied_tool_names = set()
+                return []
+
+            cmd_key = json.dumps(base_cmd)
+            raw_tools = self._load_disk_cache(cmd_key)
+            if raw_tools is None:
+                session = _ChildMCPSession(base_cmd)
+                try:
+                    await session.start(timeout=self._discovery_timeout)
+                    res = await session.request("tools/list", {}, timeout=self._discovery_timeout)
+                    tools = res.get("tools") if isinstance(res, dict) else None
+                    if isinstance(tools, list) and tools:
+                        raw_tools = [t for t in tools if isinstance(t, dict) and t.get("name")]
+                        self._save_disk_cache(cmd_key, raw_tools)
+                    else:
+                        raw_tools = []
+                except Exception:
+                    # Graceful degradation: keep core Handoff tools working even if Node/npx fails
+                    raw_tools = []
+                finally:
+                    await session.close()
+
+            injected = [inject_account_param(t) for t in raw_tools]
+            self._cached_injected_tools = injected
+            self._proxied_tool_names = {str(t["name"]) for t in injected if t.get("name")}
+            return list(injected)
+
+    def is_proxied_tool(self, tool_name: str) -> bool:
+        return tool_name in self._proxied_tool_names
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        resolve_account_fn: Callable[[str], dict[str, Any]],
+        launcher: Any,
+        timeout: float = 90.0,
+    ) -> dict[str, Any]:
+        """Route a proxied `browser_*` tool call to the account's lazy `@playwright/mcp` subprocess."""
+        if not self._proxied_tool_names:
+            await self.get_tools()
+
+        base_cmd = self._get_base_cmd()
+        if not base_cmd:
+            raise RuntimeError("Playwright MCP is not available on this machine (Node.js / npx not found).")
+
+        account_query = str(arguments.get("account") or "").strip()
+        if not account_query:
+            raise ValueError("Missing required parameter 'account' (ID, label, or email).")
+
+        acc = resolve_account_fn(account_query)
+        acc_id = str(acc["id"])
+        forwarded_args = {k: v for k, v in arguments.items() if k != "account"}
+
+        launch_res = await asyncio.to_thread(launcher.launch, acc_id, mode="normal", enable_cdp=True)
+        cdp_port = int(launch_res.get("cdp_port") or 0)
+        cdp_http = str(launch_res.get("cdp_http") or (f"http://127.0.0.1:{cdp_port}" if cdp_port else ""))
+        if not cdp_http:
+            raise RuntimeError(f"Failed to obtain CDP endpoint for account '{acc['label']}'.")
+
+        pooled = self._pool.get(acc_id)
+        if pooled is None:
+            pooled = _PooledSession(acc_id)
+            self._pool[acc_id] = pooled
+
+        async with pooled.lock:
+            for attempt in range(2):
+                need_spawn = (
+                    pooled.session is None
+                    or not pooled.session.is_alive()
+                    or pooled.cdp_port != cdp_port
+                    or pooled.cdp_http != cdp_http
+                )
+                if need_spawn:
+                    if pooled.session is not None:
+                        await pooled.session.close()
+                        pooled.session = None
+                    child_cmd = [*base_cmd, "--cdp-endpoint", cdp_http]
+                    session = _ChildMCPSession(child_cmd)
+                    await session.start(timeout=20.0)
+                    pooled.session = session
+                    pooled.cdp_port = cdp_port
+                    pooled.cdp_http = cdp_http
+
+                assert pooled.session is not None
+                pooled.last_used = time.monotonic()
+                try:
+                    result = await pooled.session.request(
+                        "tools/call",
+                        {"name": tool_name, "arguments": forwarded_args},
+                        timeout=timeout,
+                    )
+                    pooled.last_used = time.monotonic()
+                    return result
+                except (ConnectionError, BrokenPipeError, EOFError, OSError):
+                    await pooled.session.close()
+                    pooled.session = None
+                    if attempt == 1:
+                        raise
+
+        raise RuntimeError(f"Failed to forward tool '{tool_name}' to account '{acc['label']}'.")
+
+    async def close_account(self, account_id: str) -> None:
+        """Close only the pooled MCP child process for account_id (never touches the browser)."""
+        pooled = self._pool.pop(account_id, None)
+        if pooled is None:
+            return
+        async with pooled.lock:
+            if pooled.session is not None:
+                await pooled.session.close()
+                pooled.session = None
+
+    async def reap_idle_sessions(self) -> int:
+        """Close child MCP processes idle longer than idle_ttl_seconds (never closes user browsers)."""
+        now = time.monotonic()
+        reaped = 0
+        for acc_id in list(self._pool.keys()):
+            pooled = self._pool.get(acc_id)
+            if pooled is None:
+                continue
+            if (now - pooled.last_used) > self._idle_ttl and not pooled.lock.locked():
+                await self.close_account(acc_id)
+                reaped += 1
+        return reaped
+
+    async def close_all(self) -> None:
+        """Terminate all pooled MCP child processes cleanly."""
+        for acc_id in list(self._pool.keys()):
+            await self.close_account(acc_id)
