@@ -388,9 +388,27 @@ _EDGE_NO_SIGNIN_FLAGS = [
 ]
 
 
+def _get_foreground_pid() -> int | None:
+    """Return the PID owning the current Windows foreground window, or None."""
+    if os.name != "nt" or wintypes is None:
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(pid.value) if pid.value else None
+    except Exception:
+        return None
+
+
 _EDGE_MEMORY_PREFS_PATCH: dict[str, Any] = {
     "background_mode": {"enabled": False},
     "startup_boost": {"enabled": False},
+    "session": {"restore_on_startup": 1},
+    "net": {"network_prediction_options": 2},
     "browser": {"show_hub_apps_tower": False},
     "edge": {
         "sleeping_tabs": {"enabled": True, "timeout": 300},
@@ -455,6 +473,12 @@ def _seed_edge_no_signin(profile_dir: Path) -> None:
             "startup_boost": {
                 "enabled": False,
             },
+            "session": {
+                "restore_on_startup": 1,
+            },
+            "net": {
+                "network_prediction_options": 2,
+            },
             "edge": {
                 "implicit_signin_enabled": False,
                 "sync": {"enabled": False},
@@ -479,9 +503,66 @@ class BrowserLauncher:
         self._lock = threading.Lock()
         self._procs: dict[str, subprocess.Popen[Any]] = {}
         self._cdp_ports: dict[str, int] = {}
+        self._last_active: dict[str, float] = {}
         self._os_scan_cache: dict[str, set[int]] = {}
         self._os_cdp_cache: dict[str, int] = {}
         self._os_scan_ts: float = 0.0
+
+    def enforce_max_active_windows(
+        self,
+        target_account_id: str,
+        max_windows: int | None = None,
+        foreground_pid: int | None = None,
+    ) -> list[str]:
+        """Gracefully close oldest idle browser windows when running count >= max_active_windows.
+
+        Exempts:
+        1. ``target_account_id`` itself
+        2. Pinned accounts (``account.get("pinned")``)
+        3. Any account currently owning the Windows foreground window
+        """
+        if max_windows is None:
+            try:
+                max_windows = int(self.store.get_settings().get("max_active_windows", "0") or "0")
+            except (TypeError, ValueError):
+                max_windows = 0
+        if max_windows <= 0:
+            return []
+
+        running = self.running_ids()
+        if target_account_id in running or len(running) < max_windows:
+            return []
+
+        fg_pid = _get_foreground_pid() if foreground_pid is None else foreground_pid
+        candidates: list[tuple[float, str]] = []
+        for aid in running:
+            if aid == target_account_id:
+                continue
+            acc = self.store.get_account(aid)
+            if acc and acc.get("pinned"):
+                continue
+            if fg_pid:
+                pids = self._find_profile_pids(aid, force=False)
+                if fg_pid in pids:
+                    continue
+            last_ts = self._last_active.get(aid)
+            if last_ts is None:
+                last_ts = float((acc or {}).get("last_launched_at") or 0.0)
+            candidates.append((last_ts, aid))
+
+        candidates.sort(key=lambda item: item[0])
+        evicted: list[str] = []
+        current_count = len(running)
+        for _ts, aid in candidates:
+            if current_count < max_windows:
+                break
+            try:
+                if self.graceful_close_cdp(aid):
+                    evicted.append(aid)
+                    current_count -= 1
+            except Exception:
+                pass
+        return evicted
 
     def _invalidate_scan_cache(self) -> None:
         with self._lock:
@@ -711,6 +792,7 @@ class BrowserLauncher:
                 if ver is not None:
                     with self._lock:
                         self._cdp_ports[account_id] = int(cached_port)
+                        self._last_active[account_id] = time.time()
                         proc = self._procs.get(account_id)
                         cached_pid = proc.pid if (proc is not None and proc.poll() is None) else 0
                     return {
@@ -731,6 +813,7 @@ class BrowserLauncher:
                 port = int(existing_cdp["cdp_port"])
                 with self._lock:
                     self._cdp_ports[account_id] = port
+                    self._last_active[account_id] = time.time()
                 return {
                     "account_id": account_id,
                     "pid": next(iter(self._os_scan_cache.get(account_id, set())), 0),
@@ -749,6 +832,8 @@ class BrowserLauncher:
             if existing_pids:
                 self.stop(account_id)
                 time.sleep(0.35)
+            else:
+                self.enforce_max_active_windows(account_id)
 
             used_ports = set(self.running_cdp_ports(force=False).values())
             cdp_port = _allocate_cdp_port(account_id, used_ports)
@@ -763,6 +848,7 @@ class BrowserLauncher:
             with self._lock:
                 self._procs[account_id] = proc
                 self._cdp_ports[account_id] = cdp_port
+                self._last_active[account_id] = time.time()
             self._invalidate_scan_cache()
             self.store.touch_launched(account_id)
 
@@ -818,6 +904,8 @@ class BrowserLauncher:
                 # Window is already open — try to restore & focus it; if Windows foreground lock
                 # prevents background pythonw from focusing it, fall through to spawn --new-window.
                 if _bring_window_to_front(visible_hwnds[0]):
+                    with self._lock:
+                        self._last_active[account_id] = time.time()
                     self.store.touch_launched(account_id)
                     return {
                         "account_id": account_id,
@@ -828,6 +916,8 @@ class BrowserLauncher:
                         "profile_dir": str(PROFILES_DIR / account_id),
                         "message": "已将已打开的独立窗口置顶显示",
                     }
+        else:
+            self.enforce_max_active_windows(account_id)
 
         args = self._build_args(account, mode=mode, target_url=target_url)
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -840,6 +930,7 @@ class BrowserLauncher:
 
         with self._lock:
             self._procs[account_id] = proc
+            self._last_active[account_id] = time.time()
         self._invalidate_scan_cache()
         self.store.touch_launched(account_id)
 

@@ -56,6 +56,7 @@ DEFAULT_SETTINGS = {
     "default_browser": "edge",
     "clipboard_clear_sec": "30",
     "max_hot_warning": "2",
+    "max_active_windows": "0",
     "router_fallback_browser": "edge",
     "router_patterns": "accounts.google.com/o/oauth2\naccounts.google.com/v3/signin\naccounts.google.com/ServiceLogin",
     "sync_folder": "",

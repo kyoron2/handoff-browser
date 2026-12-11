@@ -791,6 +791,7 @@
         setNode: state.settings.flclash_node_name,
         setBrowser: state.settings.default_browser,
         setClipSec: state.settings.clipboard_clear_sec,
+        setMaxWindows: state.settings.max_active_windows ?? '0',
         setRouterFallback: state.settings.router_fallback_browser || 'edge',
         setRouterPatterns: state.settings.router_patterns ?? '',
         syncFolderInput: state.settings.sync_folder ?? '',
@@ -1778,6 +1779,7 @@
         body: JSON.stringify({
           default_browser: $('setBrowser').value,
           clipboard_clear_sec: $('setClipSec').value,
+          max_active_windows: $('setMaxWindows').value,
         }),
       });
       await refreshState();

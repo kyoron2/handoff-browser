@@ -865,5 +865,76 @@ class TestP0P1Hardening(unittest.TestCase):
             self.assertEqual(res3, {"imported": 1, "updated": 0})
 
 
+class TestP2MemoryOptimization(unittest.TestCase):
+    def test_edge_memory_prefs_disable_preloading_and_enable_session_restore(self) -> None:
+        from hub.launcher import _apply_edge_memory_prefs, _seed_edge_no_signin
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+
+            # 1. Fresh profile seeded by _seed_edge_no_signin
+            fresh_dir = tmp_path / "fresh_profile"
+            _seed_edge_no_signin(fresh_dir)
+            seed_data = json.loads((fresh_dir / "Default" / "Preferences").read_text(encoding="utf-8"))
+            self.assertEqual(seed_data["net"]["network_prediction_options"], 2)
+            self.assertEqual(seed_data["session"]["restore_on_startup"], 1)
+
+            # 2. Existing profile patched by _apply_edge_memory_prefs
+            existing_dir = tmp_path / "existing_profile"
+            (existing_dir / "Default").mkdir(parents=True)
+            (existing_dir / "Default" / "Preferences").write_text(json.dumps({"profile": {"name": "Test"}}), encoding="utf-8")
+            _apply_edge_memory_prefs(existing_dir)
+            patched = json.loads((existing_dir / "Default" / "Preferences").read_text(encoding="utf-8"))
+            self.assertEqual(patched["net"]["network_prediction_options"], 2)
+            self.assertEqual(patched["session"]["restore_on_startup"], 1)
+            self.assertEqual(patched["profile"]["name"], "Test")
+
+    def test_max_active_windows_lru_eviction_and_exemptions(self) -> None:
+        from hub.launcher import BrowserLauncher
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            store.update_settings({"max_active_windows": "2"})
+            a_pinned = store.create_account({"label": "Pinned", "email": "pin@example.com", "pinned": True})
+            a_fg = store.create_account({"label": "Foreground", "email": "fg@example.com"})
+            a_old = store.create_account({"label": "OldestIdle", "email": "old@example.com"})
+            a_new = store.create_account({"label": "TargetNew", "email": "new@example.com"})
+
+            launcher = BrowserLauncher(store)
+            running_list = [a_pinned["id"], a_fg["id"], a_old["id"]]
+            pid_map = {
+                a_pinned["id"]: {1001},
+                a_fg["id"]: {2002},
+                a_old["id"]: {3003},
+            }
+            launcher._last_active = {
+                a_pinned["id"]: 10.0,  # oldest, but PINNED -> must be exempt
+                a_fg["id"]: 20.0,      # second oldest, but FOREGROUND -> must be exempt
+                a_old["id"]: 30.0,     # eligible -> must be evicted gracefully
+            }
+            graceful_closed: list[str] = []
+            launcher.running_ids = lambda: list(running_list)  # type: ignore[method-assign]
+            launcher._find_profile_pids = lambda aid, force=False: set(pid_map.get(aid, set()))  # type: ignore[method-assign]
+
+            def _fake_graceful(aid: str) -> bool:
+                graceful_closed.append(aid)
+                if aid in running_list:
+                    running_list.remove(aid)
+                return True
+
+            launcher.graceful_close_cdp = _fake_graceful  # type: ignore[method-assign]
+
+            evicted = launcher.enforce_max_active_windows(a_new["id"], foreground_pid=2002)
+            self.assertEqual(evicted, [a_old["id"]])
+            self.assertEqual(graceful_closed, [a_old["id"]])
+            self.assertIn(a_pinned["id"], running_list)
+            self.assertIn(a_fg["id"], running_list)
+
+    def test_mcp_proxy_default_accelerated_ttls(self) -> None:
+        proxy = PlaywrightMCPProxy(command_override=[])
+        self.assertEqual(proxy._idle_ttl, 180.0)
+        self.assertEqual(proxy._browser_idle_ttl, 300.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

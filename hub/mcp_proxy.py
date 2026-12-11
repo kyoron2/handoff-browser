@@ -28,7 +28,8 @@ from hub.store import BASE_DIR, DATA_DIR
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _DEFAULT_CACHE_PATH = DATA_DIR / "playwright_mcp_tools_cache.json"
 _CACHE_TTL_SECONDS = 24 * 3600
-_IDLE_TTL_SECONDS = 10 * 60
+_IDLE_TTL_SECONDS = 180.0
+_BROWSER_IDLE_TTL_SECONDS = 300.0
 _PROTOCOL_VERSION = "2024-11-05"
 
 _ACTIVE_PIDS: set[int] = set()
@@ -302,7 +303,7 @@ class PlaywrightMCPProxy:
         cache_path: Path | None = None,
         cache_ttl_seconds: float = _CACHE_TTL_SECONDS,
         idle_ttl_seconds: float = _IDLE_TTL_SECONDS,
-        browser_idle_ttl_seconds: float = 900.0,
+        browser_idle_ttl_seconds: float = _BROWSER_IDLE_TTL_SECONDS,
         discovery_timeout: float = 15.0,
     ) -> None:
         self._command_override = command_override
@@ -485,7 +486,7 @@ class PlaywrightMCPProxy:
                 pooled.session = None
 
     async def reap_idle_sessions(self) -> int:
-        """Close idle MCP child processes (>10m) and gracefully close idle MCP-spawned browsers (>15m)."""
+        """Close idle MCP child processes (>3m) and gracefully close idle MCP-spawned browsers (>5m)."""
         now = time.monotonic()
         reaped = 0
         for acc_id in list(self._pool.keys()):
@@ -502,12 +503,14 @@ class PlaywrightMCPProxy:
                     reaped += 1
 
         # Gracefully close ONLY background browsers that MCP itself launched (never user-opened ones)
+        # and synchronously tear down their paired Node MCP worker.
         for acc_id, (launcher_obj, last_used) in list(self._mcp_owned_browsers.items()):
             pooled = self._pool.get(acc_id)
             if pooled is not None and pooled.lock.locked():
                 continue
             if (now - last_used) > self._browser_idle_ttl:
                 self._mcp_owned_browsers.pop(acc_id, None)
+                await self.close_account(acc_id)
                 close_fn = getattr(launcher_obj, "graceful_close_cdp", None)
                 if callable(close_fn):
                     try:

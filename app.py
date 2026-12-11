@@ -25,6 +25,30 @@ def _port_in_use(host: str, port: int) -> bool:
         return False
 
 
+def _set_webview2_memory_level(win: Any, low: bool) -> None:
+    """Best-effort hint to EdgeWebView2 to drop memory target level & suspend when hidden to tray."""
+    try:
+        native = getattr(win, "native", None)
+        browser = getattr(native, "browser", None) or getattr(native, "webview", None) or getattr(win, "_browser", None)
+        wv = getattr(browser, "webview", None) or browser
+        core = getattr(wv, "CoreWebView2", None) or getattr(wv, "core_webview2", None)
+        if core is None:
+            return
+        try:
+            from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel  # type: ignore[import-not-found]
+
+            core.MemoryUsageTargetLevel = (
+                CoreWebView2MemoryUsageTargetLevel.Low if low else CoreWebView2MemoryUsageTargetLevel.Normal
+            )
+        except Exception:
+            if hasattr(core, "MemoryUsageTargetLevel"):
+                core.MemoryUsageTargetLevel = 1 if low else 0
+        if low and hasattr(core, "TrySuspendAsync"):
+            core.TrySuspendAsync()
+    except Exception:
+        pass
+
+
 def _notify_existing_instance_show(host: str, port: int) -> bool:
     """Ask an already-running native desktop instance to restore & show its main window."""
     try:
@@ -94,6 +118,7 @@ def main() -> None:
         win = state.get("window")
         if win is not None:
             try:
+                _set_webview2_memory_level(win, low=False)
                 if state.get("unloaded"):
                     state["unloaded"] = False
                     win.load_url(url)
@@ -171,6 +196,7 @@ def main() -> None:
                 win.hide()
                 state["unloaded"] = True
                 win.load_url("about:blank")
+                _set_webview2_memory_level(win, low=True)
             except Exception:
                 pass
             return False
