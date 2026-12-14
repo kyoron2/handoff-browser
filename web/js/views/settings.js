@@ -1,0 +1,308 @@
+/* ==========================================================================
+   Settings View — Proxy, FlClash Presets, Cloud Sync, Autostart & Backup
+   ========================================================================== */
+
+import { api } from '../core/api.js';
+import {
+  store,
+  clearDirty,
+  snapshotFields,
+  refreshState,
+} from '../core/state.js';
+import { $, t, esc, toast, withButtonBusy } from '../core/utils.js';
+
+export function switchFlclashMode(mode) {
+  store.flclashMode = mode;
+  document.querySelectorAll('[data-flclash-mode]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.flclashMode === mode);
+  });
+  $('flclashSinglePane').style.display = mode === 'single' ? '' : 'none';
+  $('flclashMultiPane').style.display = mode === 'multi' ? '' : 'none';
+}
+
+export function renderFlclashAssignments(assignments) {
+  const wrap = $('flclashAssignmentsList');
+  if (!wrap) return;
+  if (!assignments || assignments.length === 0) {
+    wrap.innerHTML = `<div class="import-empty">${esc(t('settings.multi_empty'))}</div>`;
+    return;
+  }
+  wrap.innerHTML = assignments.map((item) => `
+    <div class="assignment-row">
+      <div><strong>${esc(item.label)}</strong> <span style="color:var(--text-muted)">(${esc(item.email || '')})</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <span class="meta-chip mono">${esc(item.proxy_url || `http://127.0.0.1:${item.port}`)}</span>
+        <span class="pill-tag cdp">${esc(item.group)}</span>
+      </div>
+    </div>`).join('');
+}
+
+export async function loadFlclashRules() {
+  try {
+    store.flclashRules = await api('/api/flclash/rules');
+    store.flclashRulesLoaded = true;
+    $('flclashJsPre').textContent = store.flclashRules.js || '';
+    $('flclashYamlPre').textContent = store.flclashRules.yaml || '';
+    $('flclashMultiJsPre').textContent = store.flclashRules.multiport_js || '';
+    $('flclashMultiYamlPre').textContent = store.flclashRules.multiport_yaml || '';
+    renderFlclashAssignments(store.flclashRules.assignments || []);
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+export async function assignFlclashMultiPorts(btn) {
+  const basePort = parseInt($('multiBasePort').value || '17890', 10) || 17890;
+  return withButtonBusy(btn, t('common.busy_assigning'), async () => {
+    try {
+      const res = await api('/api/flclash/assign-ports', {
+        method: 'POST',
+        body: JSON.stringify({ base_port: basePort }),
+      });
+      store.flclashRules.multiport_js = res.multiport_js || '';
+      store.flclashRules.multiport_yaml = res.multiport_yaml || '';
+      store.flclashRules.assignments = res.assignments || [];
+      $('flclashMultiJsPre').textContent = store.flclashRules.multiport_js;
+      $('flclashMultiYamlPre').textContent = store.flclashRules.multiport_yaml;
+      renderFlclashAssignments(store.flclashRules.assignments);
+      toast(t('toast.ports_assigned', { count: (res.assignments || []).length }), 'success');
+      refreshState();
+    } catch (e) {
+      toast(t('toast.assign_fail', { msg: e.message }), 'error');
+    }
+  });
+}
+
+export async function saveFlclashSettings() {
+  const snap = snapshotFields(['setHost', 'setPort', 'setGroup', 'setNode']);
+  try {
+    await api('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        flclash_host: $('setHost').value.trim(),
+        flclash_port: $('setPort').value.trim(),
+        flclash_group_name: $('setGroup').value.trim(),
+        flclash_node_name: $('setNode').value.trim(),
+      }),
+    });
+    clearDirty(snap);
+    await loadFlclashRules();
+    await refreshState();
+    toast(t('toast.proxy_saved'), 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+export async function probeExitIp() {
+  toast(t('toast.probing_ip'));
+  const chip = $('sidebarExitIp');
+  const panelRes = $('flclashProbeResult');
+  try {
+    const res = await api('/api/flclash/probe');
+    if (res.ok) {
+      const loc = [res.country, res.region, res.city].filter(Boolean).join(' ');
+      chip.innerHTML = `<strong>${esc(res.ip)}</strong><br>${esc(loc)} · ${esc(res.isp || '')}`;
+      chip.classList.add('visible');
+      panelRes.className = 'probe-result visible';
+      panelRes.innerHTML = `<span><strong>${esc(t('toast.probe_banner'))}</strong><code>${esc(res.ip)}</code> · ${esc(loc)}</span><span>${esc(res.isp || '')}</span>`;
+      toast(t('toast.probe_ok', { ip: res.ip, loc }), 'success');
+    } else {
+      chip.textContent = res.error || t('toast.probe_fail');
+      chip.classList.add('visible');
+      panelRes.className = 'probe-result visible error';
+      panelRes.textContent = res.error || t('toast.probe_fail');
+      toast(res.error || t('toast.probe_fail'), 'error');
+    }
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+// General settings save as soon as they change (POST /api/settings merges keys).
+export async function saveSetting(key, value) {
+  try {
+    await api('/api/settings', {
+      method: 'POST',
+      body: JSON.stringify({ [key]: value }),
+    });
+    await refreshState();
+    toast(t('toast.setting_saved'), 'success');
+    return true;
+  } catch (e) {
+    toast(t('toast.save_fail', { msg: e.message }), 'error');
+    return false;
+  }
+}
+
+export function commitClipSec() {
+  const input = $('setClipSec');
+  const raw = String(input.value || '').trim();
+  let n = parseInt(raw === '' ? '0' : raw, 10);
+  if (!Number.isFinite(n)) n = 0;
+  n = Math.max(0, Math.min(300, n));
+  input.value = String(n);
+  const current = String((store.state.settings && store.state.settings.clipboard_clear_sec) ?? '');
+  if (String(n) === current) {
+    store.dirtyFields.delete('setClipSec');
+    return;
+  }
+  const snap = { setClipSec: input.value };
+  saveSetting('clipboard_clear_sec', String(n)).then((ok) => {
+    if (ok) clearDirty(snap);
+  });
+}
+
+export function switchSettingsTab(tab) {
+  document.querySelectorAll('[data-settings-tab]').forEach((btn) => {
+    const on = btn.dataset.settingsTab === tab;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', String(on));
+  });
+  document.querySelectorAll('[data-settings-pane]').forEach((pane) => {
+    pane.hidden = pane.dataset.settingsPane !== tab;
+  });
+  if (tab === 'network' && !store.flclashRulesLoaded) loadFlclashRules();
+}
+
+/* Quick settings flyout (sidebar footer) */
+
+export function openQuickPanel() {
+  const panel = $('quickSettingsPanel');
+  if (!panel) return;
+  panel.hidden = false;
+  $('quickSettingsBtn').setAttribute('aria-expanded', 'true');
+}
+
+export function closeQuickPanel() {
+  const panel = $('quickSettingsPanel');
+  if (!panel || panel.hidden) return;
+  panel.hidden = true;
+  $('quickSettingsBtn').setAttribute('aria-expanded', 'false');
+}
+
+export function isQuickPanelOpen() {
+  const panel = $('quickSettingsPanel');
+  return Boolean(panel && !panel.hidden);
+}
+
+
+export async function saveSyncConfig(btn) {
+  const folder = $('syncFolderInput').value.trim();
+  const passphrase = $('syncPassInput').value;
+  const payload = { sync_folder: folder, sync_auto: store.syncAutoLocal };
+  if (passphrase !== '') payload.passphrase = passphrase;
+  const snap = snapshotFields(['syncFolderInput']);
+  const savedAuto = store.syncAutoLocal;
+
+  return withButtonBusy(btn, t('common.busy_saving'), async () => {
+    try {
+      await api('/api/sync/config', { method: 'POST', body: JSON.stringify(payload) });
+      clearDirty(snap);
+      if (store.syncAutoLocal === savedAuto) store.syncAutoDirty = false;
+      $('syncPassInput').value = '';
+      toast(t('toast.sync_saved'), 'success');
+      refreshState();
+    } catch (e) {
+      toast(t('toast.save_fail', { msg: e.message }), 'error');
+    }
+  });
+}
+
+export async function pushCloudSync(btn) {
+  const payload = {};
+  const folder = $('syncFolderInput').value.trim();
+  const passphrase = $('syncPassInput').value;
+  if (folder) payload.sync_folder = folder;
+  if (passphrase) payload.passphrase = passphrase;
+
+  return withButtonBusy(btn, t('common.busy_pushing'), async () => {
+    try {
+      const res = await api('/api/sync/push', { method: 'POST', body: JSON.stringify(payload) });
+      toast(t('toast.sync_pushed', { count: res.accounts_count ?? 0 }), 'success');
+      refreshState();
+    } catch (e) {
+      toast(t('toast.sync_push_fail', { msg: e.message }), 'error');
+    }
+  });
+}
+
+export async function pullCloudSync(btn) {
+  const payload = {};
+  const folder = $('syncFolderInput').value.trim();
+  const passphrase = $('syncPassInput').value;
+  if (folder) payload.sync_folder = folder;
+  if (passphrase) payload.passphrase = passphrase;
+
+  return withButtonBusy(btn, t('common.busy_pulling'), async () => {
+    try {
+      const res = await api('/api/sync/pull', { method: 'POST', body: JSON.stringify(payload) });
+      toast(t('toast.sync_pulled', { imported: res.imported ?? 0, updated: res.updated ?? 0 }), 'success');
+      refreshState();
+    } catch (e) {
+      toast(t('toast.sync_pull_fail', { msg: e.message }), 'error');
+    }
+  });
+}
+
+export function syncAutostartSwitches() {
+  const on = Boolean(store.state.autostart);
+  document.querySelectorAll('[data-autostart-switch]').forEach((sw) => {
+    sw.classList.toggle('on', on);
+    sw.setAttribute('aria-checked', String(on));
+  });
+}
+
+export async function toggleAutostart() {
+  try {
+    const res = await api('/api/autostart', { method: 'POST', body: JSON.stringify({ enabled: !store.state.autostart }) });
+    store.state.autostart = Boolean(res.autostart);
+    syncAutostartSwitches();
+    $('autostartMiniText').textContent = store.state.autostart ? t('sidebar.autostart_on') : t('sidebar.autostart_off');
+    toast(store.state.autostart ? t('toast.autostart_on') : t('toast.autostart_off'), 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+export async function exportVault() {
+  const passphrase = $('vaultPass').value;
+  if (passphrase.length < 6) return toast(t('toast.pass_too_short'), 'error');
+  try {
+    const res = await api('/api/vault/export', {
+      method: 'POST',
+      body: JSON.stringify({ passphrase, save_to_disk: true, reveal: true }),
+    });
+    if (res && res.saved_path) {
+      toast(t('toast.exported_path', { path: res.saved_path }), 'success');
+      return;
+    }
+    const bundle = (res && res.bundle) || res;
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `handoff_backup_${new Date().toISOString().slice(0, 10)}.ghub`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast(t('toast.exported'), 'success');
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}
+
+export async function importVault(evt) {
+  const file = evt.target.files[0];
+  evt.target.value = '';
+  if (!file) return;
+  const passphrase = $('vaultPass').value;
+  if (!passphrase) return toast(t('toast.need_pass'), 'error');
+  try {
+    const text = await file.text();
+    const bundle = JSON.parse(text);
+    const res = await api('/api/vault/import', { method: 'POST', body: JSON.stringify({ bundle, passphrase }) });
+    toast(t('toast.imported_vault', { imported: res.imported, updated: res.updated }), 'success');
+    refreshState();
+  } catch (e) {
+    toast(t('toast.import_vault_fail', { msg: e.message }), 'error');
+  }
+}

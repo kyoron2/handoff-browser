@@ -1,0 +1,102 @@
+<!-- VIEW 3: 链接选号 (OAuth Default Browser Router, Windows Only) -->
+<section id="view-router" style="display:none">
+  <div class="panel-card">
+    <div class="panel-head">
+      <div>
+        <h3 data-i18n="router.title">OAuth 默认浏览器路由（本地软件授权选号 · 仅 Windows）</h3>
+        <p data-i18n-html="router.desc_html">普通网页 0 延迟交给日常默认浏览器打开；遇到本地 IDE / CLI 触发的 OAuth 登录链接时，自动弹出快捷键选号浮窗，直接在已登录的独立窗口完成 <code>127.0.0.1</code> 回调。</p>
+      </div>
+      <span class="pill-tag" id="routerStatusPill" data-i18n="router.status_unregistered">未注册</span>
+    </div>
+
+    <div class="router-flow">
+      <div class="router-flow-node">
+        <span class="router-flow-badge">1</span>
+        <div>
+          <div class="router-flow-title" data-i18n="router.flow_1_title">本地软件发起登录</div>
+          <div class="router-flow-sub" data-i18n="router.flow_1_sub">IDE / CLI / 工具触发系统浏览器</div>
+        </div>
+      </div>
+      <div class="router-flow-arrow">→</div>
+      <div class="router-flow-node">
+        <span class="router-flow-badge">2</span>
+        <div>
+          <div class="router-flow-title" data-i18n="router.flow_2_title">智能分流识别</div>
+          <div class="router-flow-sub" data-i18n="router.flow_2_sub">普通网页直接放行，命中规则弹出选号窗</div>
+        </div>
+      </div>
+      <div class="router-flow-arrow">→</div>
+      <div class="router-flow-node">
+        <span class="router-flow-badge">3</span>
+        <div>
+          <div class="router-flow-title" data-i18n="router.flow_3_title">独立窗口完成回调</div>
+          <div class="router-flow-sub" data-i18n="router.flow_3_sub">按 1-9 秒选账号，无需反复切换登录</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="router-steps-grid">
+      <div class="router-step-card">
+        <div class="router-step-head">
+          <span class="router-step-num">Step 1</span>
+          <span class="router-step-title" data-i18n="router.step1_title">加入 Windows 系统浏览器列表</span>
+        </div>
+        <p class="router-step-desc" data-i18n="router.step1_desc">仅写入当前用户注册表（HKCU），无需管理员权限，随时可以取消。</p>
+        <div class="router-step-actions">
+          <button class="btn btn-primary btn-sm" id="routerRegisterBtn" type="button" data-i18n="router.btn_register">1. 加入系统浏览器列表</button>
+          <button class="btn btn-danger btn-sm" id="routerUnregisterBtn" type="button" disabled data-i18n="router.btn_unregister">取消注册</button>
+        </div>
+      </div>
+
+      <div class="router-step-card">
+        <div class="router-step-head">
+          <span class="router-step-num">Step 2</span>
+          <span class="router-step-title" data-i18n="router.step2_title">在系统设置中设为默认浏览器</span>
+        </div>
+        <p class="router-step-desc" data-i18n="router.step2_desc">在 Windows「默认应用」中找到 Handoff，将 HTTP / HTTPS 设为默认即可生效。</p>
+        <div class="router-step-actions">
+          <button class="btn btn-sm" id="routerOpenSettingsBtn" type="button" data-i18n="router.btn_open_settings">2. 去系统设置将 Handoff 设为默认</button>
+          <button class="btn btn-indigo btn-sm" id="routerTestBtn" type="button" data-i18n="router.btn_test">测试选号浮窗</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel-card">
+    <div class="panel-head">
+      <div>
+        <h3 data-i18n="router.rules_card_title">分流与拦截规则</h3>
+        <p data-i18n="router.rules_card_desc">未命中下方关键词的所有普通链接，将零延迟直接交给日常浏览器打开。</p>
+      </div>
+    </div>
+
+    <div class="form-grid" style="max-width:460px">
+      <label class="field">
+        <span class="field-label" data-i18n="router.fallback_label">普通链接默认放行浏览器</span>
+        <select class="input" id="setRouterFallback">
+          <option value="edge" data-i18n="router.fallback_edge">Microsoft Edge（日常浏览器）</option>
+          <option value="chrome" data-i18n="router.fallback_chrome">Google Chrome（日常浏览器）</option>
+        </select>
+      </label>
+    </div>
+
+    <label class="field" style="margin-bottom:10px">
+      <span class="field-label" data-i18n-html="router.patterns_label_html">拦截弹窗匹配规则 <span class="field-hint">（每行一条关键词，不区分大小写，# 开头为注释）</span></span>
+      <textarea class="input mono" id="setRouterPatterns" rows="5" placeholder="accounts.google.com/o/oauth2&#10;accounts.google.com/v3/signin&#10;accounts.google.com/ServiceLogin"></textarea>
+    </label>
+
+    <div class="router-preset-bar">
+      <span class="router-preset-label" data-i18n="router.preset_label">添加常见授权规则：</span>
+      <button class="quick-tag-btn" type="button" data-router-preset="accounts.google.com/o/oauth2">+ Google OAuth</button>
+      <button class="quick-tag-btn" type="button" data-router-preset="github.com/login">+ GitHub</button>
+      <button class="quick-tag-btn" type="button" data-router-preset="auth.openai.com">+ OpenAI</button>
+      <button class="quick-tag-btn" type="button" data-router-preset="claude.ai/oauth">+ Claude</button>
+      <button class="quick-tag-btn" type="button" data-router-preset="login.microsoftonline.com">+ Microsoft</button>
+    </div>
+
+    <div class="router-actions" style="margin-top:16px">
+      <button class="btn btn-primary" id="saveRouterSettingsBtn" type="button" data-i18n="router.save_btn">保存路由规则</button>
+      <button class="btn btn-ghost" id="resetRouterPatternsBtn" type="button" data-i18n="router.reset_btn">恢复默认规则</button>
+    </div>
+  </div>
+</section>

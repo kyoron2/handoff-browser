@@ -1,0 +1,108 @@
+/* ==========================================================================
+   Google Account Hub — Mainstream Desktop App Design System
+   Inspired by Linear, 1Password, Raycast & Windows 11 Fluent
+   ========================================================================== */
+
+:root,
+[data-theme="light"] {
+  --bg-canvas: #eef1f5;
+  --bg-sidebar: #e7ebf0;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f3f5f8;
+  --bg-hover: #e7ecf2;
+  --bg-code: #f4f6fa;
+  --bg-header: rgba(238, 241, 245, 0.86);
+
+  --border: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.14);
+  --border-subtle: rgba(15, 23, 42, 0.055);
+
+  --text-primary: #141923;
+  --text-secondary: #4a5568;
+  --text-muted: #718096;
+  --text-code: #1d2939;
+
+  --accent: #1677ff;
+  --accent-hover: #0958d9;
+  --accent-soft: rgba(22, 119, 255, 0.1);
+  --accent-border: rgba(22, 119, 255, 0.24);
+
+  --indigo: #5b6ad0;
+  --indigo-soft: rgba(91, 106, 208, 0.1);
+  --indigo-border: rgba(91, 106, 208, 0.26);
+
+  --emerald: #059669;
+  --emerald-soft: rgba(5, 150, 105, 0.11);
+  --emerald-border: rgba(5, 150, 105, 0.28);
+
+  --amber: #d97706;
+  --amber-soft: rgba(217, 119, 6, 0.11);
+  --amber-border: rgba(217, 119, 6, 0.28);
+
+  --rose: #dc2626;
+  --rose-soft: rgba(220, 38, 38, 0.09);
+  --rose-border: rgba(220, 38, 38, 0.24);
+
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.025);
+  --shadow-card: 0 4px 18px rgba(15, 23, 42, 0.045), 0 1px 3px rgba(15, 23, 42, 0.025);
+  --shadow-card-hover: 0 12px 28px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.035);
+  --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.09), 0 2px 8px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 22px 52px rgba(15, 23, 42, 0.16), 0 4px 14px rgba(15, 23, 42, 0.06);
+
+  --backdrop: rgba(15, 23, 42, 0.36);
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 22px;
+  --sidebar-width: 248px;
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #0e1117;
+  --bg-sidebar: #131720;
+  --bg-surface: #1a1f2b;
+  --bg-subtle: #232938;
+  --bg-hover: #2b3244;
+  --bg-code: #141822;
+  --bg-header: rgba(14, 17, 23, 0.86);
+
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-subtle: rgba(255, 255, 255, 0.055);
+
+  --text-primary: #f1f5f9;
+  --text-secondary: #a6b2c5;
+  --text-muted: #78849b;
+  --text-code: #dbe4f0;
+
+  --accent: #3b8bff;
+  --accent-hover: #2575f0;
+  --accent-soft: rgba(59, 139, 255, 0.16);
+  --accent-border: rgba(59, 139, 255, 0.34);
+
+  --indigo: #818cf8;
+  --indigo-soft: rgba(129, 140, 248, 0.15);
+  --indigo-border: rgba(129, 140, 248, 0.34);
+
+  --emerald: #34d399;
+  --emerald-soft: rgba(16, 185, 129, 0.15);
+  --emerald-border: rgba(16, 185, 129, 0.36);
+
+  --amber: #fbbf24;
+  --amber-soft: rgba(245, 158, 11, 0.15);
+  --amber-border: rgba(245, 158, 11, 0.35);
+
+  --rose: #f87171;
+  --rose-soft: rgba(239, 68, 68, 0.15);
+  --rose-border: rgba(239, 68, 68, 0.34);
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-card: 0 4px 18px rgba(0, 0, 0, 0.30), 0 1px 3px rgba(0, 0, 0, 0.22);
+  --shadow-card-hover: 0 12px 30px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.44);
+  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.58);
+
+  --backdrop: rgba(0, 0, 0, 0.62);
+}
