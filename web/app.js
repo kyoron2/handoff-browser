@@ -14,7 +14,82 @@
   };
   const t = (key, vars) => I18n.t(key, vars);
 
-  const SWATCH_COLORS = ['#2563eb', '#4f46e5', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777'];
+  const SWATCH_COLORS = ['#2563eb', '#5b6ad0', '#10b981', '#8b5cf6', '#e69138', '#e15b78', '#0d9488', '#0284c7'];
+
+  // Curated low-saturation avatar palette for accounts without a custom color
+  const AVATAR_PALETTE = [
+    '#5b6ad0', // Indigo
+    '#10b981', // Emerald
+    '#8b5cf6', // Violet
+    '#e69138', // Amber
+    '#e15b78', // Rose
+    '#0d9488', // Teal
+    '#0284c7', // Sky
+    '#4f6d9a', // Slate Blue
+  ];
+
+  const DEFAULT_AUTO_NOTES = new Set([
+    '通过官方登录自动保存独立会话',
+    '自动保存独立会话',
+    'saved isolated session via official login',
+    'auto-saved isolated session',
+  ]);
+
+  function isDefaultAccountColor(color) {
+    const raw = String(color || '').trim().toLowerCase();
+    return !raw || raw === '#2563eb' || raw === '#1677ff' || raw === '#3b82f6';
+  }
+
+  function buildAvatarColorMap(accounts) {
+    const map = new Map();
+    const used = new Set();
+    const list = [...(accounts || [])].sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+    for (const acc of list) {
+      if (!isDefaultAccountColor(acc.color)) {
+        map.set(acc.id, acc.color);
+        continue;
+      }
+      const seed = String(acc.id || acc.label || acc.email || 'handoff');
+      let h = 2166136261;
+      for (let i = 0; i < seed.length; i += 1) {
+        h ^= seed.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      let idx = (h >>> 0) % AVATAR_PALETTE.length;
+      for (let step = 0; step < AVATAR_PALETTE.length; step += 1) {
+        const candidate = AVATAR_PALETTE[(idx + step) % AVATAR_PALETTE.length];
+        if (!used.has(candidate)) {
+          idx = (idx + step) % AVATAR_PALETTE.length;
+          break;
+        }
+      }
+      const chosen = AVATAR_PALETTE[idx];
+      used.add(chosen);
+      map.set(acc.id, chosen);
+    }
+    return map;
+  }
+
+  function resolveAccountAvatarColor(acc, colorMap) {
+    if (colorMap && acc && colorMap.has(acc.id)) return colorMap.get(acc.id);
+    if (acc && !isDefaultAccountColor(acc.color)) return acc.color;
+    const seed = String((acc && (acc.id || acc.label || acc.email)) || 'handoff');
+    let h = 2166136261;
+    for (let i = 0; i < seed.length; i += 1) {
+      h ^= seed.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return AVATAR_PALETTE[(h >>> 0) % AVATAR_PALETTE.length];
+  }
+
+  function isDefaultAutoNote(notes) {
+    const s = String(notes || '').trim();
+    if (!s) return true;
+    return DEFAULT_AUTO_NOTES.has(s) || DEFAULT_AUTO_NOTES.has(s.toLowerCase());
+  }
+
+  const ICON_BROWSER_EDGE = '<svg class="browser-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.5 14.5A8.5 8.5 0 1 1 12 3.5c4.2 0 7.6 2.8 8.3 6.6.3 1.7-1 3.4-2.8 3.4h-6.8a3.2 3.2 0 0 0 0 6.4c1.6 0 3.2-.6 4.4-1.6"/><circle cx="12" cy="11.5" r="2.2"/></svg>';
+  const ICON_BROWSER_CHROME = '<svg class="browser-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 8.5h8.2M8.9 13.7 4.8 6.6M15.1 13.7l-4.1 7.1"/></svg>';
 
   // Plain labels shown above code blocks ('@terminal' is translated at render time)
   const CDP_TAB_FILES = {
@@ -395,6 +470,7 @@
 
     $('runningCountText').textContent = t('sidebar.running_count', { count: state.running_count || 0 });
     $('autostartMiniText').textContent = state.autostart ? t('sidebar.autostart_on') : t('sidebar.autostart_off');
+    renderBentoOverview();
 
     const routerReg = Boolean(state.router_registered);
     const routerPill = $('routerStatusPill');
@@ -572,11 +648,92 @@
     }
   }
 
+  function renderBentoOverview() {
+    const all = state.accounts || [];
+    const total = all.length;
+    const running = all.filter((a) => a.running || a.cdp_port).length;
+    const activeCdp = all.filter((a) => Boolean(a.cdp_port)).length;
+    const totalPlaybooks = all.reduce((sum, a) => sum + (Number(a.playbooks_count) || 0), 0);
+    const totalMb = all.reduce((sum, a) => sum + (Number(a.size_mb) || 0), 0);
+
+    // 1. Isolated Windows
+    const runNum = $('bentoRunningNum');
+    const totDen = $('bentoTotalDen');
+    const winPill = $('bentoWindowsPill');
+    const winSub = $('bentoWindowsSub');
+    if (runNum) runNum.textContent = String(running);
+    if (totDen) totDen.textContent = `/ ${total}`;
+    if (winPill) {
+      winPill.textContent = running > 0 ? t('bento.windows_running') : t('bento.windows_idle');
+      winPill.className = `bento-pill ${running > 0 ? 'is-active' : ''}`;
+    }
+    if (winSub) {
+      winSub.textContent = running > 0
+        ? t('bento.windows_sub_active', { running, total })
+        : t('bento.windows_sub_idle', { total });
+    }
+
+    // 2. Network & Proxy
+    const host = (state.settings.flclash_host || '').trim();
+    const port = (state.settings.flclash_port || '').trim();
+    const proxyConfigured = Boolean(host && port);
+    const proxyVal = $('bentoProxyVal');
+    const proxyDot = $('bentoProxyDot');
+    const proxySub = $('bentoProxySub');
+    if (proxyVal) {
+      proxyVal.textContent = proxyConfigured ? `:${port}` : t('bento.proxy_direct');
+    }
+    if (proxyDot) {
+      proxyDot.className = proxyConfigured
+        ? `status-dot ${state.flclash_online ? 'online' : 'offline'}`
+        : 'status-dot';
+    }
+    if (proxySub) {
+      if (proxyConfigured) {
+        proxySub.textContent = state.flclash_online ? t('bento.proxy_online') : t('bento.proxy_offline');
+      } else {
+        proxySub.textContent = t('bento.proxy_direct_sub');
+      }
+    }
+
+    // 3. AI Agent / MCP
+    const agentSub = $('bentoAgentSub');
+    if (agentSub) {
+      const pbText = t('bento.agent_playbooks', { count: totalPlaybooks });
+      const cdpSuffix = activeCdp > 0 ? t('bento.agent_cdp_active', { count: activeCdp }) : '';
+      agentSub.textContent = `${pbText}${cdpSuffix}`;
+    }
+
+    // 4. Local Storage
+    const storageVal = $('bentoStorageVal');
+    const storageUnit = $('bentoStorageUnit');
+    const storageCount = $('bentoStorageCount');
+    const storageBar = $('bentoStorageBar');
+    if (storageVal && storageUnit) {
+      if (totalMb >= 1024) {
+        storageVal.textContent = (totalMb / 1024).toFixed(2);
+        storageUnit.textContent = 'GB';
+      } else {
+        storageVal.textContent = totalMb > 0 ? totalMb.toFixed(1) : '0';
+        storageUnit.textContent = 'MB';
+      }
+    }
+    if (storageCount) {
+      storageCount.textContent = t('bento.storage_sub', { count: total });
+    }
+    if (storageBar) {
+      // Soft visual gauge against a 10 GB reference budget (min 6% when > 0, max 100%)
+      const pct = totalMb <= 0 ? 4 : Math.max(8, Math.min(100, (totalMb / 10240) * 100));
+      storageBar.style.width = `${pct.toFixed(1)}%`;
+    }
+  }
+
   function renderAccounts() {
     const wrap = $('accountsContainer');
     const all = state.accounts || [];
     $('navAccountCount').textContent = String(all.length);
     $('accountSearchWrap').style.display = all.length > 0 ? 'flex' : 'none';
+    renderBentoOverview();
 
     const activeCdpCount = all.filter((a) => Boolean(a.cdp_port)).length;
     const cdpBadge = $('navCdpCount');
@@ -698,19 +855,27 @@
       return `<div class="cred-strip">${rows.join('')}${addLine}</div>`;
     };
 
+    const avatarColorMap = buildAvatarColorMap(all);
+
     const renderCard = (a) => {
       const initial = esc(initialOf(a.label, a.email, 'H'));
+      const avatarColor = resolveAccountAvatarColor(a, avatarColorMap);
       const proxyLabel = a.proxy_url
         ? a.proxy_url
         : (defaultProxyHost && defaultProxyPort ? t('card.proxy_default', { port: defaultProxyPort }) : t('card.proxy_direct'));
-      const browserLabel = a.browser === 'chrome' ? t('card.browser_chrome') : t('card.browser_edge');
+      const isChrome = a.browser === 'chrome';
+      const browserLabel = isChrome ? t('card.browser_chrome') : t('card.browser_edge');
+      const browserIcon = isChrome ? ICON_BROWSER_CHROME : ICON_BROWSER_EDGE;
       const menuOpen = openMenuAccId === a.id;
       const tags = Array.isArray(a.tags) ? a.tags : [];
+      const showNote = !isDefaultAutoNote(a.notes);
+      const launchLabel = a.running ? t('card.focus_window') : t('card.open_window');
+      const launchBtnCls = a.running ? 'btn btn-primary btn-card-focus' : 'btn btn-card-launch';
 
       return `
         <article class="account-card ${a.pinned ? 'is-pinned' : ''} ${a.running ? 'is-running' : ''}">
           <div class="card-top">
-            <div class="avatar" style="background:${esc(a.color || '#2563eb')}">
+            <div class="avatar" style="background:${esc(avatarColor)}">
               ${initial}
               ${a.running ? `<span class="avatar-pulse" title="${esc(t('card.running_title'))}"></span>` : ''}
             </div>
@@ -772,23 +937,23 @@
           ${renderCredStrip(a)}
 
           <div class="meta-chips">
-            <span class="meta-chip">${esc(browserLabel)}</span>
+            <span class="meta-chip meta-chip-browser">${browserIcon}<span>${esc(browserLabel)}</span></span>
             <span class="meta-chip">${esc(proxyLabel)}</span>
             <span class="meta-chip">${esc(t('card.disk_size', { mb: a.size_mb ?? 0 }))}</span>
             ${a.playbooks_count > 0 ? `<button class="meta-chip pb-chip" type="button" data-action="open-playbooks" data-id="${esc(a.id)}" title="${esc(t('pb.card_badge_title'))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>${a.playbooks_count}</button>` : ''}
             ${tags.map((tg) => `<span class="tag-pill">${esc(tg)}</span>`).join('')}
           </div>
 
-          ${a.notes ? `<div class="card-note" title="${esc(a.notes)}">${esc(a.notes)}</div>` : ''}
+          ${showNote ? `<div class="card-note" title="${esc(a.notes)}">${esc(a.notes)}</div>` : ''}
 
           <div class="card-actions">
-            <button class="btn btn-primary" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">
+            <button class="${launchBtnCls}" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
-              <span>${esc(t('card.open_window'))}</span>
+              <span>${esc(launchLabel)}</span>
             </button>
-            <button class="btn" type="button" data-action="reauth" data-id="${esc(a.id)}" title="${esc(t('card.reauth_title'))}">${esc(t('card.reauth'))}</button>
+            <button class="btn btn-card-reauth" type="button" data-action="reauth" data-id="${esc(a.id)}" title="${esc(t('card.reauth_title'))}">${esc(t('card.reauth'))}</button>
             ${a.running ? `
-            <button class="btn btn-icon" type="button" data-action="stop" data-id="${esc(a.id)}" title="${esc(t('card.stop_title'))}" aria-label="${esc(t('card.stop_title'))}">
+            <button class="btn btn-icon btn-card-stop" type="button" data-action="stop" data-id="${esc(a.id)}" title="${esc(t('card.stop_title'))}" aria-label="${esc(t('card.stop_title'))}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
             </button>` : ''}
           </div>
@@ -2694,6 +2859,29 @@
     document.querySelectorAll('[data-settings-tab]').forEach((btn) => {
       btn.addEventListener('click', () => switchSettingsTab(btn.dataset.settingsTab));
     });
+
+    // Bento overview card quick navigation
+    const bentoWin = $('bentoWindowsCard');
+    if (bentoWin) {
+      bentoWin.addEventListener('click', () => {
+        const hasRunning = (state.accounts || []).some((a) => a.running || a.cdp_port);
+        activeFilter = activeFilter === 'running' ? 'all' : (hasRunning ? 'running' : 'all');
+        renderAccounts();
+      });
+    }
+    const bentoProxy = $('bentoProxyCard');
+    if (bentoProxy) {
+      bentoProxy.addEventListener('click', () => {
+        switchView('settings');
+        switchSettingsTab('network');
+      });
+    }
+    const bentoAgent = $('bentoAgentCard');
+    if (bentoAgent) {
+      bentoAgent.addEventListener('click', () => {
+        switchView('agent');
+      });
+    }
 
     // Quick settings flyout
     $('quickSettingsBtn').addEventListener('click', (e) => {

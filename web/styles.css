@@ -5,99 +5,104 @@
 
 :root,
 [data-theme="light"] {
-  --bg-canvas: #f5f6f8;
-  --bg-sidebar: #fbfbfc;
+  --bg-canvas: #eef1f5;
+  --bg-sidebar: #e7ebf0;
   --bg-surface: #ffffff;
-  --bg-subtle: #f1f3f6;
-  --bg-hover: #eaedf2;
-  --bg-code: #f7f8fa;
-  --bg-header: rgba(245, 246, 248, 0.82);
+  --bg-subtle: #f3f5f8;
+  --bg-hover: #e7ecf2;
+  --bg-code: #f4f6fa;
+  --bg-header: rgba(238, 241, 245, 0.86);
 
-  --border: #e4e7ec;
-  --border-strong: #d0d5dd;
-  --border-subtle: #eef0f4;
+  --border: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.14);
+  --border-subtle: rgba(15, 23, 42, 0.055);
 
-  --text-primary: #101828;
-  --text-secondary: #475467;
-  --text-muted: #667085;
+  --text-primary: #141923;
+  --text-secondary: #4a5568;
+  --text-muted: #718096;
   --text-code: #1d2939;
 
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-soft: rgba(37, 99, 235, 0.1);
-  --accent-border: rgba(37, 99, 235, 0.25);
+  --accent: #1677ff;
+  --accent-hover: #0958d9;
+  --accent-soft: rgba(22, 119, 255, 0.1);
+  --accent-border: rgba(22, 119, 255, 0.24);
 
-  --indigo: #4f46e5;
-  --indigo-soft: rgba(79, 70, 229, 0.1);
-  --indigo-border: rgba(79, 70, 229, 0.28);
+  --indigo: #5b6ad0;
+  --indigo-soft: rgba(91, 106, 208, 0.1);
+  --indigo-border: rgba(91, 106, 208, 0.26);
 
   --emerald: #059669;
-  --emerald-soft: rgba(5, 150, 105, 0.1);
+  --emerald-soft: rgba(5, 150, 105, 0.11);
   --emerald-border: rgba(5, 150, 105, 0.28);
 
   --amber: #d97706;
-  --amber-soft: rgba(217, 119, 6, 0.1);
+  --amber-soft: rgba(217, 119, 6, 0.11);
   --amber-border: rgba(217, 119, 6, 0.28);
 
   --rose: #dc2626;
-  --rose-soft: rgba(220, 38, 38, 0.08);
-  --rose-border: rgba(220, 38, 38, 0.25);
+  --rose-soft: rgba(220, 38, 38, 0.09);
+  --rose-border: rgba(220, 38, 38, 0.24);
 
-  --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.04);
-  --shadow-sm: 0 1px 3px rgba(16, 24, 40, 0.06), 0 1px 2px rgba(16, 24, 40, 0.04);
-  --shadow-md: 0 8px 24px rgba(16, 24, 40, 0.08), 0 2px 6px rgba(16, 24, 40, 0.04);
-  --shadow-lg: 0 20px 48px rgba(16, 24, 40, 0.16), 0 4px 12px rgba(16, 24, 40, 0.06);
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.025);
+  --shadow-card: 0 4px 18px rgba(15, 23, 42, 0.045), 0 1px 3px rgba(15, 23, 42, 0.025);
+  --shadow-card-hover: 0 12px 28px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.035);
+  --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.09), 0 2px 8px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 22px 52px rgba(15, 23, 42, 0.16), 0 4px 14px rgba(15, 23, 42, 0.06);
 
-  --backdrop: rgba(15, 23, 42, 0.38);
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --sidebar-width: 260px;
+  --backdrop: rgba(15, 23, 42, 0.36);
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 22px;
+  --sidebar-width: 248px;
 }
 
 [data-theme="dark"] {
-  --bg-canvas: #0b0c10;
-  --bg-sidebar: #101218;
-  --bg-surface: #151821;
-  --bg-subtle: #1c202c;
-  --bg-hover: #232837;
-  --bg-code: #10131b;
-  --bg-header: rgba(11, 12, 16, 0.82);
+  --bg-canvas: #0e1117;
+  --bg-sidebar: #131720;
+  --bg-surface: #1a1f2b;
+  --bg-subtle: #232938;
+  --bg-hover: #2b3244;
+  --bg-code: #141822;
+  --bg-header: rgba(14, 17, 23, 0.86);
 
-  --border: #252a38;
-  --border-strong: #343b4f;
-  --border-subtle: #1c202b;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-subtle: rgba(255, 255, 255, 0.055);
 
-  --text-primary: #f3f5f8;
-  --text-secondary: #a8b1c4;
-  --text-muted: #788296;
+  --text-primary: #f1f5f9;
+  --text-secondary: #a6b2c5;
+  --text-muted: #78849b;
   --text-code: #dbe4f0;
 
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
-  --accent-soft: rgba(59, 130, 246, 0.15);
-  --accent-border: rgba(59, 130, 246, 0.35);
+  --accent: #3b8bff;
+  --accent-hover: #2575f0;
+  --accent-soft: rgba(59, 139, 255, 0.16);
+  --accent-border: rgba(59, 139, 255, 0.34);
 
   --indigo: #818cf8;
-  --indigo-soft: rgba(129, 140, 248, 0.14);
+  --indigo-soft: rgba(129, 140, 248, 0.15);
   --indigo-border: rgba(129, 140, 248, 0.34);
 
   --emerald: #34d399;
-  --emerald-soft: rgba(16, 185, 129, 0.14);
+  --emerald-soft: rgba(16, 185, 129, 0.15);
   --emerald-border: rgba(16, 185, 129, 0.36);
 
   --amber: #fbbf24;
-  --amber-soft: rgba(245, 158, 11, 0.14);
+  --amber-soft: rgba(245, 158, 11, 0.15);
   --amber-border: rgba(245, 158, 11, 0.35);
 
   --rose: #f87171;
-  --rose-soft: rgba(239, 68, 68, 0.14);
+  --rose-soft: rgba(239, 68, 68, 0.15);
   --rose-border: rgba(239, 68, 68, 0.34);
 
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.24);
-  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
-  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.42);
-  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.56);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-card: 0 4px 18px rgba(0, 0, 0, 0.30), 0 1px 3px rgba(0, 0, 0, 0.22);
+  --shadow-card-hover: 0 12px 30px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.44);
+  --shadow-lg: 0 24px 56px rgba(0, 0, 0, 0.58);
 
   --backdrop: rgba(0, 0, 0, 0.62);
 }
@@ -3560,4 +3565,705 @@ textarea.input {
 /* Live code bar only on the credentials tab of the account dialog */
 .drawer-panel:not([data-active-tab="creds"]) .drawer-totp-banner {
   display: none !important;
+}
+
+/* ==========================================================================
+   Material 3 Expressive Bento Redesign Layer (FlClash-Inspired)
+   ========================================================================== */
+
+/* 1. Seamless Sidebar & FlClash-style Active Indicator */
+.sidebar {
+  border-right: none;
+  padding: 20px 14px 16px;
+}
+
+.brand {
+  padding: 2px 8px 18px;
+}
+
+.brand-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  box-shadow: 0 6px 16px rgba(22, 119, 255, 0.22);
+}
+
+.nav-item {
+  position: relative;
+  padding: 10px 12px 10px 14px;
+  border-radius: 12px;
+  border: none;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.nav-item:hover {
+  background: rgba(15, 23, 42, 0.045);
+  color: var(--text-primary);
+}
+
+[data-theme="dark"] .nav-item:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+
+.nav-item.active {
+  background: rgba(15, 23, 42, 0.078);
+  color: var(--text-primary);
+  font-weight: 600;
+  border: none;
+}
+
+[data-theme="dark"] .nav-item.active {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text-primary);
+}
+
+.nav-item.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3.5px;
+  height: 20px;
+  border-radius: 0 4px 4px 0;
+  background: var(--accent);
+}
+
+.nav-item.active svg {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.nav-badge {
+  background: rgba(15, 23, 42, 0.07);
+  color: var(--text-secondary);
+  font-weight: 600;
+  padding: 2px 8px;
+}
+
+[data-theme="dark"] .nav-badge {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.nav-item.active .nav-badge {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.nav-sub-tag {
+  background: rgba(15, 23, 42, 0.06);
+  border-radius: 999px;
+  padding: 2px 7px;
+}
+
+[data-theme="dark"] .nav-sub-tag {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* Sidebar Footer: Compact Quick Dock + Floating Bento Status Card */
+.sidebar-footer {
+  border-top: none;
+  padding-top: 10px;
+  gap: 8px;
+}
+
+.sidebar-quick-dock {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.dock-segment {
+  display: inline-flex;
+  background: rgba(15, 23, 42, 0.055);
+  border-radius: 12px;
+  padding: 3px;
+  gap: 2px;
+}
+
+[data-theme="dark"] .dock-segment {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.dock-segment .theme-btn {
+  padding: 6px 6px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.dock-segment .theme-btn.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-xs);
+}
+
+.status-card.quick-trigger {
+  background: var(--bg-surface);
+  border: none;
+  border-radius: 16px;
+  padding: 12px 14px;
+  box-shadow: var(--shadow-card);
+  gap: 6px;
+}
+
+.status-card.quick-trigger:hover,
+.status-card.quick-trigger[aria-expanded="true"] {
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-1px);
+}
+
+.quick-panel {
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 14px;
+  box-shadow: var(--shadow-lg);
+}
+
+/* 2. Seamless Expressive Topbar */
+.topbar {
+  padding: 20px 28px 12px;
+  background: var(--bg-header);
+  backdrop-filter: blur(16px);
+  border-bottom: none;
+}
+
+.topbar-left h2 {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.topbar-left p {
+  font-size: 12.5px;
+  margin-top: 2px;
+}
+
+.search-box input {
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-xs);
+  padding: 8px 14px 8px 34px;
+}
+
+.search-box input:focus {
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-xs);
+}
+
+.topbar-actions .btn {
+  border-radius: 12px;
+  border-color: transparent;
+  box-shadow: var(--shadow-xs);
+}
+
+.topbar-actions .btn-ghost {
+  box-shadow: none;
+}
+
+.topbar-actions .btn-primary {
+  border-radius: 12px;
+  box-shadow: 0 4px 14px rgba(22, 119, 255, 0.26);
+}
+
+.topbar-actions .btn-primary:hover {
+  box-shadow: 0 6px 18px rgba(22, 119, 255, 0.34);
+  transform: translateY(-1px);
+}
+
+.content-scroll {
+  padding: 8px 28px 56px;
+}
+
+/* 3. Top Bento Status Overview Strip (Accounts View) */
+.bento-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.bento-card {
+  background: var(--bg-surface);
+  border: none;
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+  min-height: 98px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  box-shadow: var(--shadow-card);
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.bento-card-interactive {
+  cursor: pointer;
+}
+
+.bento-card-interactive:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.bento-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bento-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.bento-label svg {
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.bento-chevron {
+  width: 15px;
+  height: 15px;
+  color: var(--text-muted);
+  opacity: 0.7;
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.bento-card-interactive:hover .bento-chevron {
+  transform: translateX(2px);
+  color: var(--accent);
+  opacity: 1;
+}
+
+.bento-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.bento-pill.is-active {
+  background: var(--emerald-soft);
+  color: var(--emerald);
+}
+
+.bento-unit-tag {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bento-metric {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  line-height: 1.15;
+}
+
+.bento-metric-status {
+  align-items: center;
+  gap: 8px;
+}
+
+.bento-num {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.bento-num-sm {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.bento-den,
+.bento-unit {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bento-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bento-sub-dot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bento-bar-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  margin-top: 2px;
+}
+
+.bento-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (max-width: 1024px) {
+  .bento-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* 4. Filter Bar Pills */
+.filter-bar {
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.filter-chip {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: none;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-xs);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.filter-chip:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-1px);
+}
+
+.filter-chip.active {
+  background: var(--accent);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(22, 119, 255, 0.28);
+}
+
+/* 5. Expressive Bento Account Cards */
+.account-grid {
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 16px;
+}
+
+.account-card {
+  background: var(--bg-surface);
+  border: none;
+  border-radius: var(--radius-xl);
+  padding: 18px 20px;
+  gap: 13px;
+  box-shadow: var(--shadow-card);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.account-card:hover {
+  border-color: transparent;
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-2px);
+}
+
+.account-card.is-pinned {
+  border-top: none;
+  box-shadow: inset 0 0 0 1px var(--amber-border), var(--shadow-card);
+}
+
+.account-card.is-running {
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--emerald-border), var(--shadow-card);
+}
+
+.avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  font-size: 17px;
+  font-weight: 700;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.card-name {
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+/* Soft Credential Strip & Add Pills (No harsh dashed boxes) */
+.cred-strip {
+  border: none;
+  border-radius: 14px;
+  background: var(--bg-subtle);
+}
+
+.cred-row + .cred-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.cred-strip .cred-add-line {
+  border-top: 1px solid var(--border-subtle);
+  padding: 6px 10px;
+}
+
+.cred-add {
+  padding: 4px 11px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.cred-add:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Meta Chips with Browser SVG Icons */
+.meta-chips {
+  gap: 6px;
+}
+
+.meta-chip {
+  background: var(--bg-subtle);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.meta-chip-browser .browser-svg {
+  width: 13px;
+  height: 13px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.tag-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11.5px;
+}
+
+.card-note {
+  background: var(--bg-subtle);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+  padding: 7px 11px;
+}
+
+/* Restrained, Hierarchical Card Actions */
+.card-actions {
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.btn-card-launch {
+  flex: 1;
+  background: var(--bg-subtle);
+  border: none;
+  color: var(--text-primary);
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-weight: 600;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.btn-card-launch:hover {
+  background: var(--accent);
+  color: #ffffff;
+  box-shadow: 0 5px 14px rgba(22, 119, 255, 0.28);
+  transform: translateY(-1px);
+}
+
+.btn-card-focus {
+  flex: 1;
+  border-radius: 12px;
+  padding: 10px 14px;
+  box-shadow: 0 4px 14px rgba(22, 119, 255, 0.28);
+}
+
+.btn-card-reauth {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-weight: 600;
+}
+
+.btn-card-reauth:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.btn-card-stop {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  border-color: var(--border);
+  color: var(--text-secondary);
+}
+
+.btn-card-stop:hover {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+  color: var(--rose);
+}
+
+.card-cdp-line {
+  border-radius: 12px;
+  padding: 7px 12px;
+}
+
+/* 6. Harmonize All Other Views, Panels, Modals & Drawer */
+.panel-card {
+  border: none;
+  border-radius: var(--radius-lg);
+  padding: 24px 26px;
+  box-shadow: var(--shadow-card);
+}
+
+.agent-done-bar {
+  border: none;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  padding: 12px 16px;
+}
+
+.settings-details {
+  border: none;
+  border-radius: 16px;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.settings-details > summary {
+  padding: 14px 18px;
+}
+
+.settings-details[open] > summary {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.settings-details-body {
+  padding: 16px 18px;
+}
+
+.router-flow {
+  border: none;
+  border-radius: 16px;
+  background: var(--bg-subtle);
+}
+
+.router-step-card {
+  border: none;
+  border-radius: 16px;
+  background: var(--bg-subtle);
+  box-shadow: none;
+}
+
+.snippet-tabs,
+.mode-switcher {
+  border: none;
+  border-radius: 12px;
+  padding: 3px;
+  background: rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="dark"] .snippet-tabs,
+[data-theme="dark"] .mode-switcher {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.snippet-tab,
+.mode-btn {
+  border-radius: 9px;
+  padding: 6px 14px;
+}
+
+.code-window {
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+}
+
+.empty-hero {
+  border: none;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-card);
+}
+
+.modal-card {
+  border: none;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-lg);
+}
+
+.drawer-panel {
+  border: none;
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-lg);
+}
+
+.dropdown-menu {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: var(--shadow-md);
+}
+
+.menu-item {
+  border-radius: 9px;
+}
+
+.input,
+select.input,
+textarea.input {
+  border-radius: 11px;
+  background: var(--bg-subtle);
+  border-color: transparent;
+}
+
+.input:focus,
+select.input:focus,
+textarea.input:focus {
+  background: var(--bg-surface);
+  border-color: var(--accent-border);
 }
