@@ -31,6 +31,9 @@ _CACHE_TTL_SECONDS = 24 * 3600
 _IDLE_TTL_SECONDS = 180.0
 _BROWSER_IDLE_TTL_SECONDS = 300.0
 _PROTOCOL_VERSION = "2024-11-05"
+_READ_CHUNK_BYTES = 64 * 1024
+_MAX_LINE_BYTES = 64 * 1024 * 1024  # screenshots / large snapshots can be several MB per JSON line
+_DISCOVERY_RETRY_COOLDOWN_SECONDS = 30.0
 
 _ACTIVE_PIDS: set[int] = set()
 
@@ -155,9 +158,16 @@ class _ChildMCPSession:
         self._next_id = 1
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._closed = False
+        # Set once the stdout reader stops for any reason; the session is then unusable.
+        self._reader_dead = False
 
     def is_alive(self) -> bool:
-        return (not self._closed) and self.proc is not None and self.proc.returncode is None
+        return (
+            (not self._closed)
+            and (not self._reader_dead)
+            and self.proc is not None
+            and self.proc.returncode is None
+        )
 
     async def start(self, timeout: float = 20.0) -> None:
         kwargs: dict[str, Any] = {
@@ -183,36 +193,65 @@ class _ChildMCPSession:
         )
         await self.notify("notifications/initialized", {})
 
+    def _dispatch_line(self, raw: bytes) -> None:
+        line = raw.decode("utf-8", errors="replace").strip()
+        if not line:
+            return
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(msg, dict):
+            return
+        req_id = msg.get("id")
+        if isinstance(req_id, int) and req_id in self._pending:
+            fut = self._pending.pop(req_id)
+            if not fut.done():
+                fut.set_result(msg)
+
     async def _read_loop(self) -> None:
+        """Read newline-delimited JSON from the child in chunks (no 64KB StreamReader line limit)."""
         assert self.proc is not None and self.proc.stdout is not None
+        stdout = self.proc.stdout
+        buf = bytearray()
+        failure = "Child MCP process exited unexpectedly."
         try:
             while True:
-                raw = await self.proc.stdout.readline()
-                if not raw:
+                chunk = await stdout.read(_READ_CHUNK_BYTES)
+                if not chunk:
                     break
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                try:
-                    msg = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(msg, dict):
-                    continue
-                req_id = msg.get("id")
-                if isinstance(req_id, int) and req_id in self._pending:
-                    fut = self._pending.pop(req_id)
-                    if not fut.done():
-                        fut.set_result(msg)
+                buf.extend(chunk)
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl < 0:
+                        break
+                    raw = bytes(buf[:nl])
+                    del buf[: nl + 1]
+                    self._dispatch_line(raw)
+                if len(buf) > _MAX_LINE_BYTES:
+                    failure = f"Child MCP response exceeded {_MAX_LINE_BYTES // (1024 * 1024)} MB in a single message."
+                    break
+            if buf.strip() and len(buf) <= _MAX_LINE_BYTES:
+                self._dispatch_line(bytes(buf))
         except asyncio.CancelledError:
             pass
-        except Exception:
-            pass
+        except Exception as exc:
+            failure = f"Child MCP stdout reader failed: {exc}"
         finally:
+            self._reader_dead = True
             for fut in self._pending.values():
                 if not fut.done():
-                    fut.set_exception(ConnectionError("Child MCP process exited unexpectedly."))
+                    fut.set_exception(ConnectionError(failure))
             self._pending.clear()
+            # Never leave a live child process behind a dead reader (requests would hang until timeout).
+            # Fire-and-forget (no await) so a concurrent close() cancelling this task cannot interrupt it.
+            if not self._closed:
+                proc = self.proc
+                if proc is not None and proc.returncode is None and proc.pid:
+                    try:
+                        asyncio.get_running_loop().run_in_executor(None, _kill_process_tree, proc.pid)
+                    except Exception:
+                        pass
 
     async def _send_json(self, payload: dict[str, Any]) -> None:
         if not self.is_alive() or self.proc is None or self.proc.stdin is None:
@@ -269,7 +308,7 @@ class _ChildMCPSession:
             self._reader_task.cancel()
             try:
                 await self._reader_task
-            except Exception:
+            except (asyncio.CancelledError, Exception):
                 pass
         if pid:
             await asyncio.to_thread(_kill_process_tree, pid)
@@ -318,6 +357,9 @@ class PlaywrightMCPProxy:
         self._tools_lock = asyncio.Lock()
         self._cached_injected_tools: list[dict[str, Any]] | None = None
         self._proxied_tool_names: set[str] = set()
+        # Monotonic timestamp of the last failed discovery; failures are retried after a short cooldown
+        self._discovery_failed_at: float | None = None
+        self._discovery_retry_cooldown = _DISCOVERY_RETRY_COOLDOWN_SECONDS
 
     def _get_base_cmd(self) -> list[str] | None:
         return resolve_playwright_mcp_command(self._command_override)
@@ -356,18 +398,26 @@ class PlaywrightMCPProxy:
             pass
 
     async def get_tools(self) -> list[dict[str, Any]]:
-        """Return account-injected official Playwright MCP tool specs (cached for <10ms startup)."""
+        """Return account-injected official Playwright MCP tool specs (cached for <10ms startup).
+
+        Successful discovery is cached for the process lifetime. A failed discovery (Node/npx missing,
+        cold-start timeout, crash) is NOT cached permanently: it returns [] and is retried after a
+        short cooldown so a slow first-run `npx` download does not hide browser tools forever.
+        """
         if self._cached_injected_tools is not None:
             return list(self._cached_injected_tools)
+        if self._in_discovery_cooldown():
+            return []
 
         async with self._tools_lock:
             if self._cached_injected_tools is not None:
                 return list(self._cached_injected_tools)
+            if self._in_discovery_cooldown():
+                return []
 
             base_cmd = self._get_base_cmd()
             if not base_cmd:
-                self._cached_injected_tools = []
-                self._proxied_tool_names = set()
+                self._mark_discovery_failed()
                 return []
 
             cmd_key = json.dumps(base_cmd)
@@ -378,21 +428,35 @@ class PlaywrightMCPProxy:
                     await session.start(timeout=self._discovery_timeout)
                     res = await session.request("tools/list", {}, timeout=self._discovery_timeout)
                     tools = res.get("tools") if isinstance(res, dict) else None
-                    if isinstance(tools, list) and tools:
+                    if isinstance(tools, list):
                         raw_tools = [t for t in tools if isinstance(t, dict) and t.get("name")]
-                        self._save_disk_cache(cmd_key, raw_tools)
+                        if raw_tools:
+                            self._save_disk_cache(cmd_key, raw_tools)
                     else:
-                        raw_tools = []
+                        raw_tools = None
                 except Exception:
                     # Graceful degradation: keep core Handoff tools working even if Node/npx fails
-                    raw_tools = []
+                    raw_tools = None
                 finally:
                     await session.close()
+
+            if raw_tools is None:
+                self._mark_discovery_failed()
+                return []
 
             injected = [inject_account_param(t) for t in raw_tools]
             self._cached_injected_tools = injected
             self._proxied_tool_names = {str(t["name"]) for t in injected if t.get("name")}
+            self._discovery_failed_at = None
             return list(injected)
+
+    def _in_discovery_cooldown(self) -> bool:
+        failed_at = self._discovery_failed_at
+        return failed_at is not None and (time.monotonic() - failed_at) < self._discovery_retry_cooldown
+
+    def _mark_discovery_failed(self) -> None:
+        self._discovery_failed_at = time.monotonic()
+        self._proxied_tool_names = set()
 
     def is_proxied_tool(self, tool_name: str) -> bool:
         return tool_name in self._proxied_tool_names

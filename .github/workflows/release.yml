@@ -28,9 +28,21 @@ jobs:
           pip install -e .
           pip install pyinstaller
 
-      - name: Run unit tests
+      - name: Check frontend syntax
         run: |
-          python -m unittest discover -s tests -p "test_*.py" -v
+          node --check web/app.js
+
+      - name: Run unit tests
+        shell: pwsh
+        env:
+          HANDOFF_DISABLE_PLAYWRIGHT_PROXY: "1"
+        run: |
+          # Both suites expose unittest.TestCase classes; fail loudly if discovery ever finds nothing.
+          python -m unittest discover -s tests -p "test_*.py" -v 2>&1 | Tee-Object -FilePath unittest.log
+          if ($LASTEXITCODE -ne 0) { throw "Unit tests failed (exit $LASTEXITCODE)" }
+          $ran = Select-String -Path unittest.log -Pattern '^Ran (\d+) tests?' | Select-Object -Last 1
+          if (-not $ran -or [int]$ran.Matches[0].Groups[1].Value -lt 20) { throw "Too few tests discovered: $ran" }
+          if (-not (Select-String -Path unittest.log -Pattern 'test_hub\.' -Quiet)) { throw "tests/test_hub.py was not executed" }
 
       - name: Build Windows .exe bundle
         run: |

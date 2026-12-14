@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -36,9 +37,11 @@ if _IS_WIN:
             ("pbData", ctypes.POINTER(ctypes.c_char)),
         ]
 
-    _crypt32 = ctypes.windll.crypt32
-    _kernel32 = ctypes.windll.kernel32
-    _user32 = ctypes.windll.user32
+    # Private WinDLL instances so argtypes/restype declared here never leak into other modules
+    # (pywebview / pystray share the global ``ctypes.windll`` loader cache).
+    _crypt32 = ctypes.WinDLL("crypt32")
+    _kernel32 = ctypes.WinDLL("kernel32")
+    _user32 = ctypes.WinDLL("user32")
     _CRYPTPROTECT_UI_FORBIDDEN = 0x01
 
     def _make_blob(data: bytes) -> tuple[_DATA_BLOB, Any]:
@@ -55,40 +58,44 @@ def _linux_keyfile_path() -> Path:
     return cfg / ".master.key"
 
 
-def _get_or_create_unix_master_key() -> bytes:
-    """Retrieve or generate a 32-byte local master key (macOS Keychain or Linux 0600 keyfile)."""
-    if _IS_MAC and shutil.which("security"):
-        try:
-            res = subprocess.run(
-                ["security", "find-generic-password", "-s", "GoogleAccountHub", "-a", "master_key", "-w"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if res.returncode == 0 and res.stdout.strip():
-                key = base64.b64decode(res.stdout.strip())
-                if len(key) == 32:
-                    return key
-            new_key = os.urandom(32)
-            b64 = base64.b64encode(new_key).decode("ascii")
-            add_res = subprocess.run(
-                ["security", "add-generic-password", "-U", "-s", "GoogleAccountHub", "-a", "master_key", "-w", b64],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if add_res.returncode == 0:
-                return new_key
-        except Exception:
-            pass
+_MAC_KEYCHAIN_SERVICE = "GoogleAccountHub"
+_MAC_KEYCHAIN_ACCOUNT = "master_key"
+_MAC_ITEM_NOT_FOUND = 44  # `security` exit code for errSecItemNotFound
+_unix_key_lock = threading.Lock()
+_unix_key_cache: bytes | None = None
 
-    key_path = _linux_keyfile_path()
-    if key_path.exists():
-        raw = base64.b64decode(key_path.read_text(encoding="ascii").strip())
-        if len(raw) == 32:
-            return raw
+
+def _decode_master_key(raw_b64: str, source: str) -> bytes:
+    try:
+        key = base64.b64decode(raw_b64.strip(), validate=True)
+    except Exception as exc:
+        raise RuntimeError(f"本地主密钥已损坏（{source}），已停止以免覆盖。请从备份恢复后重试。") from exc
+    if len(key) != 32:
+        raise RuntimeError(f"本地主密钥长度异常（{source}），已停止以免覆盖。请从备份恢复后重试。")
+    return key
+
+
+def _read_unix_keyfile(key_path: Path) -> bytes | None:
+    """Return the keyfile master key, None if it does not exist; raise if it exists but is unreadable/corrupt."""
+    if not key_path.exists():
+        return None
+    try:
+        text = key_path.read_text(encoding="ascii")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"无法读取本地主密钥文件 {key_path}: {exc}") from exc
+    return _decode_master_key(text, str(key_path))
+
+
+def _create_unix_keyfile(key_path: Path) -> bytes:
     new_key = os.urandom(32)
-    fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        # Another process created it concurrently: use theirs, never overwrite.
+        existing = _read_unix_keyfile(key_path)
+        if existing is None:
+            raise RuntimeError(f"本地主密钥文件状态异常: {key_path}")
+        return existing
     try:
         os.write(fd, base64.b64encode(new_key))
     finally:
@@ -98,6 +105,64 @@ def _get_or_create_unix_master_key() -> bytes:
     except OSError:
         pass
     return new_key
+
+
+def _load_or_create_unix_master_key() -> bytes:
+    key_path = _linux_keyfile_path()
+
+    if _IS_MAC and shutil.which("security"):
+        try:
+            res = subprocess.run(
+                ["security", "find-generic-password", "-s", _MAC_KEYCHAIN_SERVICE, "-a", _MAC_KEYCHAIN_ACCOUNT, "-w"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except Exception as exc:
+            # Locked keychain / denied prompt / timeout: refuse instead of silently generating a new key.
+            raise RuntimeError(f"无法读取 macOS 钥匙串中的主密钥: {exc}") from exc
+        if res.returncode == 0:
+            return _decode_master_key(res.stdout, "macOS 钥匙串")
+        if res.returncode != _MAC_ITEM_NOT_FOUND:
+            raise RuntimeError(
+                f"无法读取 macOS 钥匙串中的主密钥（exit {res.returncode}），请解锁钥匙串或允许访问后重试"
+            )
+        # Not in keychain: an older run may have fallen back to the keyfile; keep using it.
+        existing = _read_unix_keyfile(key_path)
+        if existing is not None:
+            return existing
+        new_key = os.urandom(32)
+        b64 = base64.b64encode(new_key).decode("ascii")
+        try:
+            add_res = subprocess.run(
+                ["security", "add-generic-password", "-s", _MAC_KEYCHAIN_SERVICE, "-a", _MAC_KEYCHAIN_ACCOUNT, "-w", b64],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if add_res.returncode == 0:
+                return new_key
+        except Exception:
+            pass
+        # Keychain unavailable for writing: fall back to a 0600 keyfile below.
+
+    existing = _read_unix_keyfile(key_path)
+    if existing is not None:
+        return existing
+    return _create_unix_keyfile(key_path)
+
+
+def _get_or_create_unix_master_key() -> bytes:
+    """Retrieve or generate a 32-byte local master key (macOS Keychain or Linux 0600 keyfile).
+
+    Never silently replaces an existing-but-unreadable key: that would make every stored secret
+    undecryptable. Errors are raised instead so the user can unlock / restore.
+    """
+    global _unix_key_cache
+    with _unix_key_lock:
+        if _unix_key_cache is None:
+            _unix_key_cache = _load_or_create_unix_master_key()
+        return _unix_key_cache
 
 
 def dpapi_encrypt(plaintext: str) -> str:
@@ -234,33 +299,75 @@ if _IS_WIN:
     _kernel32.GlobalLock.restype = ctypes.c_void_p
     _kernel32.GlobalUnlock.argtypes = [ctypes.wintypes.HGLOBAL]
     _kernel32.GlobalUnlock.restype = ctypes.wintypes.BOOL
+    _kernel32.GlobalFree.argtypes = [ctypes.wintypes.HGLOBAL]
+    _kernel32.GlobalFree.restype = ctypes.wintypes.HGLOBAL
     _user32.OpenClipboard.argtypes = [ctypes.wintypes.HWND]
     _user32.OpenClipboard.restype = ctypes.wintypes.BOOL
+    _user32.CloseClipboard.argtypes = []
+    _user32.CloseClipboard.restype = ctypes.wintypes.BOOL
+    _user32.EmptyClipboard.argtypes = []
+    _user32.EmptyClipboard.restype = ctypes.wintypes.BOOL
     _user32.SetClipboardData.argtypes = [ctypes.wintypes.UINT, ctypes.wintypes.HANDLE]
     _user32.SetClipboardData.restype = ctypes.wintypes.HANDLE
     _user32.GetClipboardData.argtypes = [ctypes.wintypes.UINT]
     _user32.GetClipboardData.restype = ctypes.wintypes.HANDLE
+    _user32.RegisterClipboardFormatW.argtypes = [ctypes.wintypes.LPCWSTR]
+    _user32.RegisterClipboardFormatW.restype = ctypes.wintypes.UINT
 
+    # Formats that tell Windows clipboard history (Win+V), cloud clipboard sync and clipboard
+    # monitors to skip this content. See "Cloud Clipboard and Clipboard History Formats" (MSDN).
+    _DWORD_ZERO = (0).to_bytes(4, "little")
+    _SENSITIVE_CLIPBOARD_FORMATS: tuple[tuple[str, bytes], ...] = (
+        ("ExcludeClipboardContentFromMonitorProcessing", _DWORD_ZERO),
+        ("CanIncludeInClipboardHistory", _DWORD_ZERO),
+        ("CanUploadToCloudClipboard", _DWORD_ZERO),
+    )
 
-def _set_clipboard_raw(text: str) -> None:
-    if _IS_WIN:
-        data = (text + "\0").encode("utf-16-le")
-        h_mem = _kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(data))
+    def _alloc_global(data: bytes) -> int:
+        h_mem = _kernel32.GlobalAlloc(_GMEM_MOVEABLE, max(1, len(data)))
         if not h_mem:
             raise RuntimeError("GlobalAlloc failed")
         ptr = _kernel32.GlobalLock(h_mem)
         if not ptr:
+            _kernel32.GlobalFree(h_mem)
             raise RuntimeError("GlobalLock failed")
         try:
             ctypes.memmove(ptr, data, len(data))
         finally:
             _kernel32.GlobalUnlock(h_mem)
+        return h_mem
 
-        if not _user32.OpenClipboard(None):
+    def _set_clipboard_handle(fmt: int, data: bytes) -> bool:
+        """Place ``data`` on the (already opened) clipboard. Frees the memory if Windows rejects it."""
+        h_mem = _alloc_global(data)
+        if not _user32.SetClipboardData(fmt, h_mem):
+            _kernel32.GlobalFree(h_mem)
+            return False
+        return True  # ownership transferred to the system
+
+    def _open_clipboard_with_retry(attempts: int = 10, delay: float = 0.03) -> bool:
+        for i in range(attempts):
+            if _user32.OpenClipboard(None):
+                return True
+            if i + 1 < attempts:
+                time.sleep(delay)
+        return False
+
+
+def _set_clipboard_raw(text: str, exclude_from_history: bool = True) -> None:
+    if _IS_WIN:
+        data = (text + "\0").encode("utf-16-le")
+        if not _open_clipboard_with_retry():
             raise RuntimeError("无法打开系统剪贴板")
         try:
             _user32.EmptyClipboard()
-            _user32.SetClipboardData(_CF_UNICODETEXT, h_mem)
+            if not _set_clipboard_handle(_CF_UNICODETEXT, data):
+                raise RuntimeError("写入系统剪贴板失败")
+            if exclude_from_history:
+                for fmt_name, payload in _SENSITIVE_CLIPBOARD_FORMATS:
+                    fmt = _user32.RegisterClipboardFormatW(fmt_name)
+                    if fmt:
+                        _set_clipboard_handle(fmt, payload)
         finally:
             _user32.CloseClipboard()
         return

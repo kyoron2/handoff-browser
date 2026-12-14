@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import socket
 import sys
 import threading
@@ -49,13 +50,25 @@ def _set_webview2_memory_level(win: Any, low: bool) -> None:
         pass
 
 
+_TOKEN_META_RE = re.compile(r'<meta\s+name="handoff-token"\s+content="([^"]+)"', re.IGNORECASE)
+
+
 def _notify_existing_instance_show(host: str, port: int) -> bool:
     """Ask an already-running native desktop instance to restore & show its main window."""
     try:
+        token = ""
+        with _NO_PROXY_OPENER.open(f"http://{host}:{port}/", timeout=2.0) as page_resp:
+            html_body = page_resp.read().decode("utf-8", errors="ignore")
+            m = _TOKEN_META_RE.search(html_body)
+            if m:
+                token = m.group(1)
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["X-Handoff-Token"] = token
         req = urllib.request.Request(
             f"http://{host}:{port}/api/window/show",
             data=b"{}",
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         with _NO_PROXY_OPENER.open(req, timeout=2.0) as resp:

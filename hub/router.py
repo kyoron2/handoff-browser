@@ -19,7 +19,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from hub.launcher import BrowserLauncher, _make_visible_startupinfo, detect_browsers
+from hub.launcher import BrowserLauncher, _make_visible_startupinfo, detect_browsers, validate_browser_url
 from hub.store import BASE_DIR, DEFAULT_SETTINGS, VaultStore
 
 PROG_ID = "GoogleAccountHubURL"
@@ -184,6 +184,7 @@ def url_matches_patterns(url: str, patterns_text: str) -> bool:
 
 def open_in_fallback_browser(url: str, fallback: str = "edge") -> dict[str, Any]:
     """Open a normal URL directly in stock Edge or Chrome (NO --user-data-dir)."""
+    safe_url = validate_browser_url(url)
     browsers = detect_browsers()
     key = "chrome" if (fallback or "").strip().lower() == "chrome" else "edge"
     exe = browsers.get(key) or browsers.get("edge") or browsers.get("chrome")
@@ -192,17 +193,17 @@ def open_in_fallback_browser(url: str, fallback: str = "edge") -> dict[str, Any]
 
     creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     proc = subprocess.Popen(
-        [exe, url],
+        [exe, "--", safe_url],
         creationflags=creationflags,
         startupinfo=_make_visible_startupinfo(),
         close_fds=True,
     )
-    return {"ok": True, "browser": key, "pid": proc.pid, "url": url}
+    return {"ok": True, "browser": key, "pid": proc.pid, "url": safe_url}
 
 
 def launch_test_picker(url: str = "") -> dict[str, Any]:
     """Spawn a detached router picker popup process so the Web UI can preview it non-blockingly."""
-    test_url = (url or "").strip() or SAMPLE_OAUTH_TEST_URL
+    test_url = validate_browser_url((url or "").strip() or SAMPLE_OAUTH_TEST_URL)
     if getattr(sys, "frozen", False):
         cmd = [str(Path(sys.executable).resolve()), "--route-url", test_url, "--test"]
     else:
@@ -683,17 +684,18 @@ def show_picker_popup(url: str, store: VaultStore, launcher: BrowserLauncher) ->
 
 def route_url(url: str, force_picker: bool = False) -> dict[str, Any]:
     """Route a URL either to the OAuth account picker or straight to the everyday fallback browser."""
+    safe_url = validate_browser_url(url)
     store = VaultStore()
     launcher = BrowserLauncher(store)
     settings = store.get_settings()
     patterns = settings.get("router_patterns", DEFAULT_SETTINGS["router_patterns"])
     fallback = settings.get("router_fallback_browser", "edge")
 
-    if force_picker or url_matches_patterns(url, patterns):
-        show_picker_popup(url, store, launcher)
-        return {"ok": True, "routed": "picker", "url": url}
+    if force_picker or url_matches_patterns(safe_url, patterns):
+        show_picker_popup(safe_url, store, launcher)
+        return {"ok": True, "routed": "picker", "url": safe_url}
 
-    return open_in_fallback_browser(url, fallback=fallback)
+    return open_in_fallback_browser(safe_url, fallback=fallback)
 
 
 if __name__ == "__main__":

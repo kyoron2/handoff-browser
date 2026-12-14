@@ -65,8 +65,33 @@
     sync_has_passphrase: false,
     sync_last_at: 0,
   };
-  const STATE_CACHE_KEY = 'handoff_state_cache_v1';
+  // v2 only stores non-sensitive display fields; v1 (full plaintext snapshot) is purged on boot.
+  const STATE_CACHE_KEY = 'handoff_state_cache_v2';
+  const LEGACY_STATE_CACHE_KEYS = ['handoff_state_cache_v1'];
+  const CACHED_ACCOUNT_FIELDS = [
+    'id', 'label', 'color', 'pinned', 'running', 'tags', 'browser',
+    'has_totp', 'has_password', 'has_backup_codes', 'has_extra_keys',
+    'playbooks_count', 'size_mb',
+  ];
+  const CACHED_SETTING_FIELDS = ['flclash_host', 'flclash_port', 'default_browser'];
   let hasInitialStateLoaded = false;
+  // True only once a live /api/state response has been applied (not just the cache).
+  let stateIsFresh = false;
+  // refreshState ordering: drop responses older than the last applied one.
+  let refreshSeq = 0;
+  let refreshAppliedSeq = 0;
+  let refreshInFlight = 0;
+  // TOTP-expiry triggered refresh backoff (avoid a request storm while the backend is down).
+  let totpRefreshNotBefore = 0;
+  let totpRefreshBackoffMs = 0;
+
+  // Form fields the 5s poll must not overwrite while they hold unsaved edits.
+  const DIRTY_TRACKED_FIELDS = [
+    'setHost', 'setPort', 'setGroup', 'setNode', 'setClipSec',
+    'setRouterFallback', 'setRouterPatterns', 'syncFolderInput',
+  ];
+  const dirtyFields = new Set();
+  let syncAutoDirty = false;
   let flclashRules = { js: '', yaml: '', multiport_js: '', multiport_yaml: '', assignments: [] };
   let flclashMode = 'single';
   let flclashRulesLoaded = false;
@@ -121,6 +146,47 @@
      ------------------------------------------------------------------------ */
 
   const $ = (id) => document.getElementById(id);
+
+  // Per-launch API token injected by the local server as <meta name="handoff-token">.
+  let apiTokenCache = null;
+  function getApiToken() {
+    if (apiTokenCache === null) {
+      const meta = document.querySelector('meta[name="handoff-token"]');
+      apiTokenCache = (meta && meta.content) || '';
+    }
+    return apiTokenCache;
+  }
+
+  // First visible character for avatars; safe for empty / whitespace-only strings.
+  function initialOf(...candidates) {
+    for (const c of candidates) {
+      const s = String(c ?? '').trim();
+      if (s) return s.charAt(0).toUpperCase();
+    }
+    return '?';
+  }
+
+  function markDirty(id) {
+    dirtyFields.add(id);
+  }
+
+  // Clear dirty flags only for fields whose value still equals what was just saved,
+  // so typing that happened while the save was in flight is not lost.
+  function clearDirty(snapshot) {
+    for (const [id, val] of Object.entries(snapshot)) {
+      const el = $(id);
+      if (!el || el.value === val) dirtyFields.delete(id);
+    }
+  }
+
+  function snapshotFields(ids) {
+    const out = {};
+    for (const id of ids) {
+      const el = $(id);
+      if (el) out[id] = el.value;
+    }
+    return out;
+  }
 
   function esc(str) {
     return String(str ?? '').replace(/[&<>"']/g, (m) => ({
@@ -178,12 +244,13 @@
   }
 
   async function api(url, opts = {}) {
+    const { headers: extraHeaders, ...rest } = opts || {};
+    const headers = { 'Content-Type': 'application/json', ...(extraHeaders || {}) };
+    const token = getApiToken();
+    if (token && String(url).startsWith('/api/')) headers['X-Handoff-Token'] = token;
     let res;
     try {
-      res = await fetch(url, {
-        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-        ...opts,
-      });
+      res = await fetch(url, { ...rest, headers });
     } catch {
       throw new Error(t('toast.network_error'));
     }
@@ -632,7 +699,7 @@
     };
 
     const renderCard = (a) => {
-      const initial = esc((a.label || a.email || 'H').trim()[0].toUpperCase());
+      const initial = esc(initialOf(a.label, a.email, 'H'));
       const proxyLabel = a.proxy_url
         ? a.proxy_url
         : (defaultProxyHost && defaultProxyPort ? t('card.proxy_default', { port: defaultProxyPort }) : t('card.proxy_direct'));
@@ -959,7 +1026,7 @@
     const unregBtn = $('routerUnregisterBtn');
     if (unregBtn) unregBtn.disabled = !Boolean(state.router_registered);
 
-    syncAutoLocal = state.settings && state.settings.sync_auto === '1';
+    if (!syncAutoDirty) syncAutoLocal = Boolean(state.settings && state.settings.sync_auto === '1');
     const syncAutoSw = $('syncAutoSwitch');
     if (syncAutoSw) {
       syncAutoSw.classList.toggle('on', syncAutoLocal);
@@ -981,7 +1048,7 @@
     };
     for (const [id, val] of Object.entries(fieldMap)) {
       const el = $(id);
-      if (el && document.activeElement !== el) el.value = val ?? '';
+      if (el && document.activeElement !== el && !dirtyFields.has(id)) el.value = val ?? '';
     }
 
     renderAccounts();
@@ -996,6 +1063,9 @@
   }
 
   function hydrateCachedState() {
+    try {
+      for (const k of LEGACY_STATE_CACHE_KEYS) localStorage.removeItem(k);
+    } catch {}
     try {
       const raw = localStorage.getItem(STATE_CACHE_KEY);
       if (!raw) {
@@ -1015,9 +1085,17 @@
 
   function saveCachedState(data) {
     try {
+      // Never persist email / notes / proxy_url / TOTP codes etc. in plaintext localStorage.
+      const pick = (obj, keys) => {
+        const out = {};
+        for (const k of keys) {
+          if (obj && obj[k] !== undefined) out[k] = obj[k];
+        }
+        return out;
+      };
       const snapshot = {
-        accounts: data.accounts || [],
-        settings: data.settings || {},
+        accounts: (data.accounts || []).map((a) => pick(a, CACHED_ACCOUNT_FIELDS)),
+        settings: pick(data.settings || {}, CACHED_SETTING_FIELDS),
         flclash_online: Boolean(data.flclash_online),
         running_count: Number(data.running_count || 0),
         autostart: Boolean(data.autostart),
@@ -1030,16 +1108,51 @@
     } catch {}
   }
 
+  // Resolves true on success. Concurrent calls are allowed, but a slow response that
+  // arrives after a newer one has been applied is discarded.
   async function refreshState() {
+    const seq = ++refreshSeq;
+    refreshInFlight += 1;
     try {
       const fresh = await api('/api/state');
+      if (seq < refreshAppliedSeq) return true;
+      refreshAppliedSeq = seq;
       hasInitialStateLoaded = true;
+      stateIsFresh = true;
       applyStateToUI(fresh);
       saveCachedState(fresh);
+      return true;
     } catch (err) {
       console.error('refreshState failed:', err);
       if (!hasInitialStateLoaded) renderAccounts();
+      return false;
+    } finally {
+      refreshInFlight -= 1;
     }
+  }
+
+  function requestTotpRefresh() {
+    const now = Date.now();
+    if (now < totpRefreshNotBefore) return;
+    totpRefreshNotBefore = now + Math.max(1000, totpRefreshBackoffMs);
+    refreshState().then((ok) => {
+      totpRefreshBackoffMs = ok ? 0 : Math.min(30000, totpRefreshBackoffMs ? totpRefreshBackoffMs * 2 : 2000);
+      totpRefreshNotBefore = Date.now() + Math.max(1000, totpRefreshBackoffMs);
+    });
+  }
+
+  // Editing needs the live account record (email / notes / proxy are not cached);
+  // saving a form populated from the cache would wipe those fields.
+  async function withFreshAccount(id, fn) {
+    if (!stateIsFresh) {
+      const ok = await refreshState();
+      if (!ok || !stateIsFresh) {
+        toast(t('toast.network_error'), 'error');
+        return;
+      }
+    }
+    const acc = (state.accounts || []).find((a) => a.id === id);
+    if (acc) fn(acc);
   }
 
   function tickTotpBars() {
@@ -1065,7 +1178,7 @@
       }
       if (base > 0 && rem === 0) needsRefresh = true;
     });
-    if (needsRefresh) refreshState();
+    if (needsRefresh) requestTotpRefresh();
   }
 
   /* ------------------------------------------------------------------------
@@ -1280,13 +1393,17 @@
   }
 
   async function ensureDrawerSecretsLoaded() {
-    if (!drawerAccountId) return null;
-    if (drawerSecretsCache) return drawerSecretsCache;
+    const accId = drawerAccountId;
+    if (!accId) return null;
+    if (drawerSecretsCache && drawerSecretsCache.__accId === accId) return drawerSecretsCache;
     try {
-      drawerSecretsCache = await api(`/api/accounts/${drawerAccountId}/secrets`);
+      const secrets = await api(`/api/accounts/${encodeURIComponent(accId)}/secrets`);
+      // Drawer switched or closed while waiting: never show these secrets elsewhere.
+      if (drawerAccountId !== accId) return null;
+      drawerSecretsCache = { ...(secrets || {}), __accId: accId };
       return drawerSecretsCache;
     } catch (e) {
-      toast(t('drawer.secrets_fail', { msg: e.message }), 'error');
+      if (drawerAccountId === accId) toast(t('drawer.secrets_fail', { msg: e.message }), 'error');
       return null;
     }
   }
@@ -1481,7 +1598,7 @@
 
     $('drawerTitle').textContent = isCreate ? t('drawer.create_title') : acc.label;
     $('drawerSubtitle').textContent = isCreate ? t('drawer.create_sub') : acc.email;
-    $('drawerAvatar').textContent = (acc ? acc.label : '+')[0].toUpperCase();
+    $('drawerAvatar').textContent = acc ? initialOf(acc.label, acc.email, 'H') : '+';
     $('drawerAvatar').style.background = acc ? (acc.color || '#2563eb') : '#2563eb';
 
     resetDrawerRevealState();
@@ -1994,6 +2111,7 @@
   }
 
   async function saveFlclashSettings() {
+    const snap = snapshotFields(['setHost', 'setPort', 'setGroup', 'setNode']);
     try {
       await api('/api/settings', {
         method: 'POST',
@@ -2004,6 +2122,7 @@
           flclash_node_name: $('setNode').value.trim(),
         }),
       });
+      clearDirty(snap);
       await loadFlclashRules();
       await refreshState();
       toast(t('toast.proxy_saved'), 'success');
@@ -2046,8 +2165,10 @@
       });
       await refreshState();
       toast(t('toast.setting_saved'), 'success');
+      return true;
     } catch (e) {
       toast(t('toast.save_fail', { msg: e.message }), 'error');
+      return false;
     }
   }
 
@@ -2059,8 +2180,14 @@
     n = Math.max(0, Math.min(300, n));
     input.value = String(n);
     const current = String((state.settings && state.settings.clipboard_clear_sec) ?? '');
-    if (String(n) === current) return;
-    saveSetting('clipboard_clear_sec', String(n));
+    if (String(n) === current) {
+      dirtyFields.delete('setClipSec');
+      return;
+    }
+    const snap = { setClipSec: input.value };
+    saveSetting('clipboard_clear_sec', String(n)).then((ok) => {
+      if (ok) clearDirty(snap);
+    });
   }
 
   function switchSettingsTab(tab) {
@@ -2097,6 +2224,7 @@
   }
 
   async function saveRouterSettings() {
+    const snap = snapshotFields(['setRouterFallback', 'setRouterPatterns']);
     try {
       await api('/api/settings', {
         method: 'POST',
@@ -2105,6 +2233,7 @@
           router_patterns: $('setRouterPatterns').value,
         }),
       });
+      clearDirty(snap);
       await refreshState();
       toast(t('toast.router_saved'), 'success');
     } catch (e) {
@@ -2164,10 +2293,14 @@
     const passphrase = $('syncPassInput').value;
     const payload = { sync_folder: folder, sync_auto: syncAutoLocal };
     if (passphrase !== '') payload.passphrase = passphrase;
+    const snap = snapshotFields(['syncFolderInput']);
+    const savedAuto = syncAutoLocal;
 
     return withButtonBusy(btn, t('common.busy_saving'), async () => {
       try {
         await api('/api/sync/config', { method: 'POST', body: JSON.stringify(payload) });
+        clearDirty(snap);
+        if (syncAutoLocal === savedAuto) syncAutoDirty = false;
         $('syncPassInput').value = '';
         toast(t('toast.sync_saved'), 'success');
         refreshState();
@@ -2342,26 +2475,18 @@
       if (action === 'open-cdp') return openCdpModal(id);
       if (action === 'copy-secret') return copyAccountSecret(id, btn.dataset.field, { fromCard: true });
       if (action === 'add-cred') {
-        const acc = state.accounts.find((a) => a.id === id);
-        if (acc) {
-          openAccountDrawer(acc, {
-            tab: 'creds',
-            focusField: btn.dataset.field === 'totp' ? 'accTotp' : 'accPass',
-          });
-        }
-        return;
+        const focusField = btn.dataset.field === 'totp' ? 'accTotp' : 'accPass';
+        return withFreshAccount(id, (acc) => openAccountDrawer(acc, { tab: 'creds', focusField }));
       }
       if (action === 'copy-email') return copyPlainText(btn.dataset.email, t('toast.copied_email'));
       if (action === 'shortcut') return createShortcut(id);
       if (action === 'clear-cache') return clearCache(id);
       if (action === 'delete') return deleteAccount(id, btn.dataset.label || '');
       if (action === 'open-edit') {
-        const acc = state.accounts.find((a) => a.id === id);
-        if (acc) openAccountDrawer(acc);
+        return withFreshAccount(id, (acc) => openAccountDrawer(acc));
       }
       if (action === 'open-playbooks') {
-        const acc = state.accounts.find((a) => a.id === id);
-        if (acc) openAccountDrawer(acc, { expandPlaybooks: true });
+        return withFreshAccount(id, (acc) => openAccountDrawer(acc, { expandPlaybooks: true }));
       }
     });
 
@@ -2556,6 +2681,13 @@
       sel.addEventListener('change', () => saveSetting(sel.dataset.autosave, sel.value));
     });
     $('setClipSec').addEventListener('change', commitClipSec);
+    // Unsaved edits in settings / router / sync forms survive the 5s state poll.
+    for (const id of DIRTY_TRACKED_FIELDS) {
+      const el = $(id);
+      if (!el) continue;
+      el.addEventListener('input', () => markDirty(id));
+      if (el.tagName === 'SELECT') el.addEventListener('change', () => markDirty(id));
+    }
     $('setClipSec').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') e.currentTarget.blur();
     });
@@ -2582,6 +2714,7 @@
     // Cloud Folder Auto-Sync controls
     $('syncAutoSwitch').addEventListener('click', () => {
       syncAutoLocal = !syncAutoLocal;
+      syncAutoDirty = true;
       const sw = $('syncAutoSwitch');
       sw.classList.toggle('on', syncAutoLocal);
       sw.setAttribute('aria-checked', String(syncAutoLocal));
@@ -2600,6 +2733,7 @@
     if (resetRouterBtn) {
       resetRouterBtn.addEventListener('click', () => {
         $('setRouterPatterns').value = DEFAULT_ROUTER_PATTERNS;
+        markDirty('setRouterPatterns');
         toast(t('router.toast_reset_done'), 'info');
       });
     }
@@ -2618,6 +2752,7 @@
         }
         lines.push(rule);
         ta.value = lines.join('\n');
+        markDirty('setRouterPatterns');
         toast(t('router.toast_preset_added', { rule }), 'success');
       });
     });
@@ -2653,7 +2788,8 @@
   hydrateCachedState();
   refreshState();
   setInterval(() => {
-    if (document.visibilityState !== 'hidden') refreshState();
+    // Skip the poll while a previous /api/state is still pending (it can be slow).
+    if (document.visibilityState !== 'hidden' && refreshInFlight === 0) refreshState();
   }, 5000);
   setInterval(() => {
     if (document.visibilityState !== 'hidden') tickTotpBars();

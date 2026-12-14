@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import html
 import json
 import mimetypes
 import os
+import re
+import secrets
 import subprocess
 import sys
 from http import HTTPStatus
@@ -24,7 +27,7 @@ from hub.flclash import (
     probe_proxy_exit_ip,
 )
 from hub.importer import clone_local_profile, scan_local_browser_profiles
-from hub.launcher import BrowserLauncher, build_agent_snippets, detect_browsers
+from hub.launcher import BrowserLauncher, build_agent_snippets, build_shortcut_ps_script, detect_browsers
 from hub.playbooks import PlaybookStore
 from hub.router import (
     is_router_registered,
@@ -39,6 +42,17 @@ from hub.totp import generate_totp
 WEB_DIR = RESOURCE_DIR / "web"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 18420
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_HEAD_TAG_RE = re.compile(r"<head(?:\s[^>]*)?>", re.IGNORECASE)
+
+
+def _inject_handoff_token(html_text: str, token: str) -> str:
+    """Inject the per-session API token into index.html's <head>."""
+    meta = f'\n  <meta name="handoff-token" content="{html.escape(token, quote=True)}" />'
+    m = _HEAD_TAG_RE.search(html_text)
+    if m:
+        return html_text[: m.end()] + meta + html_text[m.end() :]
+    return meta + "\n" + html_text
 
 _STATIC_MIME_TYPES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
@@ -125,17 +139,21 @@ def set_autostart(enabled: bool) -> bool:
         vbs = BASE_DIR / "start_silent.vbs"
         target_path = "wscript.exe"
         arguments = f'"{vbs}"'
-    ps_script = (
-        "$ws = New-Object -ComObject WScript.Shell; "
-        f"$s = $ws.CreateShortcut('{str(lnk).replace(chr(39), chr(39)*2)}'); "
-        f"$s.TargetPath = '{target_path.replace(chr(39), chr(39)*2)}'; "
-        f"$s.Arguments = '{arguments.replace(chr(39), chr(39)*2)}'; "
-        f"$s.WorkingDirectory = '{str(BASE_DIR).replace(chr(39), chr(39)*2)}'; "
-        f"$s.IconLocation = '{str(ico).replace(chr(39), chr(39)*2)}'; "
-        "$s.Description = 'Handoff — Isolated Browser & Agent Bridge'; "
-        "$s.Save()"
+    ps_script = build_shortcut_ps_script(
+        lnk_path=str(lnk),
+        target_path=target_path,
+        arguments=arguments,
+        working_directory=str(BASE_DIR),
+        icon_location=str(ico),
+        description="Handoff — Isolated Browser & Agent Bridge",
     )
-    res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], capture_output=True, text=True, timeout=15)
+    res = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        creationflags=_CREATE_NO_WINDOW,
+    )
     if res.returncode != 0:
         raise RuntimeError(res.stderr.strip() or "设置开机自启失败")
     return True
@@ -147,8 +165,10 @@ def make_handler(
     on_accounts_changed: Any = None,
     on_show_window: Any = None,
     playbooks: PlaybookStore | None = None,
+    api_token: str | None = None,
 ):
     pb_store = playbooks or PlaybookStore()
+    token = api_token if api_token is not None else secrets.token_urlsafe(32)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -175,16 +195,89 @@ def make_handler(
             self.end_headers()
             self.wfile.write(raw)
 
+        def _send_index_html(self, path: Path) -> None:
+            if not path.exists() or not path.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            text = path.read_text(encoding="utf-8")
+            raw = _inject_handoff_token(text, token).encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _check_host_and_origin(self) -> bool:
+            """Reject DNS-rebinding (non-localhost Host) and cross-origin requests."""
+            port = int(getattr(self.server, "server_port", DEFAULT_PORT))
+            host_hdr = (self.headers.get("Host") or "").strip().lower()
+            allowed_hosts = {
+                f"127.0.0.1:{port}",
+                f"localhost:{port}",
+                "127.0.0.1",
+                "localhost",
+            }
+            if host_hdr not in allowed_hosts:
+                self._send_json({"error": "Forbidden: invalid Host header"}, status=403)
+                return False
+
+            origin_hdr = (self.headers.get("Origin") or "").strip()
+            if origin_hdr:
+                allowed_origins = {
+                    f"http://127.0.0.1:{port}",
+                    f"http://localhost:{port}",
+                }
+                if port == 80:
+                    allowed_origins.update({"http://127.0.0.1", "http://localhost"})
+                if origin_hdr.lower() not in allowed_origins:
+                    self._send_json({"error": "Forbidden: invalid Origin header"}, status=403)
+                    return False
+            return True
+
+        def _check_api_auth(self) -> bool:
+            provided = (self.headers.get("X-Handoff-Token") or "").strip()
+            if not provided or not secrets.compare_digest(provided, token):
+                self._send_json({"error": "Forbidden: invalid or missing X-Handoff-Token"}, status=403)
+                return False
+            return True
+
+        def _check_json_content_type(self) -> bool:
+            raw_len = (self.headers.get("Content-Length") or "0").strip()
+            try:
+                length = int(raw_len or "0")
+            except ValueError:
+                self._send_json({"error": "Invalid Content-Length"}, status=400)
+                return False
+            has_body = length > 0 or bool(self.headers.get("Transfer-Encoding"))
+            if has_body:
+                ctype = (self.headers.get("Content-Type") or "").strip().lower()
+                if not ctype.startswith("application/json"):
+                    self._send_json(
+                        {"error": "Unsupported Media Type: expected application/json"},
+                        status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    )
+                    return False
+            return True
+
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length <= 0:
                 return {}
             body = self.rfile.read(length)
-            return json.loads(body.decode("utf-8"))
+            parsed = json.loads(body.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                raise ValueError("请求体必须是 JSON 对象")
+            return parsed
 
         def do_GET(self) -> None:
+            if not self._check_host_and_origin():
+                return
             parsed = urlparse(self.path)
             path = parsed.path
+
+            if path.startswith("/api/") and not self._check_api_auth():
+                return
 
             try:
                 if path == "/api/state":
@@ -286,7 +379,10 @@ def make_handler(
                         self._send_json({"error": "Forbidden"}, status=403)
                         return
                     if static_file is not None:
-                        self._send_file(static_file, _guess_mime_type(static_file))
+                        if path in ("", "/", "/index.html"):
+                            self._send_index_html(static_file)
+                        else:
+                            self._send_file(static_file, _guess_mime_type(static_file))
                         return
 
                 self._send_json({"error": "Not Found"}, status=404)
@@ -298,8 +394,15 @@ def make_handler(
                 self._send_json({"error": str(exc)}, status=500)
 
         def do_POST(self) -> None:
+            if not self._check_host_and_origin():
+                return
             parsed = urlparse(self.path)
             path = parsed.path
+            if path.startswith("/api/"):
+                if not self._check_api_auth():
+                    return
+                if not self._check_json_content_type():
+                    return
 
             try:
                 body = self._read_json()
@@ -429,8 +532,9 @@ def make_handler(
                     return
 
                 if path == "/api/settings":
-                    settings = store.update_settings(body)
-                    self._send_json(settings)
+                    settings = store.update_public_settings(body)
+                    public_settings = {k: v for k, v in settings.items() if k != "sync_passphrase_enc"}
+                    self._send_json(public_settings)
                     return
 
                 if path == "/api/clipboard":
@@ -662,7 +766,14 @@ def make_handler(
                 self._send_json({"error": str(exc)}, status=500)
 
         def do_PUT(self) -> None:
+            if not self._check_host_and_origin():
+                return
             parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/"):
+                if not self._check_api_auth():
+                    return
+                if not self._check_json_content_type():
+                    return
             parts = parsed.path.strip("/").split("/")
             try:
                 if len(parts) == 3 and parts[0] == "api" and parts[1] == "accounts":
@@ -678,8 +789,26 @@ def make_handler(
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=500)
 
-        def do_DELETE(self) -> None:
+        def do_PATCH(self) -> None:
+            if not self._check_host_and_origin():
+                return
             parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/"):
+                if not self._check_api_auth():
+                    return
+                if not self._check_json_content_type():
+                    return
+            self._send_json({"error": "Not Found"}, status=404)
+
+        def do_DELETE(self) -> None:
+            if not self._check_host_and_origin():
+                return
+            parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/"):
+                if not self._check_api_auth():
+                    return
+                if not self._check_json_content_type():
+                    return
             parts = parsed.path.strip("/").split("/")
             try:
                 if len(parts) == 3 and parts[0] == "api" and parts[1] == "accounts":
@@ -703,6 +832,8 @@ def make_handler(
                     return
 
                 self._send_json({"error": "Not Found"}, status=404)
+            except (ValueError, KeyError) as exc:
+                self._send_json({"error": str(exc)}, status=400)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=500)
 
@@ -716,11 +847,16 @@ def create_server(
     port: int = DEFAULT_PORT,
     on_accounts_changed: Any = None,
     on_show_window: Any = None,
+    api_token: str | None = None,
 ) -> ThreadingHTTPServer:
+    token = api_token if api_token is not None else secrets.token_urlsafe(32)
     handler_cls = make_handler(
         store,
         launcher,
         on_accounts_changed=on_accounts_changed,
         on_show_window=on_show_window,
+        api_token=token,
     )
-    return ThreadingHTTPServer((host, port), handler_cls)
+    srv = ThreadingHTTPServer((host, port), handler_cls)
+    srv.api_token = token  # type: ignore[attr-defined]
+    return srv

@@ -20,7 +20,7 @@ import uuid
 import zlib
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 if sys.platform == "win32":
     from ctypes import wintypes
@@ -298,6 +298,77 @@ def _validate_profile_id(profile_id: str) -> str:
     if not _SAFE_ID_RE.fullmatch(pid):
         raise ValueError("无效的 profile_id")
     return pid
+
+
+_BARE_HOST_URL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}(?::\d{1,5})?(?:[/?#].*)?$")
+
+
+def validate_browser_url(url: str | None, allow_empty: bool = False) -> str:
+    """Validate a URL before it is handed to Chromium as a command-line argument.
+
+    Only ``http://``, ``https://`` and ``about:blank`` are allowed. Anything else (other schemes,
+    values starting with ``-`` that Chromium would parse as switches, control characters) is rejected.
+    A bare host such as ``mail.google.com`` is normalized to ``https://mail.google.com``.
+    """
+    raw = (url or "").strip()
+    if not raw:
+        if allow_empty:
+            return ""
+        raise ValueError("链接地址不能为空")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError("链接地址包含非法字符")
+    if raw.startswith("-"):
+        raise ValueError("不支持的链接地址（仅允许 http/https 或 about:blank）")
+    if raw.lower() == "about:blank":
+        return "about:blank"
+    if "://" not in raw and _BARE_HOST_URL_RE.match(raw):
+        raw = f"https://{raw}"
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError("不支持的链接地址（仅允许 http/https 或 about:blank）")
+    return raw
+
+
+def ps_quote(value: Any) -> str:
+    """Return ``value`` as a safe PowerShell single-quoted string literal (including the quotes).
+
+    Single quotes are doubled (the only escape inside a PS single-quoted string). CR/LF/NUL are
+    stripped, and Unicode "smart" single quotes (which PowerShell also treats as quote delimiters)
+    are doubled as well.
+    """
+    text = str(value if value is not None else "")
+    text = text.replace("\r", "").replace("\n", "").replace("\x00", "")
+    out: list[str] = []
+    for ch in text:
+        out.append(ch)
+        if ch in ("'", "\u2018", "\u2019", "\u201a", "\u201b"):
+            out.append(ch)
+    return "'" + "".join(out) + "'"
+
+
+def build_shortcut_ps_script(
+    lnk_path: str,
+    target_path: str,
+    arguments: str = "",
+    working_directory: str = "",
+    icon_location: str = "",
+    description: str = "",
+) -> str:
+    """Build a PowerShell script that creates a Windows .lnk with every field safely quoted."""
+    lines = [
+        "$ws = New-Object -ComObject WScript.Shell",
+        f"$s = $ws.CreateShortcut({ps_quote(lnk_path)})",
+        f"$s.TargetPath = {ps_quote(target_path)}",
+        f"$s.Arguments = {ps_quote(arguments)}",
+    ]
+    if working_directory:
+        lines.append(f"$s.WorkingDirectory = {ps_quote(working_directory)}")
+    if icon_location:
+        lines.append(f"$s.IconLocation = {ps_quote(icon_location)}")
+    if description:
+        lines.append(f"$s.Description = {ps_quote(description)}")
+    lines.append("$s.Save()")
+    return "; ".join(lines)
 
 
 def _find_browser_from_registry(exe_name: str) -> str | None:
@@ -759,14 +830,15 @@ class BrowserLauncher:
             args.append("--new-window")
             email_q = quote(account["email"], safe="")
             url = f"https://accounts.google.com/ServiceLogin?Email={email_q}&continue=https%3A%2F%2Fmyaccount.google.com%2F"
-            args.append(url)
+            # "--" ends Chromium switch parsing so the URL can never be interpreted as a flag.
+            args.extend(["--", url])
         elif mode == "app":
-            url = target_url or account.get("app_url") or "https://mail.google.com"
+            url = validate_browser_url(target_url or account.get("app_url") or "https://mail.google.com")
             args.append(f"--app={url}")
         else:
             args.append("--new-window")
-            url = target_url or account.get("app_url") or "https://mail.google.com"
-            args.append(url)
+            url = validate_browser_url(target_url or account.get("app_url") or "https://mail.google.com")
+            args.extend(["--", url])
 
         return args
 
@@ -780,6 +852,9 @@ class BrowserLauncher:
         account = self.store.get_account(account_id)
         if not account:
             raise KeyError("账号不存在")
+        if target_url:
+            # Fail fast (before stopping/reusing any window) on URLs that could inject Chromium switches.
+            target_url = validate_browser_url(target_url)
 
         proxy_str = self._resolve_proxy(account) or "直连"
 
@@ -1074,20 +1149,19 @@ class BrowserLauncher:
         safe_label = "".join(c if c not in r'\/:*?"<>|' else "_" for c in account["label"]).strip() or account["id"]
         lnk_path = desktop / f"Handoff - {safe_label}.lnk"
 
-        ps_script = (
-            "$ws = New-Object -ComObject WScript.Shell; "
-            f"$s = $ws.CreateShortcut('{str(lnk_path).replace(chr(39), chr(39)*2)}'); "
-            f"$s.TargetPath = '{exe.replace(chr(39), chr(39)*2)}'; "
-            f"$s.Arguments = '{arg_str.replace(chr(39), chr(39)*2)}'; "
-            f"$s.WorkingDirectory = '{str(BASE_DIR).replace(chr(39), chr(39)*2)}'; "
-            f"$s.Description = 'Handoff Isolated Profile: {account['email']}'; "
-            "$s.Save()"
+        ps_script = build_shortcut_ps_script(
+            lnk_path=str(lnk_path),
+            target_path=exe,
+            arguments=arg_str,
+            working_directory=str(BASE_DIR),
+            description=f"Handoff Isolated Profile: {account['email']}",
         )
         res = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_script],
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
             capture_output=True,
             text=True,
             timeout=15,
+            creationflags=_CREATE_NO_WINDOW,
         )
         if res.returncode != 0:
             raise RuntimeError(f"创建桌面快捷方式失败: {res.stderr.strip()}")
@@ -1095,9 +1169,17 @@ class BrowserLauncher:
 
     def clear_profile_cache(self, account_id: str) -> dict[str, Any]:
         """Clear browser Cache/Code Cache/GPUCache while preserving Cookies & Login Data."""
-        profile_dir = PROFILES_DIR / account_id
+        pid_str = _validate_profile_id(account_id)
+        profile_dir = PROFILES_DIR / pid_str
         if not profile_dir.exists():
             return {"freed_mb": 0.0, "size_mb": 0.0}
+
+        running_pids = self._find_profile_pids(pid_str, force=True)
+        if running_pids:
+            if pid_str in self.running_cdp_ports(force=False) or _find_visible_windows(running_pids):
+                raise ValueError("该账号的独立窗口正在运行，请先关闭窗口再清理缓存")
+            # Only a window-less background process holds the profile: stop it before deleting files.
+            self.stop(pid_str)
 
         before = _dir_size_mb(profile_dir)
         cache_targets = [
@@ -1112,7 +1194,7 @@ class BrowserLauncher:
             if target.exists():
                 shutil.rmtree(target, ignore_errors=True)
         after = _dir_size_mb(profile_dir)
-        self._size_cache[account_id] = (time.monotonic(), after)
+        self._size_cache[pid_str] = (time.monotonic(), after)
         return {"freed_mb": round(max(0.0, before - after), 1), "size_mb": after}
 
     def profile_size_mb(self, account_id: str, force: bool = False) -> float:
@@ -1142,6 +1224,7 @@ class BrowserLauncher:
         start_url: str = "",
     ) -> dict[str, Any]:
         """Create an isolated profile dir and open pure stock Edge/Chrome to the chosen login URL."""
+        target = validate_browser_url(start_url, allow_empty=True) or "about:blank"
         browsers = detect_browsers()
         exe = browsers.get(browser) or browsers.get("edge") or browsers.get("chrome")
         if not exe:
@@ -1168,8 +1251,7 @@ class BrowserLauncher:
         if proxy:
             args.append(f"--proxy-server={proxy}")
 
-        target = (start_url or "").strip() or "about:blank"
-        args.append(target)
+        args.extend(["--", target])
 
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         proc = subprocess.Popen(

@@ -43,8 +43,17 @@ def resolve_app_dirs(
     return root, root
 
 
+def resolve_data_dir(base_dir: Path, env_value: str | None = None) -> Path:
+    """Return the writable data directory, honoring ``HANDOFF_DATA_DIR`` (e.g. for isolated tests)."""
+    raw = os.environ.get("HANDOFF_DATA_DIR", "") if env_value is None else env_value
+    raw = (raw or "").strip()
+    if raw:
+        return Path(os.path.expandvars(raw)).expanduser().resolve()
+    return base_dir / "data"
+
+
 BASE_DIR, RESOURCE_DIR = resolve_app_dirs()
-DATA_DIR = BASE_DIR / "data"
+DATA_DIR = resolve_data_dir(BASE_DIR)
 PROFILES_DIR = DATA_DIR / "profiles"
 DB_PATH = DATA_DIR / "vault.db"
 
@@ -64,6 +73,37 @@ DEFAULT_SETTINGS = {
     "sync_passphrase_enc": "",
     "sync_last_at": "0",
 }
+
+# Settings bound to this PC / OS user: never exported into portable bundles and never
+# overwritten by an imported bundle (e.g. the DPAPI-encrypted sync passphrase).
+MACHINE_BOUND_SETTINGS = frozenset({"sync_passphrase_enc", "sync_folder", "sync_last_at"})
+
+# Internal settings that must only be written through dedicated code paths (configure_sync / sync_*),
+# never through the generic settings API.
+INTERNAL_SETTINGS = frozenset({"sync_passphrase_enc", "sync_last_at"})
+
+
+def _parse_int_setting(key: str, value: Any, minimum: int, maximum: int | None = None) -> str:
+    raw = str(value if value is not None else "").strip()
+    if raw == "":
+        return DEFAULT_SETTINGS[key]
+    try:
+        num = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"设置项 {key} 必须是整数") from exc
+    if num < minimum or (maximum is not None and num > maximum):
+        bound = f"{minimum}-{maximum}" if maximum is not None else f">= {minimum}"
+        raise ValueError(f"设置项 {key} 超出允许范围（{bound}）")
+    return str(num)
+
+
+def normalize_setting_value(key: str, value: Any) -> str:
+    """Validate and normalize a single setting value. Raises ValueError for invalid input."""
+    if key == "flclash_port":
+        return _parse_int_setting(key, value, 1, 65535)
+    if key == "clipboard_clear_sec":
+        return _parse_int_setting(key, value, 0)
+    return str(value if value is not None else "").strip()
 
 
 def _normalize_tags(raw: Any) -> list[str]:
@@ -177,16 +217,25 @@ class VaultStore:
             return out
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, str]:
+        if not isinstance(updates, dict):
+            raise ValueError("设置数据格式无效")
+        # Validate everything first so an invalid value never leaves a half-applied update.
+        normalized = {k: normalize_setting_value(k, v) for k, v in updates.items() if k in DEFAULT_SETTINGS}
         with self._lock, self._connect() as conn:
-            for k, v in updates.items():
-                if k in DEFAULT_SETTINGS:
-                    conn.execute(
-                        "INSERT INTO settings (key, value) VALUES (?, ?) "
-                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        (k, str(v).strip()),
-                    )
+            for k, v in normalized.items():
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (k, v),
+                )
             conn.commit()
         return self.get_settings()
+
+    def update_public_settings(self, updates: dict[str, Any]) -> dict[str, str]:
+        """Update settings from an untrusted API caller: internal keys are silently ignored."""
+        if not isinstance(updates, dict):
+            raise ValueError("设置数据格式无效")
+        return self.update_settings({k: v for k, v in updates.items() if k not in INTERNAL_SETTINGS})
 
     # ── Accounts ─────────────────────────────────────────────────────────────
 
@@ -432,9 +481,10 @@ class VaultStore:
         except Exception:
             playbooks_plain = []
 
+        portable_settings = {k: v for k, v in self.get_settings().items() if k not in MACHINE_BOUND_SETTINGS}
         payload = {
             "exported_at": time.time(),
-            "settings": self.get_settings(),
+            "settings": portable_settings,
             "accounts": accounts_plain,
             "playbooks": playbooks_plain,
         }
@@ -450,7 +500,17 @@ class VaultStore:
         imported = 0
         updated = 0
         if isinstance(payload.get("settings"), dict):
-            self.update_settings(payload["settings"])
+            safe_settings: dict[str, Any] = {}
+            for k, v in payload["settings"].items():
+                if k in MACHINE_BOUND_SETTINGS or k not in DEFAULT_SETTINGS:
+                    continue
+                try:
+                    normalize_setting_value(k, v)
+                except ValueError:
+                    continue  # skip invalid legacy values instead of aborting the whole import
+                safe_settings[k] = v
+            if safe_settings:
+                self.update_settings(safe_settings)
 
         existing_by_email = {a["email"].lower(): a["id"] for a in self.list_accounts()}
         for item in payload.get("accounts", []):

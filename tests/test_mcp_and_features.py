@@ -360,25 +360,28 @@ class TestMCPServer(unittest.TestCase):
             + json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_totp", "arguments": {"account": "抖音中文测试"}}}, ensure_ascii=False)
             + "\n"
         )
-        env = dict(os.environ)
-        env["HANDOFF_DISABLE_PLAYWRIGHT_PROXY"] = "1"
-        proc = subprocess.run(
-            [sys.executable, "-m", "hub.mcp_server"],
-            input=payload.encode("utf-8"),
-            capture_output=True,
-            cwd=str(ROOT_DIR),
-            env=env,
-            timeout=15,
-        )
-        self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode("utf-8", errors="replace"))
-        decoded_out = proc.stdout.decode("utf-8")
-        lines = [json.loads(line) for line in decoded_out.splitlines() if line.strip()]
-        self.assertEqual(len(lines), 3)
-        by_id = {m["id"]: m for m in lines}
-        self.assertEqual(by_id[1]["result"]["serverInfo"]["name"], "handoff-browser")
-        self.assertEqual(len(by_id[2]["result"]["tools"]), 8)
-        # UTF-8 Chinese account name must survive stdin -> stdout intact (even in error text)
-        self.assertIn("抖音中文测试", by_id[3]["result"]["content"][0]["text"])
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env["HANDOFF_DISABLE_PLAYWRIGHT_PROXY"] = "1"
+            env["HANDOFF_DATA_DIR"] = tmp
+            proc = subprocess.run(
+                [sys.executable, "-m", "hub.mcp_server"],
+                input=payload.encode("utf-8"),
+                capture_output=True,
+                cwd=str(ROOT_DIR),
+                env=env,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode("utf-8", errors="replace"))
+            decoded_out = proc.stdout.decode("utf-8")
+            lines = [json.loads(line) for line in decoded_out.splitlines() if line.strip()]
+            self.assertEqual(len(lines), 3)
+            by_id = {m["id"]: m for m in lines}
+            self.assertEqual(by_id[1]["result"]["serverInfo"]["name"], "handoff-browser")
+            self.assertEqual(len(by_id[2]["result"]["tools"]), 8)
+            # UTF-8 Chinese account name must survive stdin -> stdout intact (even in error text)
+            self.assertIn("抖音中文测试", by_id[3]["result"]["content"][0]["text"])
+            self.assertTrue((Path(tmp) / "vault.db").exists())
 
     def test_stateless_playwright_proxy_routing_and_cleanup(self) -> None:
         mock_server_code = '''
@@ -552,6 +555,216 @@ for raw in sys.stdin:
         # Paths with spaces should be quoted in claude_code CLI command
         s2 = build_unified_mcp_snippets(r"C:\Program Files\Handoff\handoff.exe")
         self.assertIn('"C:\\Program Files\\Handoff\\handoff.exe"', s2["claude_code"])
+
+
+_MOCK_CHILD_LARGE = r'''
+import json, sys, time
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+SIZE = int(sys.argv[1]) if len(sys.argv) > 1 else 300000
+MODE = sys.argv[2] if len(sys.argv) > 2 else "ok"
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock", "version": "1"}}
+    elif method == "tools/list":
+        res = {"tools": [{"name": "browser_take_screenshot", "inputSchema": {"type": "object", "properties": {}}}]}
+    else:
+        if MODE == "hang_unterminated":
+            sys.stdout.write("A" * SIZE)
+            sys.stdout.flush()
+            time.sleep(60)
+            continue
+        res = {"content": [{"type": "image", "data": "A" * SIZE, "mimeType": "image/png"}], "isError": False}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": res}) + "\n")
+    sys.stdout.flush()
+'''
+
+
+class TestPlaywrightProxyRobustness(unittest.TestCase):
+    def _write_child(self, tmp: str) -> str:
+        path = Path(tmp) / "mock_large_child.py"
+        path.write_text(_MOCK_CHILD_LARGE, encoding="utf-8")
+        return str(path)
+
+    def test_child_session_handles_responses_larger_than_64kb(self) -> None:
+        import asyncio
+
+        from hub.mcp_proxy import _ChildMCPSession
+
+        with tempfile.TemporaryDirectory() as tmp:
+            script = self._write_child(tmp)
+
+            async def _run() -> tuple[int, int, bool]:
+                session = _ChildMCPSession([sys.executable, script, "1500000"])
+                await session.start(timeout=15.0)
+                try:
+                    first = await session.request("tools/call", {"name": "browser_take_screenshot"}, timeout=15.0)
+                    second = await session.request("tools/call", {"name": "browser_take_screenshot"}, timeout=15.0)
+                    return (
+                        len(first["content"][0]["data"]),
+                        len(second["content"][0]["data"]),
+                        session.is_alive(),
+                    )
+                finally:
+                    await session.close()
+
+            n1, n2, alive = asyncio.run(_run())
+            self.assertEqual(n1, 1500000)
+            self.assertEqual(n2, 1500000)
+            self.assertTrue(alive)
+
+    def test_large_response_through_unified_mcp_proxy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            script = self._write_child(tmp)
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            store.create_account({"label": "Shot", "email": "shot@example.com"})
+            launcher = _FakeLauncher(store, cdp_port=19355)
+            proxy = PlaywrightMCPProxy(
+                command_override=[sys.executable, script, "400000"],
+                cache_path=Path(tmp) / "tools_cache.json",
+                discovery_timeout=15.0,
+            )
+            stdin = io.StringIO(
+                "\n".join(
+                    json.dumps(m)
+                    for m in (
+                        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_take_screenshot", "arguments": {"account": "Shot"}}},
+                    )
+                )
+                + "\n"
+            )
+            stdout = io.StringIO()
+            self.assertEqual(run_mcp_server(store=store, launcher=launcher, stdin=stdin, stdout=stdout, proxy=proxy), 0)
+            by_id = {r["id"]: r for r in (json.loads(x) for x in stdout.getvalue().splitlines() if x.strip())}
+            self.assertIn("browser_take_screenshot", [t["name"] for t in by_id[1]["result"]["tools"]])
+            shot = by_id[2]["result"]
+            self.assertFalse(shot.get("isError", False), msg=str(shot)[:300])
+            self.assertEqual(len(shot["content"][0]["data"]), 400000)
+
+    def test_dead_reader_fails_fast_and_kills_child(self) -> None:
+        import asyncio
+        import time as _time
+        from unittest import mock
+
+        import hub.mcp_proxy as proxy_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            script = self._write_child(tmp)
+
+            async def _run() -> tuple[str, float, bool, int | None]:
+                session = proxy_mod._ChildMCPSession([sys.executable, script, "8192", "hang_unterminated"])
+                await session.start(timeout=15.0)
+                t0 = _time.monotonic()
+                err = ""
+                try:
+                    await session.request("tools/call", {"name": "x"}, timeout=20.0)
+                except ConnectionError as exc:
+                    err = str(exc)
+                elapsed = _time.monotonic() - t0
+                assert session.proc is not None
+                try:
+                    await asyncio.wait_for(session.proc.wait(), timeout=10.0)
+                except asyncio.TimeoutError:
+                    pass
+                alive = session.is_alive()
+                code = session.proc.returncode
+                # A follow-up request must fail immediately instead of hanging until timeout
+                with self.assertRaises(ConnectionError):
+                    await session.request("tools/call", {"name": "x"}, timeout=20.0)
+                await session.close()
+                return err, elapsed, alive, code
+
+            with mock.patch.object(proxy_mod, "_MAX_LINE_BYTES", 1024):
+                err, elapsed, alive, code = asyncio.run(_run())
+            self.assertIn("exceeded", err)
+            self.assertLess(elapsed, 10.0)
+            self.assertFalse(alive)
+            self.assertIsNotNone(code, "child process must be terminated once the reader is dead")
+
+    def test_failed_tool_discovery_is_retried_after_cooldown(self) -> None:
+        import asyncio
+
+        with tempfile.TemporaryDirectory() as tmp:
+            good_script = self._write_child(tmp)
+            proxy = PlaywrightMCPProxy(
+                command_override=[sys.executable, "-c", "import sys; sys.exit(3)"],
+                cache_path=Path(tmp) / "tools_cache.json",
+                discovery_timeout=5.0,
+            )
+
+            async def _run() -> tuple[list[Any], list[Any], list[Any]]:
+                first = await proxy.get_tools()
+                # Inside the cooldown window: no re-spawn, still empty even if the command is now healthy
+                proxy._command_override = [sys.executable, good_script]
+                during_cooldown = await proxy.get_tools()
+                proxy._discovery_retry_cooldown = 0.0
+                after_cooldown = await proxy.get_tools()
+                return first, during_cooldown, after_cooldown
+
+            first, during, after = asyncio.run(_run())
+            self.assertEqual(first, [])
+            self.assertEqual(during, [])
+            self.assertEqual([t["name"] for t in after], ["browser_take_screenshot"])
+            self.assertIn("account", after[0]["inputSchema"]["required"])
+            self.assertTrue(proxy.is_proxied_tool("browser_take_screenshot"))
+
+
+class TestProxyCredentialRedaction(unittest.TestCase):
+    def test_redact_proxy_url_variants(self) -> None:
+        from hub.mcp_server import redact_proxy_url
+
+        cases = {
+            "http://user:secret@10.0.0.1:8080": "http://***@10.0.0.1:8080",
+            "socks5://alice:p%40ss@proxy.local:1080": "socks5://***@proxy.local:1080",
+            "http://token@host:3128": "http://***@host:3128",
+            "user:secret@127.0.0.1:7890": "***@127.0.0.1:7890",
+            "http://127.0.0.1:7890": "http://127.0.0.1:7890",
+            "direct": "direct",
+            "": "",
+            "已启动独立浏览器窗口（代理: http://u:pw@1.2.3.4:80）": "已启动独立浏览器窗口（代理: http://***@1.2.3.4:80）",
+        }
+        for raw, expected in cases.items():
+            self.assertEqual(redact_proxy_url(raw), expected, msg=raw)
+        self.assertEqual(redact_proxy_url(None), "")
+
+    def test_mcp_and_cli_outputs_never_leak_proxy_credentials(self) -> None:
+        import argparse
+        from contextlib import redirect_stdout
+
+        import hub.cli as cli_mod
+
+        secret = "S3cretProxyPass"
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            acc = store.create_account(
+                {"label": "ProxyAcc", "email": "proxy@example.com", "proxy_url": f"http://bob:{secret}@10.1.2.3:8080"}
+            )
+            launcher = _FakeLauncher(store)
+            mcp = MCPServer(store=store, launcher=launcher, enable_proxy=False)
+
+            listed = mcp.call_tool("list_accounts", {})
+            opened = mcp.call_tool("open_account", {"account": acc["id"]})
+            blob = json.dumps([listed, opened], ensure_ascii=False)
+            self.assertNotIn(secret, blob)
+            self.assertNotIn("bob:", blob)
+            self.assertEqual(listed["accounts"][0]["proxy"], "http://***@10.1.2.3:8080")
+            self.assertEqual(opened["proxy"], "http://***@10.1.2.3:8080")
+
+            for as_json in (True, False):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = cli_mod._cmd_ls(argparse.Namespace(json=as_json), store, launcher)  # type: ignore[arg-type]
+                self.assertEqual(rc, 0)
+                self.assertNotIn(secret, buf.getvalue())
+                self.assertIn("***@10.1.2.3:8080", buf.getvalue())
 
 
 class TestPackagingAndReleaseWorkflow(unittest.TestCase):
@@ -780,7 +993,7 @@ class TestP0P1Hardening(unittest.TestCase):
                     req = urllib.request.Request(
                         f"http://127.0.0.1:{port}/api/clipboard",
                         data=json.dumps({"text": "hello-webview2-中文"}).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", "X-Handoff-Token": srv.api_token},
                         method="POST",
                     )
                     with urllib.request.urlopen(req) as resp:
@@ -792,7 +1005,7 @@ class TestP0P1Hardening(unittest.TestCase):
                     bad_req = urllib.request.Request(
                         f"http://127.0.0.1:{port}/api/clipboard",
                         data=json.dumps({"text": ""}).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
+                        headers={"Content-Type": "application/json", "X-Handoff-Token": srv.api_token},
                         method="POST",
                     )
                     with self.assertRaises(urllib.error.HTTPError) as ctx:

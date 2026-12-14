@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 from typing import Any, TextIO
@@ -29,6 +30,25 @@ SERVER_INFO = {
 }
 
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+_URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)[^/\s@]+@")
+
+
+def redact_proxy_url(value: Any) -> str:
+    """Mask `user:pass@` credentials in a proxy URL (or any text embedding URLs) as `***@`.
+
+    Proxy credentials must never reach MCP output (LLM context) or CLI listings.
+    """
+    text = "" if value is None else str(value)
+    if not text or "@" not in text:
+        return text
+    redacted = _URL_USERINFO_RE.sub(r"\1***@", text)
+    if redacted == text and "://" not in text:
+        stripped = text.strip()
+        if stripped and not any(ch.isspace() for ch in stripped):
+            # Scheme-less form such as `user:pass@host:port`
+            return "***@" + stripped.rsplit("@", 1)[1]
+    return redacted
 
 TOOLS_SPEC: list[dict[str, Any]] = [
     {
@@ -353,7 +373,7 @@ class MCPServer:
         items = []
         for acc in accounts:
             cport = cdp_ports.get(acc["id"])
-            proxy = self.launcher._resolve_proxy(acc) or "direct"
+            proxy = redact_proxy_url(self.launcher._resolve_proxy(acc) or "direct")
             pbs = self.playbooks.list_for_account(acc["id"], account_url=acc.get("app_url", ""))
             items.append(
                 {
@@ -390,8 +410,8 @@ class MCPServer:
             "cdp_http": res.get("cdp_http") or "",
             "cdp_ws": res.get("cdp_ws") or "",
             "cdp_port": res.get("cdp_port"),
-            "proxy": res.get("proxy") or "",
-            "message": res.get("message") or "",
+            "proxy": redact_proxy_url(res.get("proxy") or ""),
+            "message": redact_proxy_url(res.get("message") or ""),
             "available_playbooks": [
                 {"name": p["name"], "description": p["description"], "status": p["status"]}
                 for p in pbs

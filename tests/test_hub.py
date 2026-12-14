@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
+import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 import hub.cli as cli_mod
 import hub.importer as importer_mod
@@ -27,6 +33,25 @@ from hub.launcher import BrowserLauncher, build_agent_snippets, detect_browsers
 from hub.server import create_server
 from hub.store import VaultStore
 from hub.totp import generate_totp, normalize_totp_secret
+
+
+def _api_req(
+    base: str,
+    path: str,
+    token: str,
+    *,
+    method: str = "GET",
+    payload: Any = None,
+    extra_headers: dict[str, str] | None = None,
+) -> urllib.request.Request:
+    headers: dict[str, str] = {"X-Handoff-Token": token}
+    data: bytes | None = None
+    if payload is not None:
+        data = payload if isinstance(payload, (bytes, bytearray)) else json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    if extra_headers:
+        headers.update(extra_headers)
+    return urllib.request.Request(f"{base}{path}", data=data, headers=headers, method=method)
 
 
 def test_dpapi_and_portable() -> None:
@@ -66,11 +91,15 @@ def test_store_and_http_api() -> None:
         t.start()
         try:
             base = f"http://127.0.0.1:{port}"
+            tok = server.api_token
 
             # 1. Create account via API
-            req = urllib.request.Request(
-                f"{base}/api/accounts",
-                data=json.dumps({
+            req = _api_req(
+                base,
+                "/api/accounts",
+                tok,
+                method="POST",
+                payload={
                     "label": "测试主号",
                     "email": "demo@gmail.com",
                     "tier": "hot",
@@ -79,9 +108,7 @@ def test_store_and_http_api() -> None:
                     "totp_secret": "JBSWY3DPEHPK3PXP",
                     "backup_codes": "12345678\n87654321",
                     "extra_keys": "GEMINI_API_KEY=abc",
-                }).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
+                },
             )
             with urllib.request.urlopen(req) as resp:
                 created = json.loads(resp.read().decode("utf-8"))
@@ -91,19 +118,19 @@ def test_store_and_http_api() -> None:
             acc_id = created["id"]
 
             # 2. Check /api/state
-            with urllib.request.urlopen(f"{base}/api/state") as resp:
+            with urllib.request.urlopen(_api_req(base, "/api/state", tok)) as resp:
                 st = json.loads(resp.read().decode("utf-8"))
             assert len(st["accounts"]) == 1
             assert st["accounts"][0]["id"] == acc_id
 
             # 3. Check secrets endpoint
-            with urllib.request.urlopen(f"{base}/api/accounts/{acc_id}/secrets") as resp:
+            with urllib.request.urlopen(_api_req(base, f"/api/accounts/{acc_id}/secrets", tok)) as resp:
                 sec = json.loads(resp.read().decode("utf-8"))
             assert sec["password"] == "my-secret-password"
             assert len(sec["totp"]["code"]) == 6
 
             # 4. Check FlClash rules
-            with urllib.request.urlopen(f"{base}/api/flclash/rules") as resp:
+            with urllib.request.urlopen(_api_req(base, "/api/flclash/rules", tok)) as resp:
                 rules = json.loads(resp.read().decode("utf-8"))
             assert "DOMAIN-SUFFIX,accounts.google.com" in rules["js"]
             assert "DOMAIN-SUFFIX,google.com" in rules["yaml"]
@@ -117,30 +144,21 @@ def test_store_and_http_api() -> None:
             assert accs2[0]["email"] == "demo@gmail.com"
             assert store2.get_account_secrets(accs2[0]["id"])["password"] == "my-secret-password"
 
-            # 6. Check homepage HTML loads
+            # 6. Check homepage HTML loads and injects handoff-token meta
             with urllib.request.urlopen(f"{base}/") as resp:
                 html = resp.read().decode("utf-8")
                 assert "text/html" in resp.headers.get("Content-Type", "")
             assert "Handoff" in html
+            assert f'name="handoff-token" content="{tok}"' in html
 
             # 7. Check POST /api/accounts/<id>/stop (when not running)
-            stop_req = urllib.request.Request(
-                f"{base}/api/accounts/{acc_id}/stop",
-                data=b"{}",
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            stop_req = _api_req(base, f"/api/accounts/{acc_id}/stop", tok, method="POST", payload=b"{}")
             with urllib.request.urlopen(stop_req) as resp:
                 stop_res = json.loads(resp.read().decode("utf-8"))
             assert stop_res == {"ok": True, "stopped": False, "account_id": acc_id}
 
             # 8. Check POST /api/accounts/<missing>/stop returns 400
-            bad_stop_req = urllib.request.Request(
-                f"{base}/api/accounts/nonexistent123/stop",
-                data=b"{}",
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            bad_stop_req = _api_req(base, "/api/accounts/nonexistent123/stop", tok, method="POST", payload=b"{}")
             try:
                 urllib.request.urlopen(bad_stop_req)
                 raise AssertionError("Expected 400 for missing account stop")
@@ -221,6 +239,7 @@ def test_official_login_detect_finish_and_cancel() -> None:
         t.start()
         try:
             base = f"http://127.0.0.1:{port}"
+            tok = server.api_token
 
             # Case 1: Preferences detection
             p1 = "profprefs001"
@@ -230,7 +249,7 @@ def test_official_login_detect_finish_and_cancel() -> None:
                 json.dumps({"account_info": [{"email": "prefs.user@gmail.com", "full_name": "Prefs User"}]}),
                 encoding="utf-8",
             )
-            with urllib.request.urlopen(f"{base}/api/official-login/poll/{p1}") as resp:
+            with urllib.request.urlopen(_api_req(base, f"/api/official-login/poll/{p1}", tok)) as resp:
                 poll1 = json.loads(resp.read().decode("utf-8"))
             assert poll1["detected"] is True
             assert poll1["email"] == "prefs.user@gmail.com"
@@ -249,7 +268,7 @@ def test_official_login_detect_finish_and_cancel() -> None:
             )
             conn.commit()
             conn.close()
-            with urllib.request.urlopen(f"{base}/api/official-login/poll/{p2}") as resp:
+            with urllib.request.urlopen(_api_req(base, f"/api/official-login/poll/{p2}", tok)) as resp:
                 poll2 = json.loads(resp.read().decode("utf-8"))
             assert poll2["detected"] is True
             assert poll2["email"] == "alice.work@gmail.com"
@@ -267,19 +286,14 @@ def test_official_login_detect_finish_and_cancel() -> None:
             )
             conn.commit()
             conn.close()
-            with urllib.request.urlopen(f"{base}/api/official-login/poll/{p3}") as resp:
+            with urllib.request.urlopen(_api_req(base, f"/api/official-login/poll/{p3}", tok)) as resp:
                 poll3 = json.loads(resp.read().decode("utf-8"))
             assert poll3["detected"] is True
             assert poll3["email"] == "bob.dev@gmail.com"
             assert poll3["has_session"] is True
 
             # Finish official login for p1 -> creates account (201)
-            fin_req = urllib.request.Request(
-                f"{base}/api/official-login/finish",
-                data=json.dumps({"profile_id": p1, "browser": "edge"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            fin_req = _api_req(base, "/api/official-login/finish", tok, method="POST", payload={"profile_id": p1, "browser": "edge"})
             with urllib.request.urlopen(fin_req) as resp:
                 assert resp.status == 201
                 acc1 = json.loads(resp.read().decode("utf-8"))
@@ -288,36 +302,21 @@ def test_official_login_detect_finish_and_cancel() -> None:
             assert acc1["label"] == "Prefs User"
 
             # Repeat finish is idempotent (200)
-            fin_req2 = urllib.request.Request(
-                f"{base}/api/official-login/finish",
-                data=json.dumps({"profile_id": p1}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            fin_req2 = _api_req(base, "/api/official-login/finish", tok, method="POST", payload={"profile_id": p1})
             with urllib.request.urlopen(fin_req2) as resp:
                 assert resp.status == 200
                 acc1_again = json.loads(resp.read().decode("utf-8"))
             assert acc1_again["id"] == p1
 
             # Cancel unsaved profile p2 -> removes profile directory
-            cancel_req = urllib.request.Request(
-                f"{base}/api/official-login/cancel",
-                data=json.dumps({"profile_id": p2}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            cancel_req = _api_req(base, "/api/official-login/cancel", tok, method="POST", payload={"profile_id": p2})
             with urllib.request.urlopen(cancel_req) as resp:
                 cancel_res = json.loads(resp.read().decode("utf-8"))
             assert cancel_res["ok"] is True
             assert not (fake_profiles / p2).exists()
 
             # Cancel already-saved profile p1 -> must NOT delete saved profile dir
-            cancel_saved_req = urllib.request.Request(
-                f"{base}/api/official-login/cancel",
-                data=json.dumps({"profile_id": p1}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            cancel_saved_req = _api_req(base, "/api/official-login/cancel", tok, method="POST", payload={"profile_id": p1})
             with urllib.request.urlopen(cancel_saved_req) as resp:
                 assert json.loads(resp.read().decode("utf-8"))["ok"] is True
             assert (fake_profiles / p1).exists()
@@ -382,12 +381,8 @@ def test_cdp_snippets_and_endpoint_and_cli() -> None:
         t.start()
         try:
             base = f"http://127.0.0.1:{port}"
-            req = urllib.request.Request(
-                f"{base}/api/accounts/{acc['id']}/cdp",
-                data=b"{}",
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            tok = server.api_token
+            req = _api_req(base, f"/api/accounts/{acc['id']}/cdp", tok, method="POST", payload=b"{}")
             with urllib.request.urlopen(req) as resp:
                 assert resp.status == 200
                 cdp_res = json.loads(resp.read().decode("utf-8"))
@@ -402,14 +397,14 @@ def test_cdp_snippets_and_endpoint_and_cli() -> None:
                 "playwright_py",
             }
 
-            with urllib.request.urlopen(f"{base}/api/state") as resp:
+            with urllib.request.urlopen(_api_req(base, "/api/state", tok)) as resp:
                 st = json.loads(resp.read().decode("utf-8"))
             assert st["accounts"][0]["cdp_port"] == 19234
             assert st["accounts"][0]["cdp_http"] == "http://127.0.0.1:19234"
         finally:
             server.shutdown()
 
-    # 3. Test ghub CLI parser & subcommands
+    # 3. Test ghub CLI parser & subcommands (isolated from real data/vault.db)
     parser = cli_mod.build_parser()
     assert parser.parse_args(["ls"]).command == "ls"
     assert parser.parse_args(["up", "demo", "--cdp"]).cdp is True
@@ -420,17 +415,20 @@ def test_cdp_snippets_and_endpoint_and_cli() -> None:
     import io
     from contextlib import redirect_stdout
 
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        rc = cli_mod.main(["proxy", "flclash", "--format", "yaml"])
-    assert rc == 0
-    assert "DOMAIN-SUFFIX,accounts.google.com" in buf.getvalue()
+    with tempfile.TemporaryDirectory() as cli_tmp:
+        iso_db = Path(cli_tmp) / "cli_vault.db"
+        with mock.patch.object(cli_mod, "VaultStore", lambda: VaultStore(db_path=iso_db)):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_mod.main(["proxy", "flclash", "--format", "yaml"])
+            assert rc == 0
+            assert "DOMAIN-SUFFIX,accounts.google.com" in buf.getvalue()
 
-    buf2 = io.StringIO()
-    with redirect_stdout(buf2):
-        rc2 = cli_mod.main(["ls", "--json"])
-    assert rc2 == 0
-    assert isinstance(json.loads(buf2.getvalue()), list)
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                rc2 = cli_mod.main(["ls", "--json"])
+            assert rc2 == 0
+            assert json.loads(buf2.getvalue()) == []
 
 
 def test_local_profile_scanner_and_cloner() -> None:
@@ -474,6 +472,8 @@ def test_local_profile_scanner_and_cloner() -> None:
         (edge_def / "Login Data").write_bytes(b"SENSITIVE_PASSWORDS")
         (edge_def / "Login Data For Account").write_bytes(b"SENSITIVE_ACCOUNT_PW")
         (edge_def / "Web Data").write_bytes(b"SENSITIVE_CARDS")
+        (edge_def / "Account Web Data").write_bytes(b"SENSITIVE_ACCOUNT_AUTOFILL")
+        (edge_def / "Account Web Data-journal").write_bytes(b"SENSITIVE_ACCOUNT_JOURNAL")
 
         fake_dirs = {"edge": fake_edge, "chrome": fake_chrome}
         scanned = importer_mod.scan_local_browser_profiles(user_data_dirs=fake_dirs, check_running=False)
@@ -518,6 +518,8 @@ def test_local_profile_scanner_and_cloner() -> None:
             assert not (dst_root / "Default" / "Login Data").exists()
             assert not (dst_root / "Default" / "Login Data For Account").exists()
             assert not (dst_root / "Default" / "Web Data").exists()
+            assert not (dst_root / "Default" / "Account Web Data").exists()
+            assert not (dst_root / "Default" / "Account Web Data-journal").exists()
 
             # Path traversal must raise ValueError
             try:
@@ -560,7 +562,7 @@ def test_oauth_router_matching_state_and_cli() -> None:
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state") as resp:
+            with urllib.request.urlopen(_api_req(f"http://127.0.0.1:{port}", "/api/state", server.api_token)) as resp:
                 st = json.loads(resp.read().decode("utf-8"))
             assert isinstance(st["router_registered"], bool)
             assert st["settings"]["router_fallback_browser"] == "edge"
@@ -568,17 +570,20 @@ def test_oauth_router_matching_state_and_cli() -> None:
         finally:
             server.shutdown()
 
-    # Verify ghub router --status CLI (read-only, does not modify HKCU)
+    # Verify ghub router --status CLI (read-only, isolated from repo data/vault.db)
     import io
     from contextlib import redirect_stdout
 
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        rc = cli_mod.main(["router", "--status"])
-    assert rc == 0
-    out = buf.getvalue()
-    assert "Router registered (HKCU):" in out
-    assert "Fallback browser:" in out
+    with tempfile.TemporaryDirectory() as cli_tmp:
+        iso_db = Path(cli_tmp) / "router_vault.db"
+        with mock.patch.object(cli_mod, "VaultStore", lambda: VaultStore(db_path=iso_db)):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_mod.main(["router", "--status"])
+            assert rc == 0
+            out = buf.getvalue()
+            assert "Router registered (HKCU):" in out
+            assert "Fallback browser:" in out
 
 
 def test_native_webview_and_window_show_endpoint() -> None:
@@ -600,12 +605,7 @@ def test_native_webview_and_window_show_endpoint() -> None:
         t = threading.Thread(target=server.serve_forever, daemon=True)
         t.start()
         try:
-            req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/window/show",
-                data=b"{}",
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            req = _api_req(f"http://127.0.0.1:{port}", "/api/window/show", server.api_token, method="POST", payload=b"{}")
             with urllib.request.urlopen(req) as resp:
                 assert resp.status == 200
                 data = json.loads(resp.read().decode("utf-8"))
@@ -637,20 +637,16 @@ def test_multiport_flclash_and_cloud_folder_sync() -> None:
         t.start()
         try:
             base = f"http://127.0.0.1:{port}"
+            tok = server.api_token
 
             # 2. GET /api/flclash/rules includes multiport fields
-            with urllib.request.urlopen(f"{base}/api/flclash/rules") as resp:
+            with urllib.request.urlopen(_api_req(base, "/api/flclash/rules", tok)) as resp:
                 rules = json.loads(resp.read().decode("utf-8"))
             assert "multiport_js" in rules and "multiport_yaml" in rules
             assert len(rules["assignments"]) == 2
 
             # 3. POST /api/flclash/assign-ports updates accounts' proxy_url
-            req = urllib.request.Request(
-                f"{base}/api/flclash/assign-ports",
-                data=json.dumps({"base_port": 17890}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            req = _api_req(base, "/api/flclash/assign-ports", tok, method="POST", payload={"base_port": 17890})
             with urllib.request.urlopen(req) as resp:
                 ap_res = json.loads(resp.read().decode("utf-8"))
             assert ap_res["ok"] is True
@@ -658,15 +654,16 @@ def test_multiport_flclash_and_cloud_folder_sync() -> None:
             assert store.get_account(a2["id"])["proxy_url"] == "http://127.0.0.1:17892"
 
             # 4. Cloud-folder sync config + push + auto-push + pull into fresh store
-            cfg_req = urllib.request.Request(
-                f"{base}/api/sync/config",
-                data=json.dumps({
+            cfg_req = _api_req(
+                base,
+                "/api/sync/config",
+                tok,
+                method="POST",
+                payload={
                     "sync_folder": str(sync_dir),
                     "sync_auto": True,
                     "passphrase": "CloudSyncPass123",
-                }).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
+                },
             )
             with urllib.request.urlopen(cfg_req) as resp:
                 cfg_res = json.loads(resp.read().decode("utf-8"))
@@ -675,29 +672,25 @@ def test_multiport_flclash_and_cloud_folder_sync() -> None:
             assert cfg_res["sync_has_passphrase"] is True
 
             # Verify sync_passphrase_enc is NEVER exposed in /api/state
-            with urllib.request.urlopen(f"{base}/api/state") as resp:
+            with urllib.request.urlopen(_api_req(base, "/api/state", tok)) as resp:
                 st = json.loads(resp.read().decode("utf-8"))
             assert st["sync_configured"] is True
             assert "sync_passphrase_enc" not in st["settings"]
 
             # Push to sync folder
-            push_req = urllib.request.Request(
-                f"{base}/api/sync/push",
-                data=b"{}",
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            push_req = _api_req(base, "/api/sync/push", tok, method="POST", payload=b"{}")
             with urllib.request.urlopen(push_req) as resp:
                 push_res = json.loads(resp.read().decode("utf-8"))
             assert push_res["ok"] is True
             assert (sync_dir / "vault_sync.ghub").exists()
 
             # Auto-push when creating a 3rd account via API
-            add_req = urllib.request.Request(
-                f"{base}/api/accounts",
-                data=json.dumps({"label": "欧区号", "email": "eu@gmail.com", "password": "pw3"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+            add_req = _api_req(
+                base,
+                "/api/accounts",
+                tok,
                 method="POST",
+                payload={"label": "欧区号", "email": "eu@gmail.com", "password": "pw3"},
             )
             with urllib.request.urlopen(add_req) as resp:
                 assert resp.status == 201
@@ -766,18 +759,20 @@ def test_pinned_tags_migration_pin_endpoint_and_portable() -> None:
         t.start()
         try:
             base = f"http://127.0.0.1:{port}"
+            tok = server.api_token
 
             # 2. POST /api/accounts with pinned & noisy tags -> normalized
-            create_req = urllib.request.Request(
-                f"{base}/api/accounts",
-                data=json.dumps({
+            create_req = _api_req(
+                base,
+                "/api/accounts",
+                tok,
+                method="POST",
+                payload={
                     "label": "DevMain",
                     "email": "dev@github.com",
                     "pinned": True,
                     "tags": ["  工作 ", "AI", "", "工作", "开发  "],
-                }).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
+                },
             )
             with urllib.request.urlopen(create_req) as resp:
                 assert resp.status == 201
@@ -787,11 +782,12 @@ def test_pinned_tags_migration_pin_endpoint_and_portable() -> None:
             acc_id = acc["id"]
 
             # 3. PUT /api/accounts/<id> updating tags & pinned
-            put_req = urllib.request.Request(
-                f"{base}/api/accounts/{acc_id}",
-                data=json.dumps({"tags": ["Google", "AI", "Google"], "pinned": False}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+            put_req = _api_req(
+                base,
+                f"/api/accounts/{acc_id}",
+                tok,
                 method="PUT",
+                payload={"tags": ["Google", "AI", "Google"], "pinned": False},
             )
             with urllib.request.urlopen(put_req) as resp:
                 updated = json.loads(resp.read().decode("utf-8"))
@@ -799,32 +795,17 @@ def test_pinned_tags_migration_pin_endpoint_and_portable() -> None:
             assert updated["tags"] == ["Google", "AI"]
 
             # 4. POST /api/accounts/<id>/pin (no body -> toggle False -> True -> False)
-            pin_toggle1 = urllib.request.Request(
-                f"{base}/api/accounts/{acc_id}/pin",
-                data=b"{}",
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            pin_toggle1 = _api_req(base, f"/api/accounts/{acc_id}/pin", tok, method="POST", payload=b"{}")
             with urllib.request.urlopen(pin_toggle1) as resp:
                 p1 = json.loads(resp.read().decode("utf-8"))
             assert p1["pinned"] is True
 
-            pin_explicit = urllib.request.Request(
-                f"{base}/api/accounts/{acc_id}/pin",
-                data=json.dumps({"pinned": False}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            pin_explicit = _api_req(base, f"/api/accounts/{acc_id}/pin", tok, method="POST", payload={"pinned": False})
             with urllib.request.urlopen(pin_explicit) as resp:
                 p2 = json.loads(resp.read().decode("utf-8"))
             assert p2["pinned"] is False
 
-            pin_explicit_true = urllib.request.Request(
-                f"{base}/api/accounts/{acc_id}/pin",
-                data=json.dumps({"pinned": True}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
+            pin_explicit_true = _api_req(base, f"/api/accounts/{acc_id}/pin", tok, method="POST", payload={"pinned": True})
             with urllib.request.urlopen(pin_explicit_true) as resp:
                 p3 = json.loads(resp.read().decode("utf-8"))
             assert p3["pinned"] is True
@@ -859,17 +840,211 @@ def test_pinned_tags_migration_pin_endpoint_and_portable() -> None:
             server.shutdown()
 
 
+def test_security_hardening_regressions() -> None:
+    """Regressions for P0/P1 hardening: API auth/Host/Origin/Content-Type, URL/PS injection, clear-cache, HANDOFF_DATA_DIR."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        store = VaultStore(db_path=tmp_path / "vault.db")
+        launcher = BrowserLauncher(store)
+        server = create_server(store, launcher, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        tok = server.api_token
+        assert isinstance(tok, str) and len(tok) >= 32
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+
+            # 1. GET / and /index.html inject handoff-token meta + no-store
+            for page in ("/", "/index.html"):
+                with urllib.request.urlopen(f"{base}{page}") as resp:
+                    assert resp.status == 200
+                    assert "no-store" in (resp.headers.get("Cache-Control") or "")
+                    body = resp.read().decode("utf-8")
+                    assert f'name="handoff-token" content="{tok}"' in body
+
+            # 2. Missing or wrong X-Handoff-Token -> 403
+            for bad_headers in ({}, {"X-Handoff-Token": "wrong-token"}):
+                req = urllib.request.Request(f"{base}/api/state", headers=bad_headers)
+                try:
+                    urllib.request.urlopen(req)
+                    raise AssertionError(f"Expected 403 for headers {bad_headers}")
+                except urllib.error.HTTPError as err:
+                    assert err.code == 403
+
+            # 3. Bad Host (DNS rebinding) -> 403
+            bad_host_req = urllib.request.Request(
+                f"{base}/api/state",
+                headers={"Host": f"evil.example:{port}", "X-Handoff-Token": tok},
+            )
+            try:
+                urllib.request.urlopen(bad_host_req)
+                raise AssertionError("Expected 403 for non-loopback Host header")
+            except urllib.error.HTTPError as err:
+                assert err.code == 403
+
+            # 4. Bad Origin -> 403; matching Origin -> 200
+            bad_origin_req = _api_req(base, "/api/state", tok, extra_headers={"Origin": "https://evil.example"})
+            try:
+                urllib.request.urlopen(bad_origin_req)
+                raise AssertionError("Expected 403 for cross-origin request")
+            except urllib.error.HTTPError as err:
+                assert err.code == 403
+
+            good_origin_req = _api_req(base, "/api/state", tok, extra_headers={"Origin": f"http://127.0.0.1:{port}"})
+            with urllib.request.urlopen(good_origin_req) as resp:
+                assert resp.status == 200
+
+            # 5. Non-JSON Content-Type on POST with body -> 415
+            bad_ct_req = urllib.request.Request(
+                f"{base}/api/accounts",
+                data=b'{"label":"x","email":"x@y.com"}',
+                headers={"X-Handoff-Token": tok, "Content-Type": "text/plain"},
+                method="POST",
+            )
+            try:
+                urllib.request.urlopen(bad_ct_req)
+                raise AssertionError("Expected 415 for non-JSON Content-Type")
+            except urllib.error.HTTPError as err:
+                assert err.code == 415
+
+            # 6. /api/settings validation + internal key protection
+            for bad_settings in (
+                {"flclash_port": "0"},
+                {"flclash_port": "70000"},
+                {"flclash_port": "not-a-port"},
+                {"clipboard_clear_sec": "-1"},
+                {"clipboard_clear_sec": "abc"},
+            ):
+                bad_set_req = _api_req(base, "/api/settings", tok, method="POST", payload=bad_settings)
+                try:
+                    urllib.request.urlopen(bad_set_req)
+                    raise AssertionError(f"Expected 400 for invalid settings {bad_settings}")
+                except urllib.error.HTTPError as err:
+                    assert err.code == 400
+
+            # Attempt to write internal sync_passphrase_enc via /api/settings must be ignored
+            sneaky_req = _api_req(
+                base,
+                "/api/settings",
+                tok,
+                method="POST",
+                payload={"flclash_port": "7891", "sync_passphrase_enc": "INJECTED"},
+            )
+            with urllib.request.urlopen(sneaky_req) as resp:
+                res_set = json.loads(resp.read().decode("utf-8"))
+            assert res_set["flclash_port"] == "7891"
+            assert "sync_passphrase_enc" not in res_set
+            assert store.get_settings().get("sync_passphrase_enc", "") == ""
+        finally:
+            server.shutdown()
+
+        # 7. Portable export/import excludes machine-bound sync keys
+        store.update_settings(
+            {
+                "sync_folder": str(tmp_path / "sync"),
+                "sync_passphrase_enc": "LOCAL_DPAPI_BLOB",
+                "sync_last_at": "123456",
+                "flclash_port": "7891",
+            }
+        )
+        bundle = store.export_portable("PortPass123")
+        raw_payload = decrypt_portable_bundle(bundle, "PortPass123")
+        for key in ("sync_passphrase_enc", "sync_folder", "sync_last_at"):
+            assert key not in raw_payload["settings"]
+
+        # 8. Chromium URL argument injection rejection
+        for bad_url in (
+            "--remote-debugging-port=9222",
+            "-incognito",
+            "javascript:alert(1)",
+            "file:///C:/Windows/win.ini",
+            "https://example.com\r\n--evil",
+        ):
+            try:
+                launcher_mod.validate_browser_url(bad_url)
+                raise AssertionError(f"Expected ValueError for URL {bad_url!r}")
+            except ValueError:
+                pass
+        assert launcher_mod.validate_browser_url("https://example.com/a") == "https://example.com/a"
+        assert launcher_mod.validate_browser_url("about:blank") == "about:blank"
+        assert launcher_mod.validate_browser_url("mail.google.com") == "https://mail.google.com"
+
+        # 9. PowerShell single-quote escaping
+        evil_email = "a'; Start-Process calc.exe; #\r\n"
+        quoted = launcher_mod.ps_quote(evil_email)
+        assert "\r" not in quoted and "\n" not in quoted
+        assert quoted.startswith("'") and quoted.endswith("'")
+        assert "''" in quoted
+        ps_script = launcher_mod.build_shortcut_ps_script(
+            lnk_path=r"C:\Temp\a'b.lnk",
+            target_path=r"C:\Program Files\Edge\msedge.exe",
+            description=f"Account ({evil_email})",
+        )
+        assert "\r" not in ps_script and "\n" not in ps_script
+        assert f"$s.Description = {launcher_mod.ps_quote(f'Account ({evil_email})')}; $s.Save()" in ps_script
+        assert "$ws.CreateShortcut('C:\\Temp\\a''b.lnk')" in ps_script
+
+        # 10. clear_profile_cache path traversal rejection
+        for bad_id in ("../outside", "..\\outside", "a/b", ""):
+            try:
+                launcher.clear_profile_cache(bad_id)
+                raise AssertionError(f"Expected ValueError for clear_profile_cache({bad_id!r})")
+            except ValueError:
+                pass
+
+        # 11. HANDOFF_DATA_DIR isolates CLI subprocess completely from repo data/vault.db
+        env = dict(os.environ)
+        env["HANDOFF_DATA_DIR"] = str(tmp_path / "iso_data")
+        proc = subprocess.run(
+            [sys.executable, "-m", "hub.cli", "ls", "--json"],
+            capture_output=True,
+            text=True,
+            cwd=str(Path(__file__).resolve().parent.parent),
+            env=env,
+            timeout=15,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert json.loads(proc.stdout) == []
+        assert (tmp_path / "iso_data" / "vault.db").exists()
+
+
+_ALL_TESTS = (
+    test_dpapi_and_portable,
+    test_totp,
+    test_browsers_and_flclash_gen,
+    test_store_and_http_api,
+    test_static_asset_serving_and_traversal,
+    test_official_login_detect_finish_and_cancel,
+    test_cdp_snippets_and_endpoint_and_cli,
+    test_local_profile_scanner_and_cloner,
+    test_oauth_router_matching_state_and_cli,
+    test_native_webview_and_window_show_endpoint,
+    test_multiport_flclash_and_cloud_folder_sync,
+    test_pinned_tags_migration_pin_endpoint_and_portable,
+    test_security_hardening_regressions,
+)
+
+
+class TestHubSuite(unittest.TestCase):
+    """unittest adapter so `python -m unittest discover` (CI) actually runs every test above."""
+
+
+def _bind_test(fn):  # type: ignore[no-untyped-def]
+    def _method(self: unittest.TestCase) -> None:
+        fn()
+
+    _method.__name__ = fn.__name__
+    _method.__doc__ = fn.__doc__
+    return _method
+
+
+for _fn in _ALL_TESTS:
+    setattr(TestHubSuite, _fn.__name__, _bind_test(_fn))
+del _fn
+
+
 if __name__ == "__main__":
-    test_dpapi_and_portable()
-    test_totp()
-    test_browsers_and_flclash_gen()
-    test_store_and_http_api()
-    test_static_asset_serving_and_traversal()
-    test_official_login_detect_finish_and_cancel()
-    test_cdp_snippets_and_endpoint_and_cli()
-    test_local_profile_scanner_and_cloner()
-    test_oauth_router_matching_state_and_cli()
-    test_native_webview_and_window_show_endpoint()
-    test_multiport_flclash_and_cloud_folder_sync()
-    test_pinned_tags_migration_pin_endpoint_and_portable()
+    for _test in _ALL_TESTS:
+        _test()
     print("ALL TESTS PASSED!")

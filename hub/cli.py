@@ -13,6 +13,7 @@ from typing import Any
 from hub.flclash import generate_flclash_override_js, generate_flclash_yaml_rules
 from hub.importer import clone_local_profile, scan_local_browser_profiles
 from hub.launcher import BrowserLauncher, build_agent_snippets
+from hub.mcp_server import redact_proxy_url
 from hub.router import (
     is_router_registered,
     launch_test_picker,
@@ -55,7 +56,7 @@ def _cmd_ls(args: argparse.Namespace, store: VaultStore, launcher: BrowserLaunch
     rows = []
     for acc in accounts:
         cport = cdp_ports.get(acc["id"])
-        proxy = launcher._resolve_proxy(acc) or "direct"
+        proxy = redact_proxy_url(launcher._resolve_proxy(acc) or "direct")
         rows.append(
             {
                 "id": acc["id"],
@@ -108,7 +109,7 @@ def _cmd_login(args: argparse.Namespace, store: VaultStore, launcher: BrowserLau
 
     res = launcher.start_official_login(browser=browser, proxy_url=proxy_url)
     profile_id = res["profile_id"]
-    print(f"Started pure official login ({res['browser']}, proxy: {res['proxy']}, profile: {profile_id})")
+    print(f"Started pure official login ({res['browser']}, proxy: {redact_proxy_url(res['proxy'])}, profile: {profile_id})")
     print("Complete Google Sign-In in the opened browser window.")
     print("Waiting for automatic account detection... (press Enter to save manually, Ctrl+C to cancel)")
 
@@ -160,7 +161,7 @@ def _cmd_up(args: argparse.Namespace, store: VaultStore, launcher: BrowserLaunch
     acc = _resolve_account(store, args.target)
     mode = "app" if args.app else "normal"
     res = launcher.launch(acc["id"], mode=mode, enable_cdp=bool(args.cdp))
-    print(res.get("message") or f"Launched {acc['label']} (pid={res.get('pid')})")
+    print(redact_proxy_url(res.get("message") or f"Launched {acc['label']} (pid={res.get('pid')})"))
     if res.get("cdp_http"):
         print(f"CDP HTTP: {res['cdp_http']}")
     if res.get("cdp_ws"):

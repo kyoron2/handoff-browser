@@ -47,6 +47,7 @@ _SKIP_FILE_PREFIXES = (
     "singleton",
     "login data",
     "web data",
+    "account web data",
 )
 
 
