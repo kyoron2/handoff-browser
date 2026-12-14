@@ -1176,7 +1176,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Slide-over Drawer (Single-Page Account Settings & Optional Credentials)
+     Account Editor Dialog (tabbed: credentials, basics, window, playbooks, storage)
      ------------------------------------------------------------------------ */
 
   function populateEditForm(acc) {
@@ -1266,6 +1266,8 @@
 
   function switchDrawerTab(tab) {
     drawerActiveTab = tab;
+    const panel = document.querySelector('#accountDrawer .drawer-panel');
+    if (panel) panel.dataset.activeTab = tab;
     document.querySelectorAll('[data-drawer-tab]').forEach((btn) => {
       const on = btn.dataset.drawerTab === tab;
       btn.classList.toggle('active', on);
