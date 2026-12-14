@@ -16,21 +16,37 @@
 
   const SWATCH_COLORS = ['#2563eb', '#4f46e5', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777'];
 
+  // Plain labels shown above code blocks ('@terminal' is translated at render time)
   const CDP_TAB_FILES = {
-    claude_code: 'claude-code.sh',
-    playwright_mcp: 'playwright-mcp.json',
-    chrome_devtools_mcp: 'chrome-devtools-mcp.json',
-    playwright_py: 'connect_cdp.py',
+    claude_code: '@terminal',
+    playwright_mcp: 'JSON',
+    chrome_devtools_mcp: 'JSON',
+    playwright_py: 'Python',
   };
 
   const UNIFIED_TAB_FILES = {
-    claude_code: 'claude-code.sh',
-    cursor_json: 'cursor-mcp.json',
-    antigravity_json: 'antigravity-mcp.json',
+    claude_code: '@terminal',
+    cursor_json: 'mcp.json',
+    antigravity_json: 'mcp_config.json',
     codex_toml: 'config.toml',
-    windsurf_json: 'windsurf-mcp.json',
-    generic_json: 'mcp.json',
+    windsurf_json: 'mcp_config.json',
+    generic_json: 'JSON',
   };
+
+  const UNIFIED_TOOL_NAMES = {
+    claude_code: 'Claude Code',
+    cursor_json: 'Cursor',
+    antigravity_json: 'Antigravity',
+    codex_toml: 'Codex',
+    windsurf_json: 'Windsurf',
+  };
+
+  const AGENT_SETUP_KEY = 'handoff_agent_setup_v1';
+
+  function codeLabel(name) {
+    if (!name) return '';
+    return name === '@terminal' ? t('code.terminal') : name;
+  }
 
   const DEFAULT_ROUTER_PATTERNS = [
     'accounts.google.com/o/oauth2',
@@ -76,6 +92,10 @@
   let drawerExtraVisible = false;
   let drawerBackdropMouseDown = false;
   let drawerPlaybooksCache = [];
+  let drawerActiveTab = 'creds';
+
+  // Card credential strip: brief "copied" feedback, keyed by `${id}:${field}`
+  const copiedUntil = {};
 
   // Official login state (2-phase: configure -> launch -> user-confirmed save)
   let olProfileId = null;
@@ -222,7 +242,12 @@
 
     if (copied) {
       toast(successMsg || t('toast.copied_clip'), 'success');
-      if (triggerBtn) {
+      if (triggerBtn && triggerBtn.classList.contains('code-copy-btn')) {
+        // Icon-only copy buttons: swap to a check mark instead of replacing text
+        triggerBtn.classList.add('is-copied');
+        clearTimeout(triggerBtn._copiedTimer);
+        triggerBtn._copiedTimer = setTimeout(() => triggerBtn.classList.remove('is-copied'), 1600);
+      } else if (triggerBtn) {
         const prev = triggerBtn.textContent;
         triggerBtn.textContent = t('common.copied');
         setTimeout(() => {
@@ -282,14 +307,23 @@
     const host = (state.settings.flclash_host || '').trim();
     const port = (state.settings.flclash_port || '').trim();
     const proxyConfigured = Boolean(host && port);
-    if (!proxyConfigured) {
-      $('proxyDot').className = 'status-dot';
-      $('proxyStatusText').textContent = t('sidebar.proxy_direct');
-    } else {
-      $('proxyDot').className = `status-dot ${state.flclash_online ? 'online' : 'offline'}`;
-      $('proxyStatusText').textContent = state.flclash_online
+    let proxyDotCls = 'status-dot';
+    let proxyText = t('sidebar.proxy_direct');
+    if (proxyConfigured) {
+      proxyDotCls = `status-dot ${state.flclash_online ? 'online' : 'offline'}`;
+      proxyText = state.flclash_online
         ? t('sidebar.proxy_online', { port })
         : t('sidebar.proxy_offline', { port });
+    }
+    $('proxyDot').className = proxyDotCls;
+    $('proxyStatusText').textContent = proxyText;
+    const quickDot = $('quickProxyDot');
+    if (quickDot) quickDot.className = proxyDotCls;
+    const quickText = $('quickProxyText');
+    if (quickText) {
+      quickText.textContent = proxyConfigured
+        ? `${proxyText} · ${host}:${port}`
+        : proxyText;
     }
 
     $('runningCountText').textContent = t('sidebar.running_count', { count: state.running_count || 0 });
@@ -337,6 +371,8 @@
       renderUnifiedMcpTab(unifiedMcpTab || 'claude_code');
       renderSkillTab(skillTab || 'local');
     }
+    renderAgentSetupState();
+    renderTryPrompt();
     renderAgentActiveCdp();
     renderFlclashAssignments(flclashRules.assignments || []);
 
@@ -373,6 +409,7 @@
 
   function switchView(name) {
     activeView = name;
+    closeQuickPanel();
     document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === name);
     });
@@ -385,6 +422,8 @@
 
     if (name === 'agent') {
       if (!unifiedMcpData) loadUnifiedMcp();
+      renderAgentSetupState();
+      renderTryPrompt();
       renderAgentActiveCdp();
     }
     if (name === 'settings' && !flclashRulesLoaded) {
@@ -408,7 +447,7 @@
         const col = btn.dataset.color;
         $('accColor').value = col;
         wrap.querySelectorAll('.swatch').forEach((b) => b.classList.toggle('active', b === btn));
-        if (drawerMode === 'create' || drawerMode === 'edit') {
+        if ($('accountDrawer').classList.contains('open')) {
           $('drawerAvatar').style.background = col;
         }
       });
@@ -552,6 +591,46 @@
     const defaultProxyPort = (state.settings.flclash_port || '').trim();
     const defaultProxyHost = (state.settings.flclash_host || '').trim();
 
+    const ICON_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    const nowMs = Date.now();
+    const isCopied = (id, field) => (copiedUntil[`${id}:${field}`] || 0) > nowMs;
+
+    const renderCredStrip = (a) => {
+      const rows = [];
+      if (a.has_totp && a.totp) {
+        const rem = Math.max(0, (a.totp.remaining || 0) - getElapsedSeconds());
+        const pct = Math.max(0, Math.min(100, (rem / 30) * 100));
+        const ringCls = rem <= 4 ? 'danger' : rem <= 8 ? 'warn' : '';
+        const copied = isCopied(a.id, 'totp');
+        rows.push(`
+            <div class="cred-row" data-totp-acc="${esc(a.id)}" data-totp-base="${a.totp.remaining || 0}">
+              <span class="cred-label">${esc(t('card.cred_totp'))}</span>
+              <button class="cred-value ${copied ? 'is-copied' : 'is-totp'}" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="totp" title="${esc(t('card.click_to_copy'))}">${copied ? esc(t('common.copied')) : esc(formatTotp(a.totp.code))}</button>
+              <span class="cred-meta" title="${esc(t('card.totp_remaining'))}">
+                <svg class="totp-ring" viewBox="0 0 16 16" aria-hidden="true"><circle class="totp-ring-track" cx="8" cy="8" r="6" pathLength="100"/><circle class="totp-ring-fill ${ringCls}" cx="8" cy="8" r="6" pathLength="100" style="stroke-dashoffset:${(100 - pct).toFixed(1)}"/></svg>
+                <span class="totp-sec">${rem}s</span>
+              </span>
+              <button class="cred-copy" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="totp" title="${esc(t('card.menu_copy_totp'))}" aria-label="${esc(t('card.menu_copy_totp'))}">${ICON_COPY}</button>
+            </div>`);
+      }
+      if (a.has_password) {
+        const copied = isCopied(a.id, 'password');
+        rows.push(`
+            <div class="cred-row">
+              <span class="cred-label">${esc(t('card.cred_pass'))}</span>
+              <button class="cred-value ${copied ? 'is-copied' : 'is-masked'}" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="password" title="${esc(t('card.click_to_copy'))}">${copied ? esc(t('common.copied')) : '&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;'}</button>
+              <span></span>
+              <button class="cred-copy" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="password" title="${esc(t('card.menu_copy_pass'))}" aria-label="${esc(t('card.menu_copy_pass'))}">${ICON_COPY}</button>
+            </div>`);
+      }
+      const adds = [];
+      if (!a.has_totp) adds.push(`<button class="cred-add" type="button" data-action="add-cred" data-id="${esc(a.id)}" data-field="totp">+ ${esc(t('card.cred_totp'))}</button>`);
+      if (!a.has_password) adds.push(`<button class="cred-add" type="button" data-action="add-cred" data-id="${esc(a.id)}" data-field="password">+ ${esc(t('card.cred_pass'))}</button>`);
+      const addLine = adds.length ? `<div class="cred-add-line">${adds.join('')}</div>` : '';
+      if (!rows.length) return addLine;
+      return `<div class="cred-strip">${rows.join('')}${addLine}</div>`;
+    };
+
     const renderCard = (a) => {
       const initial = esc((a.label || a.email || 'H').trim()[0].toUpperCase());
       const proxyLabel = a.proxy_url
@@ -560,29 +639,6 @@
       const browserLabel = a.browser === 'chrome' ? t('card.browser_chrome') : t('card.browser_edge');
       const menuOpen = openMenuAccId === a.id;
       const tags = Array.isArray(a.tags) ? a.tags : [];
-
-      let totpHtml = '';
-      if (a.has_totp && a.totp) {
-        const rem = Math.max(0, (a.totp.remaining || 0) - getElapsedSeconds());
-        const pct = Math.max(0, Math.min(100, (rem / 30) * 100));
-        const barCls = rem <= 4 ? 'danger' : rem <= 8 ? 'warn' : '';
-        totpHtml = `
-          <div class="totp-widget" data-totp-acc="${esc(a.id)}" data-totp-base="${a.totp.remaining || 0}">
-            <div class="totp-top">
-              <div>
-                <div class="totp-label">${esc(t('card.totp_label'))}</div>
-                <div class="totp-code">${esc(formatTotp(a.totp.code))}</div>
-              </div>
-              <div class="totp-right">
-                <span class="totp-sec">${rem}s</span>
-                <button class="btn btn-sm" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="totp">${esc(t('card.copy'))}</button>
-              </div>
-            </div>
-            <div class="totp-bar-track">
-              <div class="totp-bar-fill ${barCls}" style="width:${pct.toFixed(1)}%"></div>
-            </div>
-          </div>`;
-      }
 
       return `
         <article class="account-card ${a.pinned ? 'is-pinned' : ''} ${a.running ? 'is-running' : ''}">
@@ -595,7 +651,6 @@
               <div class="card-name-row">
                 <span class="card-name">${esc(a.label)}</span>
                 ${a.running ? `<span class="pill-tag running">${esc(t('card.running'))}</span>` : ''}
-                ${a.cdp_port ? `<span class="pill-tag cdp" title="${esc(a.cdp_http || '')}">CDP :${a.cdp_port}</span>` : ''}
               </div>
               <div class="card-email-row">
                 <span class="card-email" title="${esc(a.email)}">${esc(a.email)}</span>
@@ -606,31 +661,20 @@
             </div>
 
             <div class="card-top-actions">
+              <button class="btn btn-ghost btn-icon" type="button" title="${esc(t('card.menu_edit'))}" aria-label="${esc(t('card.menu_edit'))}" data-action="open-edit" data-id="${esc(a.id)}">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+              </button>
               <button class="btn btn-ghost btn-icon pin-btn ${a.pinned ? 'pinned' : ''}" type="button"
                 title="${esc(a.pinned ? t('card.unpin_title') : t('card.pin_title'))}"
+                aria-label="${esc(a.pinned ? t('card.unpin_title') : t('card.pin_title'))}"
                 data-action="toggle-pin" data-id="${esc(a.id)}" aria-pressed="${Boolean(a.pinned)}">
                 <svg viewBox="0 0 24 24" fill="${a.pinned ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
               </button>
               <div class="menu-anchor">
-                <button class="btn btn-ghost btn-icon" type="button" title="${esc(t('card.more_actions'))}" data-action="toggle-menu" data-id="${esc(a.id)}" aria-expanded="${menuOpen}">
+                <button class="btn btn-ghost btn-icon" type="button" title="${esc(t('card.more_actions'))}" aria-label="${esc(t('card.more_actions'))}" data-action="toggle-menu" data-id="${esc(a.id)}" aria-expanded="${menuOpen}">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
                 </button>
                 <div class="dropdown-menu ${menuOpen ? 'open' : ''}">
-                  <button class="menu-item" type="button" data-action="open-edit" data-id="${esc(a.id)}">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
-                    <span>${esc(t('card.menu_edit'))}</span>
-                  </button>
-                  ${a.has_totp ? `
-                  <button class="menu-item" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="totp">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                    <span>${esc(t('card.menu_copy_totp'))}</span>
-                  </button>` : ''}
-                  ${a.has_password ? `
-                  <button class="menu-item" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="password">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-                    <span>${esc(t('card.menu_copy_pass'))}</span>
-                  </button>` : ''}
-                  <div class="menu-divider"></div>
                   <button class="menu-item" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="app">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>
                     <span>${esc(t('card.menu_open_app'))}</span>
@@ -638,6 +682,10 @@
                   <button class="menu-item" type="button" data-action="shortcut" data-id="${esc(a.id)}">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                     <span>${esc(t('card.menu_shortcut'))}</span>
+                  </button>
+                  <button class="menu-item" type="button" data-action="open-cdp" data-id="${esc(a.id)}">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                    <span>${esc(t('card.menu_cdp'))}</span>
                   </button>
                   ${a.running ? `
                   <button class="menu-item" type="button" data-action="stop" data-id="${esc(a.id)}">
@@ -654,36 +702,35 @@
             </div>
           </div>
 
+          ${renderCredStrip(a)}
+
           <div class="meta-chips">
             <span class="meta-chip">${esc(browserLabel)}</span>
             <span class="meta-chip">${esc(proxyLabel)}</span>
             <span class="meta-chip">${esc(t('card.disk_size', { mb: a.size_mb ?? 0 }))}</span>
-            ${a.playbooks_count > 0 ? `<button class="meta-chip pb-chip" type="button" data-action="open-playbooks" data-id="${esc(a.id)}" title="${esc(t('pb.card_badge_title'))}">📘 ${a.playbooks_count}</button>` : ''}
+            ${a.playbooks_count > 0 ? `<button class="meta-chip pb-chip" type="button" data-action="open-playbooks" data-id="${esc(a.id)}" title="${esc(t('pb.card_badge_title'))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>${a.playbooks_count}</button>` : ''}
             ${tags.map((tg) => `<span class="tag-pill">${esc(tg)}</span>`).join('')}
           </div>
 
           ${a.notes ? `<div class="card-note" title="${esc(a.notes)}">${esc(a.notes)}</div>` : ''}
-          ${totpHtml}
 
           <div class="card-actions">
             <button class="btn btn-primary" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
               <span>${esc(t('card.open_window'))}</span>
             </button>
-            <button class="btn btn-amber" type="button" data-action="reauth" data-id="${esc(a.id)}" title="${esc(t('card.reauth_title'))}">${esc(t('card.reauth'))}</button>
+            <button class="btn" type="button" data-action="reauth" data-id="${esc(a.id)}" title="${esc(t('card.reauth_title'))}">${esc(t('card.reauth'))}</button>
             ${a.running ? `
-            <button class="btn btn-icon" type="button" data-action="stop" data-id="${esc(a.id)}" title="${esc(t('card.stop_title'))}">
+            <button class="btn btn-icon" type="button" data-action="stop" data-id="${esc(a.id)}" title="${esc(t('card.stop_title'))}" aria-label="${esc(t('card.stop_title'))}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
             </button>` : ''}
           </div>
 
-          <button class="card-cdp-bar ${a.cdp_port ? 'active' : ''}" type="button" data-action="open-cdp" data-id="${esc(a.id)}" title="${esc(t('card.cdp_bar_title'))}">
-            <span class="card-cdp-bar-left">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-              <span>${esc(t('card.cdp_bar'))}</span>
-            </span>
-            <span class="card-cdp-bar-right">${a.cdp_port ? `● 127.0.0.1:${a.cdp_port}` : esc(t('card.cdp_connect'))}</span>
-          </button>
+          ${a.cdp_port ? `
+          <button class="card-cdp-line" type="button" data-action="open-cdp" data-id="${esc(a.id)}" title="${esc(t('card.cdp_bar_title'))}">
+            <span>${esc(t('card.cdp_bar'))}</span>
+            <code>127.0.0.1:${esc(a.cdp_port)}</code>
+          </button>` : ''}
         </article>`;
     };
 
@@ -715,7 +762,7 @@
     });
     items.push(`
       <div class="mcp-cap-item mcp-cap-item-wide">
-        <div class="mcp-cap-desc"><strong>${esc(t('agent.cap_playwright_title'))}</strong> — ${esc(t('agent.cap_playwright_desc'))}</div>
+        <div class="mcp-cap-desc"><strong>${esc(t('agent.cap_playwright_title'))}</strong><br>${esc(t('agent.cap_playwright_desc'))}</div>
         <code class="mcp-cap-code">browser_*(account="...")</code>
       </div>`);
     wrap.innerHTML = items.join('');
@@ -732,7 +779,7 @@
       const hintText = t(hintKey);
       hintEl.textContent = hintText !== hintKey ? hintText : '';
     }
-    $('agentMcpFilename').textContent = UNIFIED_TAB_FILES[tab] || 'mcp.json';
+    $('agentMcpFilename').textContent = codeLabel(UNIFIED_TAB_FILES[tab] || 'JSON');
     $('agentMcpPre').textContent = (unifiedMcpData && unifiedMcpData[tab]) || t('agent.mcp_empty_snippet');
   }
 
@@ -745,19 +792,80 @@
     const copyBtn = $('copySkillCmdBtn');
     if (tab === 'manual') {
       $('skillTabHint').textContent = t('agent.skill_hint_manual');
-      $('skillCmdFilename').textContent = 'skills/handoff';
+      $('skillCmdFilename').textContent = t('code.folder');
       $('skillCmdPre').textContent = skill.local_skill_dir || t('agent.skill_loading');
-      if (copyBtn) copyBtn.textContent = t('agent.skill_copy_path');
+      if (copyBtn) {
+        copyBtn.title = t('agent.skill_copy_path');
+        copyBtn.setAttribute('aria-label', t('agent.skill_copy_path'));
+      }
       return;
     }
     const isLocal = tab === 'local';
     $('skillTabHint').textContent = isLocal ? t('agent.skill_hint_local') : t('agent.skill_hint_github');
-    $('skillCmdFilename').textContent = isLocal ? 'install-local.sh' : 'install-github.sh';
+    $('skillCmdFilename').textContent = t('code.terminal');
     const cmd = isLocal
       ? (skill.local_cmd || t('agent.skill_loading'))
       : (skill.github_cmd || 'npx skills add kyoron2/handoff-browser');
     $('skillCmdPre').textContent = cmd;
-    if (copyBtn) copyBtn.textContent = t('agent.skill_copy');
+    if (copyBtn) {
+      copyBtn.title = t('agent.skill_copy');
+      copyBtn.setAttribute('aria-label', t('agent.skill_copy'));
+    }
+  }
+
+  /* Agent setup guide: first visit shows 3 steps; after "I'm set up" it collapses */
+
+  function readAgentSetup() {
+    try {
+      const raw = localStorage.getItem(AGENT_SETUP_KEY);
+      const data = raw ? JSON.parse(raw) : null;
+      return data && typeof data === 'object' ? data : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function writeAgentSetup(data) {
+    try {
+      localStorage.setItem(AGENT_SETUP_KEY, JSON.stringify(data || {}));
+    } catch {}
+  }
+
+  function unifiedToolName(tab) {
+    return UNIFIED_TOOL_NAMES[tab] || t('agent.tab_generic');
+  }
+
+  function renderAgentSetupState() {
+    const setup = readAgentSetup();
+    const done = Boolean(setup.done);
+    const bar = $('agentDoneBar');
+    const guide = $('agentGuideCard');
+    if (!bar || !guide) return;
+    bar.style.display = done ? 'flex' : 'none';
+    guide.style.display = done ? 'none' : '';
+    if (done) {
+      $('agentDoneText').textContent = t('agent.done_text', { tool: unifiedToolName(setup.tool || 'claude_code') });
+    }
+  }
+
+  function reopenAgentGuide() {
+    const setup = readAgentSetup();
+    writeAgentSetup({ ...setup, done: false });
+    renderAgentSetupState();
+    if (setup.tool && unifiedMcpData) renderUnifiedMcpTab(setup.tool);
+    if (!unifiedMcpData) loadUnifiedMcp();
+  }
+
+  function getTryPromptText() {
+    const first = (state.accounts || [])[0];
+    return first && first.label
+      ? t('agent.try_prompt', { label: first.label })
+      : t('agent.try_prompt_empty');
+  }
+
+  function renderTryPrompt() {
+    const el = $('agentTryPrompt');
+    if (el) el.textContent = getTryPromptText();
   }
 
   async function loadUnifiedMcp() {
@@ -767,6 +875,10 @@
     try {
       const data = await api('/api/mcp/unified');
       unifiedMcpData = data;
+      const savedTool = readAgentSetup().tool;
+      if (savedTool && Object.prototype.hasOwnProperty.call(UNIFIED_TAB_FILES, savedTool) && unifiedMcpTab === 'claude_code') {
+        unifiedMcpTab = savedTool;
+      }
       renderUnifiedMcpCapabilities(data.tools || []);
       renderUnifiedMcpTab(unifiedMcpTab || 'claude_code');
       renderSkillTab(skillTab || 'local');
@@ -783,6 +895,11 @@
     const wrap = $('agentActiveCdpList');
     if (!wrap) return;
     const active = (state.accounts || []).filter((a) => Boolean(a.cdp_port));
+    const countPill = $('agentCdpCountPill');
+    if (countPill) {
+      countPill.textContent = String(active.length);
+      countPill.style.display = active.length > 0 ? '' : 'none';
+    }
     if (active.length === 0) {
       wrap.innerHTML = `<div class="import-empty">${t('agent.active_cdp_empty_html')}</div>`;
       return;
@@ -837,11 +954,7 @@
 
     applyDynamicStateTexts();
 
-    const sw = $('autostartSwitch');
-    if (sw) {
-      sw.classList.toggle('on', Boolean(state.autostart));
-      sw.setAttribute('aria-checked', String(Boolean(state.autostart)));
-    }
+    syncAutostartSwitches();
 
     const unregBtn = $('routerUnregisterBtn');
     if (unregBtn) unregBtn.disabled = !Boolean(state.router_registered);
@@ -872,7 +985,10 @@
     }
 
     renderAccounts();
-    if (activeView === 'agent') renderAgentActiveCdp();
+    if (activeView === 'agent') {
+      renderAgentActiveCdp();
+      renderTryPrompt();
+    }
     if ($('accountDrawer').classList.contains('open') && drawerAccountId) {
       const curAcc = (state.accounts || []).find((a) => a.id === drawerAccountId);
       if (curAcc) refreshDrawerDynamicMeta(curAcc);
@@ -929,16 +1045,23 @@
   function tickTotpBars() {
     const elapsed = getElapsedSeconds();
     let needsRefresh = false;
-    document.querySelectorAll('.totp-widget[data-totp-base]').forEach((widget) => {
+    document.querySelectorAll('[data-totp-base]').forEach((widget) => {
       const base = parseInt(widget.dataset.totpBase || '0', 10);
       const rem = Math.max(0, base - elapsed);
       const secEl = widget.querySelector('.totp-sec');
       const fillEl = widget.querySelector('.totp-bar-fill');
+      const ringEl = widget.querySelector('.totp-ring-fill');
+      const pct = Math.max(0, Math.min(100, (rem / 30) * 100));
       if (secEl) secEl.textContent = `${rem}s`;
       if (fillEl) {
-        fillEl.style.width = `${Math.max(0, Math.min(100, (rem / 30) * 100)).toFixed(1)}%`;
+        fillEl.style.width = `${pct.toFixed(1)}%`;
         fillEl.classList.toggle('danger', rem <= 4);
         fillEl.classList.toggle('warn', rem > 4 && rem <= 8);
+      }
+      if (ringEl) {
+        ringEl.style.strokeDashoffset = (100 - pct).toFixed(1);
+        ringEl.classList.toggle('danger', rem <= 4);
+        ringEl.classList.toggle('warn', rem > 4 && rem <= 8);
       }
       if (base > 0 && rem === 0) needsRefresh = true;
     });
@@ -998,11 +1121,24 @@
     });
   }
 
-  async function copyAccountSecret(id, field) {
+  async function copyAccountSecret(id, field, opts = {}) {
     try {
       const res = await api(`/api/accounts/${id}/copy`, { method: 'POST', body: JSON.stringify({ field }) });
       const fieldLabel = t(`field.${field}`) !== `field.${field}` ? t(`field.${field}`) : t('field.default');
       toast(t('toast.secret_copied', { field: fieldLabel, sec: res.clear_after_sec }), 'success');
+      if (opts.fromCard) {
+        // Show "Copied" in place of the value for a moment; guarded so the 1s TOTP tick
+        // and the 5s state poll re-render keep the label until it expires.
+        const key = `${id}:${field}`;
+        copiedUntil[key] = Date.now() + 1200;
+        renderAccounts();
+        setTimeout(() => {
+          if ((copiedUntil[key] || 0) <= Date.now()) {
+            delete copiedUntil[key];
+            renderAccounts();
+          }
+        }, 1250);
+      }
     } catch (e) {
       toast(e.message, 'error');
     }
@@ -1100,42 +1236,45 @@
       if (totpWidget) totpWidget.dataset.totpBase = '0';
     }
 
-    // 2. Collapsible Credentials Summary & Inline Action Buttons
-    const hasAnyCred = Boolean(acc && (acc.has_totp || acc.has_password || acc.has_backup_codes || acc.has_extra_keys));
-    $('drawerSecretsSummaryText').textContent = hasAnyCred
-      ? t('drawer.secrets_summary_configured')
-      : t('drawer.secrets_summary_empty');
-
-    const badges = [];
-    if (acc && acc.has_totp) badges.push(`<span class="pill-tag running">${esc(t('drawer.badge_totp'))}</span>`);
-    if (acc && acc.has_password) badges.push(`<span class="pill-tag">${esc(t('drawer.badge_pass'))}</span>`);
-    $('drawerSecretsBadges').innerHTML = badges.join('');
-
+    // 2. Inline secret actions (only when a value is already saved)
     $('drawerPassActions').style.display = acc && acc.has_password ? 'inline-flex' : 'none';
     $('drawerBackupActions').style.display = acc && acc.has_backup_codes ? 'inline-flex' : 'none';
     $('drawerExtraActions').style.display = acc && acc.has_extra_keys ? 'inline-flex' : 'none';
 
-    // 3. Playbooks Collapsible Section (Only for existing accounts)
-    const pbDetails = $('drawerPlaybooksDetails');
-    if (acc) {
-      pbDetails.style.display = 'block';
-      const pbCount = Number(acc.playbooks_count || 0);
-      $('drawerPlaybooksBadges').innerHTML = pbCount > 0
-        ? `<span class="pill-tag running">📘 ${pbCount}</span>`
-        : '';
-      if (pbDetails.open) renderDrawerPlaybooksList();
-    } else {
-      pbDetails.style.display = 'none';
+    // 3. Tabs only meaningful for saved accounts (playbooks, maintenance)
+    document.querySelectorAll('[data-drawer-tab="playbooks"], [data-drawer-tab="maint"]').forEach((tab) => {
+      tab.style.display = acc ? '' : 'none';
+    });
+    if (!acc && (drawerActiveTab === 'playbooks' || drawerActiveTab === 'maint')) {
+      switchDrawerTab('basic');
     }
-
-    // 4. Storage & Maintenance Section
-    const maintSec = $('drawerMaintSection');
     if (acc) {
-      maintSec.style.display = 'block';
+      setDrawerPbCount(Number(acc.playbooks_count || 0));
+      if (drawerActiveTab === 'playbooks') renderDrawerPlaybooksList();
       $('drawerDiskSizeText').textContent = t('drawer.maint_disk_size', { mb: acc.size_mb ?? 0 });
     } else {
-      maintSec.style.display = 'none';
+      setDrawerPbCount(0);
     }
+  }
+
+  function setDrawerPbCount(count) {
+    const el = $('drawerPbCount');
+    if (!el) return;
+    el.textContent = String(count);
+    el.style.display = count > 0 ? '' : 'none';
+  }
+
+  function switchDrawerTab(tab) {
+    drawerActiveTab = tab;
+    document.querySelectorAll('[data-drawer-tab]').forEach((btn) => {
+      const on = btn.dataset.drawerTab === tab;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+    document.querySelectorAll('[data-drawer-pane]').forEach((pane) => {
+      pane.hidden = pane.dataset.drawerPane !== tab;
+    });
+    if (tab === 'playbooks' && drawerAccountId) loadDrawerPlaybooks(drawerAccountId);
   }
 
   async function ensureDrawerSecretsLoaded() {
@@ -1251,9 +1390,7 @@
       const res = await api(`/api/accounts/${accId}/playbooks`);
       if (drawerAccountId !== accId) return;
       drawerPlaybooksCache = (res && res.playbooks) || [];
-      $('drawerPlaybooksBadges').innerHTML = drawerPlaybooksCache.length > 0
-        ? `<span class="pill-tag running">📘 ${drawerPlaybooksCache.length}</span>`
-        : '';
+      setDrawerPbCount(drawerPlaybooksCache.length);
       renderDrawerPlaybooksList();
     } catch (e) {
       toast(e.message, 'error');
@@ -1336,6 +1473,7 @@
   }
 
   function openAccountDrawer(acc, options = {}) {
+    if (!options || typeof options !== 'object') options = {};
     drawerAccountId = acc ? acc.id : null;
     const isCreate = !acc;
 
@@ -1348,12 +1486,17 @@
     drawerPlaybooksCache = [];
     closePlaybookForm();
     populateEditForm(acc);
-    $('drawerSecretsDetails').open = false;
-    $('drawerPlaybooksDetails').open = Boolean(!isCreate && options.expandPlaybooks);
+
+    // Saved accounts open on credentials; new ones start with the required basics.
+    let tab = options.tab || (isCreate ? 'basic' : 'creds');
+    if (options.expandPlaybooks) tab = 'playbooks';
+    if (isCreate && (tab === 'playbooks' || tab === 'maint')) tab = 'basic';
+    drawerActiveTab = tab;
     refreshDrawerDynamicMeta(acc);
+    switchDrawerTab(tab);
     $('accountDrawer').classList.add('open');
-    if (!isCreate && options.expandPlaybooks) {
-      loadDrawerPlaybooks(acc.id);
+    if (options.focusField && $(options.focusField)) {
+      setTimeout(() => $(options.focusField).focus(), 260);
     }
   }
 
@@ -1387,6 +1530,12 @@
     if (!id || backup !== '') payload.backup_codes = backup;
     if (!id || extra !== '') payload.extra_keys = extra;
 
+    if (!payload.email) {
+      switchDrawerTab('basic');
+      $('accEmail').focus();
+      toast(t('drawer.need_email'), 'error');
+      return;
+    }
     try {
       if (id) {
         await api(`/api/accounts/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
@@ -1412,7 +1561,7 @@
       btn.classList.toggle('active', btn.dataset.cdpTab === tab);
     });
     const snippets = (cdpData && cdpData.snippets) || {};
-    $('cdpSnippetFilename').textContent = CDP_TAB_FILES[tab] || 'config.txt';
+    $('cdpSnippetFilename').textContent = codeLabel(CDP_TAB_FILES[tab] || 'JSON');
     $('cdpSnippetPre').textContent = snippets[tab] || t('agent.mcp_empty_snippet');
   }
 
@@ -1609,7 +1758,7 @@
         const accLabel = (res.account && res.account.label) || label || profileDir;
         if (res.warning) {
           $('importResultNotice').style.display = 'flex';
-          $('importResultNotice').textContent = `⚠️ ${t('toast.import_warn', { label: accLabel, warn: res.warning })}`;
+          $('importResultNotice').textContent = `${t('toast.import_warn', { label: accLabel, warn: res.warning })}`;
           toast(t('toast.import_warn', { label: accLabel, warn: res.warning }), 'info');
         } else {
           toast(t('toast.import_ok', { label: accLabel, mb: res.size_mb ?? 0 }), 'success');
@@ -1886,21 +2035,63 @@
     }
   }
 
-  async function saveGeneralSettings() {
+  // General settings save as soon as they change (POST /api/settings merges keys).
+  async function saveSetting(key, value) {
     try {
       await api('/api/settings', {
         method: 'POST',
-        body: JSON.stringify({
-          default_browser: $('setBrowser').value,
-          clipboard_clear_sec: $('setClipSec').value,
-          max_active_windows: $('setMaxWindows').value,
-        }),
+        body: JSON.stringify({ [key]: value }),
       });
       await refreshState();
-      toast(t('toast.general_saved'), 'success');
+      toast(t('toast.setting_saved'), 'success');
     } catch (e) {
-      toast(e.message, 'error');
+      toast(t('toast.save_fail', { msg: e.message }), 'error');
     }
+  }
+
+  function commitClipSec() {
+    const input = $('setClipSec');
+    const raw = String(input.value || '').trim();
+    let n = parseInt(raw === '' ? '0' : raw, 10);
+    if (!Number.isFinite(n)) n = 0;
+    n = Math.max(0, Math.min(300, n));
+    input.value = String(n);
+    const current = String((state.settings && state.settings.clipboard_clear_sec) ?? '');
+    if (String(n) === current) return;
+    saveSetting('clipboard_clear_sec', String(n));
+  }
+
+  function switchSettingsTab(tab) {
+    document.querySelectorAll('[data-settings-tab]').forEach((btn) => {
+      const on = btn.dataset.settingsTab === tab;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+    document.querySelectorAll('[data-settings-pane]').forEach((pane) => {
+      pane.hidden = pane.dataset.settingsPane !== tab;
+    });
+    if (tab === 'network' && !flclashRulesLoaded) loadFlclashRules();
+  }
+
+  /* Quick settings flyout (sidebar footer) */
+
+  function openQuickPanel() {
+    const panel = $('quickSettingsPanel');
+    if (!panel) return;
+    panel.hidden = false;
+    $('quickSettingsBtn').setAttribute('aria-expanded', 'true');
+  }
+
+  function closeQuickPanel() {
+    const panel = $('quickSettingsPanel');
+    if (!panel || panel.hidden) return;
+    panel.hidden = true;
+    $('quickSettingsBtn').setAttribute('aria-expanded', 'false');
+  }
+
+  function isQuickPanelOpen() {
+    const panel = $('quickSettingsPanel');
+    return Boolean(panel && !panel.hidden);
   }
 
   async function saveRouterSettings() {
@@ -2020,13 +2211,19 @@
     });
   }
 
+  function syncAutostartSwitches() {
+    const on = Boolean(state.autostart);
+    document.querySelectorAll('[data-autostart-switch]').forEach((sw) => {
+      sw.classList.toggle('on', on);
+      sw.setAttribute('aria-checked', String(on));
+    });
+  }
+
   async function toggleAutostart() {
     try {
       const res = await api('/api/autostart', { method: 'POST', body: JSON.stringify({ enabled: !state.autostart }) });
       state.autostart = Boolean(res.autostart);
-      const sw = $('autostartSwitch');
-      sw.classList.toggle('on', state.autostart);
-      sw.setAttribute('aria-checked', String(state.autostart));
+      syncAutostartSwitches();
       $('autostartMiniText').textContent = state.autostart ? t('sidebar.autostart_on') : t('sidebar.autostart_off');
       toast(state.autostart ? t('toast.autostart_on') : t('toast.autostart_off'), 'success');
     } catch (e) {
@@ -2141,7 +2338,17 @@
       if (action === 'reauth') return reauthAccount(id, btn);
       if (action === 'stop') return stopAccount(id, btn);
       if (action === 'open-cdp') return openCdpModal(id);
-      if (action === 'copy-secret') return copyAccountSecret(id, btn.dataset.field);
+      if (action === 'copy-secret') return copyAccountSecret(id, btn.dataset.field, { fromCard: true });
+      if (action === 'add-cred') {
+        const acc = state.accounts.find((a) => a.id === id);
+        if (acc) {
+          openAccountDrawer(acc, {
+            tab: 'creds',
+            focusField: btn.dataset.field === 'totp' ? 'accTotp' : 'accPass',
+          });
+        }
+        return;
+      }
       if (action === 'copy-email') return copyPlainText(btn.dataset.email, t('toast.copied_email'));
       if (action === 'shortcut') return createShortcut(id);
       if (action === 'clear-cache') return clearCache(id);
@@ -2187,10 +2394,8 @@
       if (!drawerAccountId) return;
       withButtonBusy(e.currentTarget, t('common.busy_starting'), () => clearCache(drawerAccountId));
     });
-    $('drawerPlaybooksDetails').addEventListener('toggle', (e) => {
-      if (e.currentTarget.open && drawerAccountId) {
-        loadDrawerPlaybooks(drawerAccountId);
-      }
+    document.querySelectorAll('[data-drawer-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchDrawerTab(btn.dataset.drawerTab));
     });
     $('pbNewBtn').addEventListener('click', () => openPlaybookForm(null));
     $('pbCancelBtn').addEventListener('click', closePlaybookForm);
@@ -2273,6 +2478,16 @@
       const txt = (unifiedMcpData && unifiedMcpData[unifiedMcpTab]) || '';
       if (txt) copyPlainText(txt, t('toast.copied_unified'), e.currentTarget);
     });
+    $('copyTryPromptBtn').addEventListener('click', (e) => {
+      copyPlainText(getTryPromptText(), t('toast.copied_clip'), e.currentTarget);
+    });
+    $('agentMarkDoneBtn').addEventListener('click', () => {
+      writeAgentSetup({ done: true, tool: unifiedMcpTab || 'claude_code', at: Date.now() });
+      renderAgentSetupState();
+      $('view-agent').scrollIntoView({ block: 'start' });
+    });
+    $('agentChangeToolBtn').addEventListener('click', reopenAgentGuide);
+    $('agentReplayGuideBtn').addEventListener('click', reopenAgentGuide);
     document.querySelectorAll('[data-skill-tab]').forEach((btn) => {
       btn.addEventListener('click', () => renderSkillTab(btn.dataset.skillTab));
     });
@@ -2332,8 +2547,35 @@
     $('exportVaultBtn').addEventListener('click', exportVault);
     $('importVaultBtn').addEventListener('click', () => $('importFile').click());
     $('importFile').addEventListener('change', importVault);
-    $('saveGeneralBtn').addEventListener('click', saveGeneralSettings);
-    $('autostartSwitch').addEventListener('click', toggleAutostart);
+    document.querySelectorAll('[data-autostart-switch]').forEach((sw) => {
+      sw.addEventListener('click', toggleAutostart);
+    });
+    document.querySelectorAll('select[data-autosave]').forEach((sel) => {
+      sel.addEventListener('change', () => saveSetting(sel.dataset.autosave, sel.value));
+    });
+    $('setClipSec').addEventListener('change', commitClipSec);
+    $('setClipSec').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') e.currentTarget.blur();
+    });
+    document.querySelectorAll('[data-settings-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchSettingsTab(btn.dataset.settingsTab));
+    });
+
+    // Quick settings flyout
+    $('quickSettingsBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (isQuickPanelOpen()) closeQuickPanel();
+      else openQuickPanel();
+    });
+    $('quickOpenSettingsBtn').addEventListener('click', () => {
+      closeQuickPanel();
+      switchView('settings');
+    });
+    document.addEventListener('mousedown', (e) => {
+      if (!isQuickPanelOpen()) return;
+      if (e.target.closest('#quickSettingsPanel') || e.target.closest('#quickSettingsBtn')) return;
+      closeQuickPanel();
+    });
 
     // Cloud Folder Auto-Sync controls
     $('syncAutoSwitch').addEventListener('click', () => {
@@ -2381,7 +2623,10 @@
     // Keyboard Escape
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
-      if (openMenuAccId) {
+      if (isQuickPanelOpen()) {
+        closeQuickPanel();
+        $('quickSettingsBtn').focus();
+      } else if (openMenuAccId) {
         openMenuAccId = null;
         renderAccounts();
       } else if ($('accountDrawer').classList.contains('open')) {

@@ -6,48 +6,102 @@ import webbrowser
 from typing import Callable
 
 import pystray
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from hub.launcher import BrowserLauncher
 from hub.store import VaultStore
 
 
 def _create_tray_image(size: int = 64) -> Image.Image:
-    # Draw at 4x resolution and downsample with LANCZOS for crisp antialiased edges (modern "H" mark)
+    # Draw at 4x resolution and downsample with LANCZOS for crisp antialiased edges
+    # ("Two Overlapping Windows" Handoff mark in blue palette, legible on light & dark taskbars)
     scale = 4
     s = size * scale
+    u = s / 64.0
     img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    pad = int(s * 0.06)
-    radius = int(s * 0.24)
-    # Blue-indigo gradient background rounded square
+
+    # 1. Deep navy-blue squircle baseplate with subtle vertical gradient
+    pad = int(round(3 * u))
+    rx = int(round(14 * u))
+    grad = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    gdraw = ImageDraw.Draw(grad)
+    top_col = (30, 58, 95)   # #1E3A5F
+    bot_col = (15, 29, 54)   # #0F1D36
+    h = max(1, s - 2 * pad)
     for y in range(pad, s - pad):
-        t = (y - pad) / max(1, (s - 2 * pad))
-        r = int(59 + (99 - 59) * t)
-        g = int(130 + (102 - 130) * t)
-        b = int(246 + (241 - 246) * t)
-        draw.line([(pad, y), (s - pad, y)], fill=(r, g, b, 255))
+        t = (y - pad) / h
+        r = int(top_col[0] + (bot_col[0] - top_col[0]) * t)
+        g = int(top_col[1] + (bot_col[1] - top_col[1]) * t)
+        b = int(top_col[2] + (bot_col[2] - top_col[2]) * t)
+        gdraw.line([(pad, y), (s - pad, y)], fill=(r, g, b, 255))
+
     mask = Image.new("L", (s, s), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([pad, pad, s - pad, s - pad], radius=radius, fill=255)
-    rounded = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    rounded.paste(img, (0, 0), mask)
-    draw = ImageDraw.Draw(rounded)
-    # Crisp geometric "H" mark
-    bar_w = max(4, int(s * 0.12))
-    left_x = int(s * 0.27)
-    right_x = s - left_x - bar_w
-    top_y = int(s * 0.24)
-    bot_y = s - top_y
-    mid_y = s // 2
-    bar_r = max(2, bar_w // 3)
-    draw.rounded_rectangle([left_x, top_y, left_x + bar_w, bot_y], radius=bar_r, fill=(255, 255, 255, 255))
-    draw.rounded_rectangle([right_x, top_y, right_x + bar_w, bot_y], radius=bar_r, fill=(255, 255, 255, 255))
-    draw.rounded_rectangle(
-        [left_x, mid_y - bar_w // 2, right_x + bar_w, mid_y + bar_w // 2],
-        radius=bar_r,
-        fill=(255, 255, 255, 255),
+    ImageDraw.Draw(mask).rounded_rectangle([pad, pad, s - pad, s - pad], radius=rx, fill=255)
+    img.paste(grad, (0, 0), mask)
+
+    # Subtle blue-300 rim so the dark squircle remains crisp on dark Windows taskbars
+    rim_layer = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    ImageDraw.Draw(rim_layer).rounded_rectangle(
+        [pad, pad, s - pad, s - pad],
+        radius=rx,
+        outline=(147, 197, 253, 72),
+        width=max(1, int(round(1.3 * u))),
     )
-    return rounded.resize((size, size), Image.Resampling.LANCZOS)
+    img = Image.alpha_composite(img, rim_layer)
+
+    # Symmetric two overlapping rounded windows
+    small = size <= 24
+    w1 = [int(round(12 * u)), int(round(13 * u)), int(round(40 * u)), int(round(37 * u))]
+    w2 = [int(round(24 * u)), int(round(27 * u)), int(round(52 * u)), int(round(51 * u))]
+    wr = int(round(4.5 * u))
+    stroke_w = max(2, int(round(4.6 * u))) if small else max(2, int(round(3.6 * u)))
+
+    m1 = Image.new("L", (s, s), 0)
+    ImageDraw.Draw(m1).rounded_rectangle(w1, radius=wr, fill=255)
+    m2 = Image.new("L", (s, s), 0)
+    ImageDraw.Draw(m2).rounded_rectangle(w2, radius=wr, fill=255)
+
+    # 2. Back window (crisp off-white + subtle blue titlebar >= 32px)
+    win1_layer = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    win1_layer.paste(Image.new("RGBA", (s, s), (248, 250, 252, 255)), (0, 0), m1)
+    if not small:
+        tb_h = int(round(5.5 * u))
+        tb_layer = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+        ImageDraw.Draw(tb_layer).rectangle([w1[0], w1[1], w1[2], w1[1] + tb_h], fill=(219, 234, 254, 255))
+        tb_clipped = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+        tb_clipped.paste(tb_layer, (0, 0), m1)
+        win1_layer = Image.alpha_composite(win1_layer, tb_clipped)
+    img = Image.alpha_composite(img, win1_layer)
+
+    # 3. Front window translucent cobalt glass fill
+    win2_layer = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    win2_layer.paste(Image.new("RGBA", (s, s), (37, 99, 235, 64)), (0, 0), m2)
+    img = Image.alpha_composite(img, win2_layer)
+
+    # 4. Overlap ("Handoff") zone: sky-to-royal blue highlight
+    overlap_mask = ImageChops.darker(m1, m2)
+    ov_grad = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    ov_draw = ImageDraw.Draw(ov_grad)
+    ov_top = (56, 189, 248)  # #38BDF8
+    ov_bot = (37, 99, 235)   # #2563EB
+    y0, y1 = w2[1], w1[3]
+    oh = max(1, y1 - y0)
+    for y in range(y0, y1 + 1):
+        t = (y - y0) / oh
+        r = int(ov_top[0] + (ov_bot[0] - ov_top[0]) * t)
+        g = int(ov_top[1] + (ov_bot[1] - ov_top[1]) * t)
+        b = int(ov_top[2] + (ov_bot[2] - ov_top[2]) * t)
+        ov_draw.line([(w2[0], y), (w1[2], y)], fill=(r, g, b, 255))
+    ov_layer = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    ov_layer.paste(ov_grad, (0, 0), overlap_mask)
+    img = Image.alpha_composite(img, ov_layer)
+
+    # 5. Front window crisp white outline
+    stroke_layer = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    ImageDraw.Draw(stroke_layer).rounded_rectangle(w2, radius=wr, outline=(255, 255, 255, 255), width=stroke_w)
+    img = Image.alpha_composite(img, stroke_layer)
+
+    return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
 class TrayController:
