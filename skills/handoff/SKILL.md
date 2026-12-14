@@ -70,20 +70,40 @@ claude mcp add handoff -- handoff mcp-server
 ```
 
 `handoff mcp-server` includes a **stateless multi-account Playwright MCP router**:
-- **8 Core Handoff Tools**:
-  - `list_accounts`: list all isolated profiles, running status, active CDP ports, and available playbooks.
+- **11 Core Handoff Tools**:
+  - `list_accounts`: list all isolated profiles with non-sensitive metadata (`label`, `email`, `app_url`, `tags`, `notes`, `pinned`, `tier`, `browser`), running status, active CDP ports, and available playbooks (never exposes passwords, TOTP secrets, backup codes, extra keys, or raw proxy credentials).
   - `open_account(account, enable_cdp=True, url=None)`: start/reuse a profile with localhost CDP and return `cdp_http` / `cdp_ws` + `available_playbooks`.
   - `stop_account(account)`: cleanly close the profile's browser and its pooled MCP worker.
   - `list_tabs(account)`: list open tabs (`id`, `title`, `url`) via localhost CDP.
   - `open_url_in_account(account, url)`: open a URL directly inside that account's isolated browser.
   - `get_totp(account)`: return the current 6-digit 2FA code + remaining seconds (never returns raw secret or password).
+  - `update_account(account, label=None, email=None, app_url=None, tier=None, browser=None, proxy_url=None, color=None, notes=None, pinned=None, tags=None)`: safely edit non-sensitive account metadata on the user's behalf. Sensitive vault fields (`password`, `totp_secret`, `backup_codes`, `extra_keys`) are strictly inaccessible and cannot be read or overwritten.
+  - `request_login(url, account=None, label=None, email=None, browser=None, proxy_url=None, tier=None, tags=None, notes=None)`: start a guided Human-in-the-Loop (HITL) website login handoff. Automatically creates a new isolated account (or reuses an existing one), closes any active CDP session on that profile, and opens a clean, visible, zero-CDP browser window to `url`.
+  - `complete_login(account, url=None, attach_cdp=True, label=None, email=None, notes=None, tags=None)`: finalize the login handoff after the user confirms they signed in (e.g. "我登录了"). Gracefully closes the clean window so Chromium flushes cookies/session state to disk, auto-fills detected Google email if available, and re-opens the profile with localhost CDP enabled so automation resumes immediately.
   - `get_playbooks(account, name=None)`: list reusable web playbooks for this account/site (omit `name` for compact metadata, pass `name` for full steps/JS). **Always check `get_playbooks` before exploring a familiar site from scratch.**
   - `save_playbook(account, name, description, content, site=None, scope="account")`: after solving a repeatable web workflow, save verified Markdown steps + stable role/text selectors (never ephemeral refs like `e12`) as a draft playbook for future sessions and other agents.
 - **Direct Web Automation (`browser_*(account="...")`)**:
   - Every official `@playwright/mcp` `browser_*` tool (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_take_screenshot`, etc.) is exposed with a required `account` parameter (accepts account ID, display label like `"Work"` or `"抖音"`, or email).
   - Simply call `browser_navigate(account="Work", url="https://...")` directly — Handoff lazily starts that account's isolated browser + Playwright MCP worker on demand, strips `account`, and routes the call with zero cross-account state pollution.
 
-## 4. Safety Rules
+## 4. Guided Website Login Handoff (When a Site Asks to Sign In)
+
+Whenever your task hits a login wall, expired session, QR code, 2FA prompt, or CAPTCHA — or when the user asks you to work on a new website that does not yet have a logged-in Handoff account:
+
+1. **Check existing accounts first** via `list_accounts`.
+2. **Never type passwords or attempt to bypass 2FA/CAPTCHA inside a CDP browser.**
+3. **Prepare account metadata & open a clean login window** via `request_login`:
+   - For a **new website/account**: omit `account` and fill in sensible non-sensitive fields inferred from the task (`url`, `label`, `tags`, `notes`, optional `proxy_url`/`browser`).
+   - For an **existing account whose session expired**: pass `account="<id_or_label>"` and `url="<login_or_target_url>"`.
+4. **Pause and ask the user to sign in**: tell the user which window and URL you opened, and ask them to reply once finished (e.g., *"请在新打开的独立窗口中完成登录，登录完成后告诉我一声「我登录了」即可"*).
+5. **Save session & resume on confirmation**: as soon as the user says they have logged in (e.g., *"我登录了"* / *"I logged in"*), call `complete_login(account="<id_or_label>")`. Handoff gracefully flushes cookies to the isolated profile and re-attaches CDP so you can immediately continue with `browser_*` tools.
+
+## 5. Safe Account Editing
+
+- Use `update_account` whenever the user asks you to rename an account, update its `app_url`, organize `tags`, toggle `pinned`, switch `browser`/`tier`/`proxy_url`, or update `notes`.
+- Never ask the user to paste passwords, TOTP secrets, or backup codes into chat or store them in `notes` — sensitive credentials belong exclusively in the Handoff desktop UI vault and are never exposed through MCP.
+
+## 6. Safety Rules
 
 - Always use `127.0.0.1` endpoints returned by `handoff cdp` or `open_account`.
 - Never inspect or read files inside `data/profiles/` or `data/vault.db` directly.

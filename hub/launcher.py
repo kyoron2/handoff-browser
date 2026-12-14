@@ -1020,8 +1020,8 @@ class BrowserLauncher:
             "message": f"已启动独立浏览器窗口（代理: {proxy_str}）",
         }
 
-    def graceful_close_cdp(self, account_id: str) -> bool:
-        """Gracefully close an idle MCP-launched browser window via WM_CLOSE so cookies flush cleanly."""
+    def graceful_close_cdp(self, account_id: str, timeout: float = 4.0) -> bool:
+        """Gracefully close an isolated browser window via WM_CLOSE/SIGTERM so cookies flush cleanly."""
         pid_str = _validate_profile_id(account_id)
         pids = self._find_profile_pids(pid_str, force=True)
         if not pids:
@@ -1048,7 +1048,7 @@ class BrowserLauncher:
                 except OSError:
                     pass
 
-        deadline = time.monotonic() + 4.0
+        deadline = time.monotonic() + max(0.5, float(timeout))
         while time.monotonic() < deadline:
             time.sleep(0.25)
             if not self._find_profile_pids(pid_str, force=True):
@@ -1058,6 +1058,21 @@ class BrowserLauncher:
                 self._invalidate_scan_cache()
                 return True
         return False
+
+    def graceful_stop(self, account_id: str, timeout: float = 5.0) -> dict[str, Any]:
+        """Gracefully close a running browser so cookies/session flush to disk, falling back to stop()."""
+        pid_str = _validate_profile_id(account_id)
+        if not self._find_profile_pids(pid_str, force=True):
+            return {"ok": True, "stopped": False, "graceful": True, "account_id": pid_str}
+        if self.graceful_close_cdp(pid_str, timeout=timeout):
+            return {"ok": True, "stopped": True, "graceful": True, "account_id": pid_str}
+        res = self.stop(pid_str)
+        return {
+            "ok": bool(res.get("ok", True)),
+            "stopped": bool(res.get("stopped", False)),
+            "graceful": False,
+            "account_id": pid_str,
+        }
 
     def stop(self, account_id: str) -> dict[str, Any]:
         """Cleanly terminate any running isolated browser process(es) for account_id."""

@@ -32,6 +32,43 @@ SERVER_INFO = {
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 _URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)[^/\s@]+@")
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?$")
+
+_EDITABLE_ACCOUNT_FIELDS = frozenset(
+    {"label", "email", "tier", "browser", "proxy_url", "app_url", "color", "notes", "pinned", "tags"}
+)
+_SENSITIVE_ACCOUNT_FIELDS = frozenset(
+    {
+        "password",
+        "password_enc",
+        "totp_secret",
+        "totp_secret_enc",
+        "backup_codes",
+        "backup_codes_enc",
+        "extra_keys",
+        "extra_keys_enc",
+        "profile_dir",
+    }
+)
+
+
+def _infer_label_from_url(url: str) -> str:
+    """Derive a clean, human-readable account label from a target http(s) URL."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").strip().lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host or "Web Account"
+
+
+def _reject_sensitive_fields(args: dict[str, Any]) -> None:
+    """Explicitly reject any attempt to pass or modify sensitive vault credential fields via MCP."""
+    forbidden = sorted(k for k in args.keys() if k in _SENSITIVE_ACCOUNT_FIELDS)
+    if forbidden:
+        raise ValueError(
+            "Sensitive credential fields cannot be accessed or modified via MCP: "
+            + ", ".join(forbidden)
+        )
 
 
 def redact_proxy_url(value: Any) -> str:
@@ -157,6 +194,173 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 "account": {
                     "type": "string",
                     "description": "Account ID, label, or email address.",
+                },
+            },
+            "required": ["account"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "update_account",
+        "description": (
+            "Safely edit non-sensitive metadata of an existing Handoff account (label, email, app_url, "
+            "tier, browser, proxy_url, color, notes, pinned, tags). Sensitive vault credentials "
+            "(passwords, TOTP secrets, backup codes, extra keys) are strictly protected and can never "
+            "be read, returned, or modified through MCP."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "account": {
+                    "type": "string",
+                    "description": "Account ID, label, or email address.",
+                },
+                "label": {
+                    "type": "string",
+                    "description": "Updated display name for the account.",
+                },
+                "email": {
+                    "type": "string",
+                    "description": "Updated email or login identifier (never a password).",
+                },
+                "tier": {
+                    "type": "string",
+                    "enum": ["hot", "cold"],
+                    "description": "Account tier ('hot' or 'cold').",
+                },
+                "browser": {
+                    "type": "string",
+                    "enum": ["edge", "chrome"],
+                    "description": "Browser engine ('edge' or 'chrome').",
+                },
+                "proxy_url": {
+                    "type": "string",
+                    "description": "Proxy URL ('', 'direct', or http/socks5 URL). Returned proxy credentials are always redacted.",
+                },
+                "app_url": {
+                    "type": "string",
+                    "description": "Default http:// or https:// URL to open for this account.",
+                },
+                "color": {
+                    "type": "string",
+                    "description": "Hex color code for the account card (e.g. '#3b82f6').",
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Non-sensitive notes for the account (never store passwords or secrets here).",
+                },
+                "pinned": {
+                    "type": "boolean",
+                    "description": "Whether to pin this account to the top of the list.",
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Replacement list of tags for organizing the account.",
+                },
+            },
+            "required": ["account"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "request_login",
+        "description": (
+            "Start a Human-in-the-Loop (HITL) website login handoff when a site requires user sign-in, "
+            "2FA, QR scan, or CAPTCHA. Automatically creates a new Handoff account (filling in label, "
+            "app_url, tags, notes, etc.) or reuses an existing account, closes any active CDP session on "
+            "that profile, and opens a clean, visible, zero-CDP browser window to the login URL. After "
+            "calling this, tell the user the login window is open and wait for them to say they have "
+            "logged in (e.g. '我登录了'), then call complete_login to save the session and resume."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {
+                    "type": "string",
+                    "description": "Target http:// or https:// website or login page URL to open.",
+                },
+                "account": {
+                    "type": "string",
+                    "description": "Optional existing account ID, label, or email to sign into. Omit to auto-create a new isolated account.",
+                },
+                "label": {
+                    "type": "string",
+                    "description": "Display name when creating a new account (auto-inferred from URL domain if omitted).",
+                },
+                "email": {
+                    "type": "string",
+                    "description": "Optional email or username identifier when creating a new account (never a password).",
+                },
+                "browser": {
+                    "type": "string",
+                    "enum": ["edge", "chrome"],
+                    "description": "Optional browser engine for a new account (defaults to Handoff setting).",
+                },
+                "proxy_url": {
+                    "type": "string",
+                    "description": "Optional proxy URL or 'direct' for a new account.",
+                },
+                "tier": {
+                    "type": "string",
+                    "enum": ["hot", "cold"],
+                    "description": "Optional tier for a new account (default: 'cold').",
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional tags for a new account.",
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Optional non-sensitive notes for a new account.",
+                },
+            },
+            "required": ["url"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "complete_login",
+        "description": (
+            "Finalize a Human-in-the-Loop login handoff after the user confirms they have signed in "
+            "(e.g. '我登录了'). Gracefully closes the clean login window so Chromium flushes all cookies "
+            "and session state to the isolated profile on disk, auto-fills detected Google email if "
+            "applicable, optionally updates non-sensitive metadata, and re-opens the profile with "
+            "localhost CDP enabled (attach_cdp=true by default) so automation can resume immediately."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "account": {
+                    "type": "string",
+                    "description": "Account ID, label, or email returned by request_login.",
+                },
+                "url": {
+                    "type": "string",
+                    "description": "Optional http:// or https:// URL to open after re-attaching CDP (defaults to account's app_url).",
+                },
+                "attach_cdp": {
+                    "type": "boolean",
+                    "description": "Whether to immediately re-open the account with localhost CDP enabled (default: true).",
+                    "default": True,
+                },
+                "label": {
+                    "type": "string",
+                    "description": "Optional updated display name.",
+                },
+                "email": {
+                    "type": "string",
+                    "description": "Optional updated email or login identifier.",
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Optional updated non-sensitive notes.",
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional updated tags.",
                 },
             },
             "required": ["account"],
@@ -366,28 +570,79 @@ class MCPServer:
 
     # ── Tool implementations ─────────────────────────────────────────────────
 
+    def _public_account_summary(
+        self,
+        acc: dict[str, Any],
+        *,
+        running: set[str] | None = None,
+        cdp_ports: dict[str, int] | None = None,
+        include_playbooks: bool = False,
+    ) -> dict[str, Any]:
+        """Build a strictly redacted public account view safe for LLM / MCP context.
+
+        Never exposes passwords, TOTP secrets, backup codes, extra keys, raw proxy
+        credentials, or local profile_dir paths.
+        """
+        proxy = redact_proxy_url(self.launcher._resolve_proxy(acc) or "direct")
+        out: dict[str, Any] = {
+            "id": acc["id"],
+            "label": acc["label"],
+            "email": acc["email"],
+            "tier": acc["tier"],
+            "browser": acc["browser"],
+            "app_url": acc.get("app_url", ""),
+            "color": acc.get("color", "#3b82f6"),
+            "notes": acc.get("notes", ""),
+            "pinned": bool(acc.get("pinned", False)),
+            "tags": list(acc.get("tags") or []),
+            "proxy": proxy,
+            "has_password": bool(acc.get("has_password", False)),
+            "has_totp": bool(acc.get("has_totp", False)),
+            "has_backup_codes": bool(acc.get("has_backup_codes", False)),
+            "has_extra_keys": bool(acc.get("has_extra_keys", False)),
+        }
+        if running is not None:
+            out["running"] = acc["id"] in running
+        if cdp_ports is not None:
+            out["cdp_port"] = cdp_ports.get(acc["id"])
+        if include_playbooks:
+            pbs = self.playbooks.list_for_account(acc["id"], account_url=acc.get("app_url", ""))
+            out["available_playbooks"] = [p["name"] for p in pbs]
+        return out
+
+    def _safe_auto_sync(self) -> None:
+        sync_fn = getattr(self.store, "maybe_auto_sync_push", None)
+        if callable(sync_fn):
+            try:
+                sync_fn()
+            except Exception:
+                pass
+
+    def _graceful_stop_profile(self, account_id: str) -> dict[str, Any]:
+        graceful_fn = getattr(self.launcher, "graceful_stop", None)
+        if callable(graceful_fn):
+            return graceful_fn(account_id)
+        res = self.launcher.stop(account_id)
+        return {
+            "ok": bool(res.get("ok", True)),
+            "stopped": bool(res.get("stopped", False)),
+            "graceful": False,
+            "account_id": account_id,
+        }
+
     def _tool_list_accounts(self, _args: dict[str, Any]) -> dict[str, Any]:
         accounts = self.store.list_accounts()
         running = set(self.launcher.running_ids())
         cdp_ports = self.launcher.running_cdp_ports()
-        items = []
-        for acc in accounts:
-            cport = cdp_ports.get(acc["id"])
-            proxy = redact_proxy_url(self.launcher._resolve_proxy(acc) or "direct")
-            pbs = self.playbooks.list_for_account(acc["id"], account_url=acc.get("app_url", ""))
-            items.append(
-                {
-                    "id": acc["id"],
-                    "label": acc["label"],
-                    "email": acc["email"],
-                    "tier": acc["tier"],
-                    "browser": acc["browser"],
-                    "running": acc["id"] in running,
-                    "cdp_port": cport,
-                    "proxy": proxy,
-                    "available_playbooks": [p["name"] for p in pbs],
-                }
+        items = [
+            self._public_account_summary(
+                acc,
+                running=running,
+                cdp_ports=cdp_ports,
+                include_playbooks=True,
             )
+            for acc in accounts
+        ]
         return {"accounts": items, "count": len(items)}
 
     def _tool_open_account(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -623,6 +878,227 @@ class MCPServer:
             ),
         }
 
+    def _tool_update_account(self, args: dict[str, Any]) -> dict[str, Any]:
+        _reject_sensitive_fields(args)
+        unknown = sorted(k for k in args.keys() if k != "account" and k not in _EDITABLE_ACCOUNT_FIELDS)
+        if unknown:
+            raise ValueError("Unsupported account field(s): " + ", ".join(unknown))
+
+        acc = _resolve_account(self.store, str(args.get("account") or ""))
+        patch: dict[str, Any] = {}
+
+        if "label" in args and args["label"] is not None:
+            patch["label"] = str(args["label"]).strip()
+        if "email" in args and args["email"] is not None:
+            patch["email"] = str(args["email"]).strip()
+        if "tier" in args and args["tier"] is not None:
+            tier = str(args["tier"]).strip().lower()
+            if tier not in ("hot", "cold"):
+                raise ValueError("Invalid 'tier': must be 'hot' or 'cold'.")
+            patch["tier"] = tier
+        if "browser" in args and args["browser"] is not None:
+            browser = str(args["browser"]).strip().lower()
+            if browser not in ("edge", "chrome"):
+                raise ValueError("Invalid 'browser': must be 'edge' or 'chrome'.")
+            patch["browser"] = browser
+        if "proxy_url" in args and args["proxy_url"] is not None:
+            patch["proxy_url"] = str(args["proxy_url"]).strip()
+        if "app_url" in args and args["app_url"] is not None:
+            patch["app_url"] = _validate_http_url(str(args["app_url"]))
+        if "color" in args and args["color"] is not None:
+            color = str(args["color"]).strip()
+            if color and not _HEX_COLOR_RE.fullmatch(color):
+                raise ValueError(f"Invalid 'color' '{color}': must be a hex color such as '#3b82f6'.")
+            if color:
+                patch["color"] = color
+        if "notes" in args and args["notes"] is not None:
+            patch["notes"] = str(args["notes"]).strip()
+        if "pinned" in args and args["pinned"] is not None:
+            if not isinstance(args["pinned"], bool):
+                raise ValueError("Invalid 'pinned': must be a boolean.")
+            patch["pinned"] = args["pinned"]
+        if "tags" in args and args["tags"] is not None:
+            if not isinstance(args["tags"], list):
+                raise ValueError("Invalid 'tags': must be an array of strings.")
+            patch["tags"] = [str(t).strip() for t in args["tags"] if str(t).strip()]
+
+        if not patch:
+            raise ValueError("No editable account fields were provided.")
+
+        updated = self.store.update_account(acc["id"], patch)
+        self._safe_auto_sync()
+        running = set(self.launcher.running_ids())
+        cdp_ports = self.launcher.running_cdp_ports()
+        return {
+            "ok": True,
+            "account_id": updated["id"],
+            "updated_fields": sorted(patch.keys()),
+            "account": self._public_account_summary(
+                updated,
+                running=running,
+                cdp_ports=cdp_ports,
+                include_playbooks=True,
+            ),
+        }
+
+    def _tool_request_login(self, args: dict[str, Any]) -> dict[str, Any]:
+        _reject_sensitive_fields(args)
+        url = _validate_http_url(str(args.get("url") or ""))
+        account_query = str(args.get("account") or "").strip()
+        created_account = False
+
+        if account_query:
+            acc = _resolve_account(self.store, account_query)
+            # If this profile is currently running with CDP attached (e.g. minimized background window),
+            # gracefully close it first so the clean zero-CDP login window launches visibly without
+            # inheriting the CDP debugging flag.
+            existing_cdp = self.launcher.get_cdp_info(acc["id"], force=True)
+            if existing_cdp and existing_cdp.get("cdp_port"):
+                self._graceful_stop_profile(acc["id"])
+        else:
+            settings = self.store.get_settings()
+            browser = str(args.get("browser") or settings.get("default_browser", "edge")).strip().lower()
+            if browser not in ("edge", "chrome"):
+                raise ValueError("Invalid 'browser': must be 'edge' or 'chrome'.")
+            tier = str(args.get("tier") or "cold").strip().lower()
+            if tier not in ("hot", "cold"):
+                raise ValueError("Invalid 'tier': must be 'hot' or 'cold'.")
+            label = str(args.get("label") or "").strip() or _infer_label_from_url(url)
+            email = str(args.get("email") or "").strip()
+            proxy_url = str(args.get("proxy_url") or "").strip()
+            notes = str(args.get("notes") or "").strip()
+            raw_tags = args.get("tags")
+            if raw_tags is not None and not isinstance(raw_tags, list):
+                raise ValueError("Invalid 'tags': must be an array of strings.")
+            tags = [str(t).strip() for t in (raw_tags or []) if str(t).strip()]
+
+            acc = self.store.create_account(
+                {
+                    "label": label,
+                    "email": email,
+                    "tier": tier,
+                    "browser": browser,
+                    "proxy_url": proxy_url,
+                    "app_url": url,
+                    "notes": notes,
+                    "tags": tags,
+                }
+            )
+            self._safe_auto_sync()
+            created_account = True
+
+        res = self.launcher.launch(
+            acc["id"],
+            mode="normal",
+            target_url=url,
+            enable_cdp=False,
+        )
+        running = set(self.launcher.running_ids())
+        cdp_ports = self.launcher.running_cdp_ports()
+        return {
+            "ok": True,
+            "status": "waiting_for_user_login",
+            "created_account": created_account,
+            "account_id": acc["id"],
+            "account": self._public_account_summary(
+                acc,
+                running=running,
+                cdp_ports=cdp_ports,
+                include_playbooks=True,
+            ),
+            "url": url,
+            "cdp_enabled": False,
+            "proxy": redact_proxy_url(res.get("proxy") or ""),
+            "message": redact_proxy_url(res.get("message") or ""),
+            "next_step": (
+                f"Inform the user that a clean login browser window for '{acc['label']}' is now open at {url}. "
+                "Ask the user to finish signing in and reply once done (e.g. '我登录了' / 'I logged in'), "
+                f"then call complete_login(account='{acc['id']}') to save the session and resume."
+            ),
+        }
+
+    def _tool_complete_login(self, args: dict[str, Any]) -> dict[str, Any]:
+        _reject_sensitive_fields(args)
+        acc = _resolve_account(self.store, str(args.get("account") or ""))
+        attach_cdp = True if "attach_cdp" not in args else bool(args["attach_cdp"])
+        url_arg = args.get("url")
+        target_url = _validate_http_url(str(url_arg)) if url_arg else None
+
+        close_res = self._graceful_stop_profile(acc["id"])
+
+        detected: dict[str, Any] = {}
+        detect_fn = getattr(self.launcher, "detect_signed_in_account", None)
+        if callable(detect_fn):
+            try:
+                detected = detect_fn(acc["id"]) or {}
+            except Exception:
+                detected = {}
+
+        patch: dict[str, Any] = {}
+        if "label" in args and args["label"] is not None:
+            val = str(args["label"]).strip()
+            if val:
+                patch["label"] = val
+        if "email" in args and args["email"] is not None:
+            patch["email"] = str(args["email"]).strip()
+        elif not acc.get("email") and detected.get("email"):
+            patch["email"] = str(detected["email"]).strip()
+        if "notes" in args and args["notes"] is not None:
+            patch["notes"] = str(args["notes"]).strip()
+        if "tags" in args and args["tags"] is not None:
+            if not isinstance(args["tags"], list):
+                raise ValueError("Invalid 'tags': must be an array of strings.")
+            patch["tags"] = [str(t).strip() for t in args["tags"] if str(t).strip()]
+
+        if patch:
+            acc = self.store.update_account(acc["id"], patch)
+            self._safe_auto_sync()
+
+        cdp_info: dict[str, Any] = {
+            "cdp_port": None,
+            "cdp_http": "",
+            "cdp_ws": "",
+        }
+        if attach_cdp:
+            launch_res = self.launcher.launch(
+                acc["id"],
+                mode="normal",
+                target_url=target_url,
+                enable_cdp=True,
+            )
+            cdp_info = {
+                "cdp_port": launch_res.get("cdp_port"),
+                "cdp_http": launch_res.get("cdp_http") or "",
+                "cdp_ws": launch_res.get("cdp_ws") or "",
+            }
+
+        running = set(self.launcher.running_ids())
+        cdp_ports = self.launcher.running_cdp_ports()
+        pbs = self.playbooks.list_for_account(acc["id"], account_url=acc.get("app_url", ""))
+        return {
+            "ok": True,
+            "status": "login_saved",
+            "session_saved": True,
+            "graceful_flush": bool(close_res.get("graceful", False)),
+            "has_session_data": bool(detected.get("has_session", False)),
+            "detected_email": str(detected.get("email") or ""),
+            "account_id": acc["id"],
+            "account": self._public_account_summary(
+                acc,
+                running=running,
+                cdp_ports=cdp_ports,
+                include_playbooks=True,
+            ),
+            "cdp_attached": attach_cdp,
+            "cdp_port": cdp_info["cdp_port"],
+            "cdp_http": cdp_info["cdp_http"],
+            "cdp_ws": cdp_info["cdp_ws"],
+            "available_playbooks": [
+                {"name": p["name"], "description": p["description"], "status": p["status"]}
+                for p in pbs
+            ],
+        }
+
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         """Dispatch an MCP tool call by name."""
         handlers = {
@@ -632,6 +1108,9 @@ class MCPServer:
             "list_tabs": self._tool_list_tabs,
             "open_url_in_account": self._tool_open_url_in_account,
             "get_totp": self._tool_get_totp,
+            "update_account": self._tool_update_account,
+            "request_login": self._tool_request_login,
+            "complete_login": self._tool_complete_login,
             "get_playbooks": self._tool_get_playbooks,
             "save_playbook": self._tool_save_playbook,
         }
@@ -803,7 +1282,11 @@ class MCPServer:
             if tool_name in self._CORE_TOOL_NAMES:
                 try:
                     result = await asyncio.to_thread(self.call_tool, tool_name, tool_args)
-                    if tool_name == "stop_account" and self.proxy is not None and result.get("account_id"):
+                    if (
+                        tool_name in ("stop_account", "request_login", "complete_login")
+                        and self.proxy is not None
+                        and result.get("account_id")
+                    ):
                         await self.proxy.close_account(str(result["account_id"]))
                     return {
                         "jsonrpc": "2.0",

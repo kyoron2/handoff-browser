@@ -40,6 +40,8 @@ class _FakeLauncher:
         self._fixed_cdp_port = cdp_port
         self.launch_calls: list[dict[str, Any]] = []
         self.stop_calls: list[str] = []
+        self.graceful_stop_calls: list[str] = []
+        self.detected_accounts: dict[str, dict[str, Any]] = {}
 
     def running_ids(self) -> list[str]:
         return sorted(self._running)
@@ -110,6 +112,28 @@ class _FakeLauncher:
         self._running.discard(account_id)
         self._cdp_ports.pop(account_id, None)
         return {"ok": True, "stopped": was_running, "account_id": account_id}
+
+    def graceful_stop(self, account_id: str, timeout: float = 5.0) -> dict[str, Any]:
+        self.graceful_stop_calls.append(account_id)
+        was_running = account_id in self._running
+        self._running.discard(account_id)
+        self._cdp_ports.pop(account_id, None)
+        return {"ok": True, "stopped": was_running, "graceful": True, "account_id": account_id}
+
+    def detect_signed_in_account(self, profile_id: str) -> dict[str, Any]:
+        return dict(
+            self.detected_accounts.get(
+                profile_id,
+                {
+                    "profile_id": profile_id,
+                    "detected": False,
+                    "email": "",
+                    "name": "",
+                    "has_session": True,
+                    "running": profile_id in self._running,
+                },
+            )
+        )
 
 
 class _FakeCDPHandler(BaseHTTPRequestHandler):
@@ -217,6 +241,9 @@ class TestMCPServer(unittest.TestCase):
                     "list_tabs",
                     "open_url_in_account",
                     "get_totp",
+                    "update_account",
+                    "request_login",
+                    "complete_login",
                     "get_playbooks",
                     "save_playbook",
                 ],
@@ -378,7 +405,7 @@ class TestMCPServer(unittest.TestCase):
             self.assertEqual(len(lines), 3)
             by_id = {m["id"]: m for m in lines}
             self.assertEqual(by_id[1]["result"]["serverInfo"]["name"], "handoff-browser")
-            self.assertEqual(len(by_id[2]["result"]["tools"]), 8)
+            self.assertEqual(len(by_id[2]["result"]["tools"]), len(TOOLS_SPEC))
             # UTF-8 Chinese account name must survive stdin -> stdout intact (even in error text)
             self.assertIn("抖音中文测试", by_id[3]["result"]["content"][0]["text"])
             self.assertTrue((Path(tmp) / "vault.db").exists())
@@ -500,9 +527,9 @@ for raw in sys.stdin:
             )
             by_id = {r["id"]: r for r in responses}
 
-            # 1. tools/list has 6 core + 2 proxied tools with `account` injected
+            # 1. tools/list has core + 2 proxied tools with `account` injected
             tools = by_id[2]["result"]["tools"]
-            self.assertEqual(len(tools), 10)
+            self.assertEqual(len(tools), len(TOOLS_SPEC) + 2)
             by_name = {t["name"]: t for t in tools}
             self.assertIn("account", by_name["browser_navigate"]["inputSchema"]["properties"])
             self.assertIn("account", by_name["browser_navigate"]["inputSchema"]["required"])
@@ -555,6 +582,239 @@ for raw in sys.stdin:
         # Paths with spaces should be quoted in claude_code CLI command
         s2 = build_unified_mcp_snippets(r"C:\Program Files\Handoff\handoff.exe")
         self.assertIn('"C:\\Program Files\\Handoff\\handoff.exe"', s2["claude_code"])
+
+    def test_update_account_edits_metadata_without_exposing_or_touching_secrets(self) -> None:
+        raw_pw = "UltraSecretPass!888"
+        raw_totp = "JBSWY3DPEHPK3PXP"
+        raw_backup = "1111-2222\n3333-4444"
+        raw_extra = "sk-live-super-secret-key"
+        raw_proxy_creds = "proxyuser:proxypass99"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            acc = store.create_account(
+                {
+                    "label": "MainGoogle",
+                    "email": "main@gmail.com",
+                    "tier": "cold",
+                    "browser": "edge",
+                    "proxy_url": f"http://{raw_proxy_creds}@127.0.0.1:7890",
+                    "app_url": "https://mail.google.com",
+                    "notes": "initial",
+                    "password": raw_pw,
+                    "totp_secret": raw_totp,
+                    "backup_codes": raw_backup,
+                    "extra_keys": raw_extra,
+                }
+            )
+            # Non-email web account should also be editable via update_account
+            web_acc = store.create_account(
+                {
+                    "label": "小红书",
+                    "email": "",
+                    "app_url": "https://creator.xiaohongshu.com",
+                }
+            )
+            launcher = _FakeLauncher(store)
+
+            responses = self._send_stdio(
+                store,
+                launcher,
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "update_account",
+                            "arguments": {
+                                "account": "MainGoogle",
+                                "label": "WorkPrimary",
+                                "tier": "hot",
+                                "browser": "chrome",
+                                "app_url": "https://aistudio.google.com",
+                                "color": "#10b981",
+                                "notes": "Updated by AI safely",
+                                "pinned": True,
+                                "tags": ["work", "ai"],
+                            },
+                        },
+                    },
+                    # Attempt to touch sensitive fields -> must be rejected
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "update_account",
+                            "arguments": {"account": "WorkPrimary", "password": "hacked"},
+                        },
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "update_account",
+                            "arguments": {"account": "WorkPrimary", "totp_secret": "AAAA"},
+                        },
+                    },
+                    # Invalid app_url / color -> must be rejected
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "update_account",
+                            "arguments": {"account": "WorkPrimary", "app_url": "javascript:alert(1)"},
+                        },
+                    },
+                    # Edit non-email account safely
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 5,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "update_account",
+                            "arguments": {"account": web_acc["id"], "notes": "内容运营号", "tags": ["自媒体"]},
+                        },
+                    },
+                    # list_accounts should reflect updates without exposing secrets
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "tools/call",
+                        "params": {"name": "list_accounts", "arguments": {}},
+                    },
+                ],
+            )
+
+            all_text = json.dumps(responses, ensure_ascii=False)
+            for secret in (raw_pw, raw_totp, raw_backup, raw_extra, raw_proxy_creds, "profile_dir"):
+                self.assertNotIn(secret, all_text)
+
+            by_id = {r["id"]: r for r in responses}
+            self.assertFalse(by_id[1]["result"]["isError"])
+            upd = json.loads(by_id[1]["result"]["content"][0]["text"])
+            self.assertTrue(upd["ok"])
+            self.assertEqual(upd["account"]["label"], "WorkPrimary")
+            self.assertEqual(upd["account"]["tier"], "hot")
+            self.assertEqual(upd["account"]["browser"], "chrome")
+            self.assertEqual(upd["account"]["app_url"], "https://aistudio.google.com")
+            self.assertEqual(upd["account"]["color"], "#10b981")
+            self.assertEqual(upd["account"]["notes"], "Updated by AI safely")
+            self.assertTrue(upd["account"]["pinned"])
+            self.assertEqual(upd["account"]["tags"], ["work", "ai"])
+            self.assertEqual(upd["account"]["proxy"], "http://***@127.0.0.1:7890")
+            self.assertTrue(upd["account"]["has_password"])
+            self.assertTrue(upd["account"]["has_totp"])
+
+            # Sensitive field attempts and bad URL rejected
+            self.assertTrue(by_id[2]["result"]["isError"])
+            self.assertTrue(by_id[3]["result"]["isError"])
+            self.assertTrue(by_id[4]["result"]["isError"])
+
+            # Non-email account edited cleanly
+            self.assertFalse(by_id[5]["result"]["isError"])
+            web_upd = json.loads(by_id[5]["result"]["content"][0]["text"])
+            self.assertEqual(web_upd["account"]["notes"], "内容运营号")
+            self.assertEqual(web_upd["account"]["tags"], ["自媒体"])
+
+            # Verify vault secrets remain completely intact
+            secrets = store.get_account_secrets(acc["id"])
+            self.assertEqual(secrets["password"], raw_pw)
+            self.assertEqual(secrets["totp_secret"], raw_totp)
+            self.assertEqual(secrets["backup_codes"], raw_backup)
+            self.assertEqual(secrets["extra_keys"], raw_extra)
+
+    def test_guided_login_handoff_new_site_and_existing_account(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            existing = store.create_account({"label": "Work", "email": "work@gmail.com"})
+            launcher = _FakeLauncher(store, cdp_port=19288)
+            server = MCPServer(store=store, launcher=launcher, enable_proxy=False)
+
+            # 1. New site login request -> auto-creates account & opens clean zero-CDP window
+            req_new = server.call_tool(
+                "request_login",
+                {
+                    "url": "https://creator.xiaohongshu.com/login",
+                    "label": "小红书运营",
+                    "tags": ["自媒体"],
+                    "notes": "AI 工作流自动创建",
+                },
+            )
+            self.assertTrue(req_new["ok"])
+            self.assertTrue(req_new["created_account"])
+            self.assertEqual(req_new["status"], "waiting_for_user_login")
+            self.assertFalse(req_new["cdp_enabled"])
+            self.assertEqual(req_new["account"]["label"], "小红书运营")
+            self.assertEqual(req_new["account"]["app_url"], "https://creator.xiaohongshu.com/login")
+            self.assertEqual(launcher.launch_calls[-1]["enable_cdp"], False)
+            self.assertEqual(launcher.launch_calls[-1]["target_url"], "https://creator.xiaohongshu.com/login")
+
+            new_id = req_new["account_id"]
+            launcher.detected_accounts[new_id] = {
+                "profile_id": new_id,
+                "detected": True,
+                "email": "xhs-owner@example.com",
+                "name": "Owner",
+                "has_session": True,
+                "running": False,
+            }
+
+            # 2. User replies "我登录了" -> complete_login flushes cookies, saves metadata & attaches CDP
+            done_new = server.call_tool(
+                "complete_login",
+                {
+                    "account": "小红书运营",
+                    "url": "https://creator.xiaohongshu.com/home",
+                },
+            )
+            self.assertTrue(done_new["ok"])
+            self.assertEqual(done_new["status"], "login_saved")
+            self.assertTrue(done_new["session_saved"])
+            self.assertTrue(done_new["graceful_flush"])
+            self.assertTrue(done_new["cdp_attached"])
+            self.assertEqual(done_new["cdp_port"], 19288)
+            self.assertEqual(done_new["detected_email"], "xhs-owner@example.com")
+            self.assertEqual(done_new["account"]["email"], "xhs-owner@example.com")
+            self.assertIn(new_id, launcher.graceful_stop_calls)
+            self.assertEqual(launcher.launch_calls[-1]["enable_cdp"], True)
+            self.assertEqual(launcher.launch_calls[-1]["target_url"], "https://creator.xiaohongshu.com/home")
+
+            # 3. Existing account running with CDP -> request_login closes CDP first & opens clean window
+            server.call_tool("open_account", {"account": "Work", "enable_cdp": True})
+            self.assertIn(existing["id"], launcher.running_cdp_ports())
+
+            req_existing = server.call_tool(
+                "request_login",
+                {"account": "Work", "url": "https://github.com/login"},
+            )
+            self.assertTrue(req_existing["ok"])
+            self.assertFalse(req_existing["created_account"])
+            self.assertIn(existing["id"], launcher.graceful_stop_calls)
+            self.assertEqual(launcher.launch_calls[-1]["enable_cdp"], False)
+            self.assertEqual(launcher.launch_calls[-1]["target_url"], "https://github.com/login")
+
+            # complete_login with attach_cdp=False saves session without relaunching CDP
+            launch_count_before = len(launcher.launch_calls)
+            done_existing = server.call_tool(
+                "complete_login",
+                {"account": "Work", "attach_cdp": False, "notes": "GitHub logged in"},
+            )
+            self.assertTrue(done_existing["ok"])
+            self.assertFalse(done_existing["cdp_attached"])
+            self.assertIsNone(done_existing["cdp_port"])
+            self.assertEqual(done_existing["account"]["notes"], "GitHub logged in")
+            self.assertEqual(len(launcher.launch_calls), launch_count_before)
+
+            # 4. Omitting label auto-infers domain label from URL
+            req_inferred = server.call_tool(
+                "request_login",
+                {"url": "https://www.notion.so/login"},
+            )
+            self.assertEqual(req_inferred["account"]["label"], "notion.so")
 
 
 _MOCK_CHILD_LARGE = r'''

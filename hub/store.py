@@ -352,8 +352,8 @@ class VaultStore:
 
             label = (data.get("label") if "label" in data else row["label"]).strip()
             email = (data.get("email") if "email" in data else row["email"]).strip()
-            if not email:
-                raise ValueError("邮箱不能为空")
+            if not email and not label:
+                raise ValueError("邮箱或显示名称至少填写一项")
             if not label:
                 label = email.split("@")[0]
 
