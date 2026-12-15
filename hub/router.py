@@ -43,10 +43,19 @@ def _find_pythonw() -> str:
     return sys.executable
 
 
+def _resolve_frozen_gui_exe(executable: str | None = None) -> Path:
+    """Resolve the GUI Handoff.exe path when running frozen (even if invoked via handoff-cli.exe)."""
+    exe_path = Path(executable if executable is not None else sys.executable).resolve()
+    gui_sibling = exe_path.parent / ("Handoff.exe" if os.name == "nt" else "Handoff")
+    if gui_sibling.exists():
+        return gui_sibling
+    return exe_path
+
+
 def _router_command(frozen: bool | None = None, executable: str | None = None) -> str:
     is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
     if is_frozen:
-        exe = str(Path(executable if executable is not None else sys.executable).resolve())
+        exe = str(_resolve_frozen_gui_exe(executable))
         return f'"{exe}" --route-url "%1"'
     pyw = _find_pythonw()
     script = BASE_DIR / "hub" / "router.py"
@@ -205,7 +214,7 @@ def launch_test_picker(url: str = "") -> dict[str, Any]:
     """Spawn a detached router picker popup process so the Web UI can preview it non-blockingly."""
     test_url = validate_browser_url((url or "").strip() or SAMPLE_OAUTH_TEST_URL)
     if getattr(sys, "frozen", False):
-        cmd = [str(Path(sys.executable).resolve()), "--route-url", test_url, "--test"]
+        cmd = [str(_resolve_frozen_gui_exe()), "--route-url", test_url, "--test"]
     else:
         pyw = _find_pythonw()
         script = str(BASE_DIR / "hub" / "router.py")

@@ -48,14 +48,24 @@ jobs:
         run: |
           python build_exe.py --clean --zip --zip-name Handoff-windows-x64.zip
 
-      - name: Verify built executable exists
+      - name: Verify built executables and skill bundle
         shell: pwsh
         run: |
           if (-not (Test-Path "dist/Handoff/Handoff.exe")) {
             throw "Handoff.exe was not generated!"
           }
+          if (-not (Test-Path "dist/Handoff/handoff-cli.exe")) {
+            throw "handoff-cli.exe was not generated!"
+          }
+          if (-not (Test-Path "dist/Handoff/skills/handoff/SKILL.md")) {
+            throw "skills/handoff/SKILL.md was not copied to bundle root!"
+          }
           if (-not (Test-Path "dist/Handoff-windows-x64.zip")) {
             throw "Handoff-windows-x64.zip was not generated!"
+          }
+          & "dist/Handoff/handoff-cli.exe" --help | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            throw "handoff-cli.exe --help failed (exit $LASTEXITCODE)"
           }
 
       - name: Upload build artifact

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -284,8 +285,18 @@ def _cmd_import(args: argparse.Namespace, store: VaultStore, _launcher: BrowserL
     return 0
 
 
+CLI_SUBCOMMANDS = frozenset(
+    {"ls", "login", "up", "down", "cdp", "mcp", "mcp-server", "proxy", "import", "ui", "router"}
+)
+
+
 def _cmd_ui(args: argparse.Namespace, _store: VaultStore, _launcher: BrowserLauncher) -> int:
-    cmd = [sys.executable, str(BASE_DIR / "app.py"), "--port", str(args.port)]
+    if getattr(sys, "frozen", False):
+        gui_exe = BASE_DIR / ("Handoff.exe" if sys.platform == "win32" else "Handoff")
+        target = gui_exe if gui_exe.exists() else Path(sys.executable).resolve()
+        cmd = [str(target), "--port", str(args.port)]
+    else:
+        cmd = [sys.executable, str(BASE_DIR / "app.py"), "--port", str(args.port)]
     if args.no_browser:
         cmd.append("--no-browser")
     if args.no_tray:
@@ -527,9 +538,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command != "mcp-server":
+        _ensure_utf8_stdio()
     store = VaultStore()
     launcher = BrowserLauncher(store)
     return int(args.func(args, store, launcher))

@@ -11,9 +11,12 @@ Handoff manages isolated local Edge/Chrome profiles (`--user-data-dir`) that the
 
 ## 1. Check or Bootstrap `handoff`
 
-Check whether `handoff` is installed; if not, run it zero-install via `uvx`:
+Check whether `handoff` is installed (or use `handoff-cli.exe` from the Windows portable bundle); if not, run it zero-install via `uvx`:
 
 ```bash
+# If using the Windows portable bundle (shares data/ with Handoff.exe):
+.\handoff-cli.exe ls
+
 # If installed globally or in venv:
 handoff ls
 

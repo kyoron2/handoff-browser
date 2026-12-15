@@ -21,7 +21,7 @@ import urllib.request
 from hub.launcher import BrowserLauncher
 from hub.mcp_proxy import PlaywrightMCPProxy
 from hub.playbooks import PlaybookStore
-from hub.store import RESOURCE_DIR, VaultStore
+from hub.store import BASE_DIR, RESOURCE_DIR, VaultStore
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {
@@ -478,8 +478,12 @@ def build_unified_mcp_snippets(ghub_cmd: str | None = None) -> dict[str, Any]:
         f'# codex mcp add handoff -- {quoted_cmd} mcp-server'
     )
 
-    project_root = RESOURCE_DIR
-    local_skill_dir = RESOURCE_DIR / "skills" / "handoff"
+    # Prefer top-level BASE_DIR/skills/handoff when present (so portable Windows bundles expose skills/ right next to Handoff.exe)
+    if (BASE_DIR / "skills" / "handoff" / "SKILL.md").exists():
+        project_root = BASE_DIR
+    else:
+        project_root = RESOURCE_DIR
+    local_skill_dir = project_root / "skills" / "handoff"
     local_skill_file = local_skill_dir / "SKILL.md"
 
     return {

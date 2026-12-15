@@ -1034,7 +1034,20 @@ class TestPackagingAndReleaseWorkflow(unittest.TestCase):
         content = spec_path.read_text(encoding="utf-8")
         # Must parse as valid Python AST
         ast.parse(content, filename=str(spec_path))
-        for expected in ("app.py", "web", "app.ico", "Handoff", "console=False", "pystray", "PIL", "webview", "cryptography"):
+        for expected in (
+            "app.py",
+            "web",
+            "skills",
+            "app.ico",
+            "Handoff",
+            "handoff-cli",
+            "console=False",
+            "console=True",
+            "pystray",
+            "PIL",
+            "webview",
+            "cryptography",
+        ):
             self.assertIn(expected, content)
 
     def test_build_exe_helper_commands_and_zip(self) -> None:
@@ -1052,15 +1065,54 @@ class TestPackagingAndReleaseWorkflow(unittest.TestCase):
             bundle = Path(tmp) / "Handoff"
             bundle.mkdir()
             (bundle / "Handoff.exe").write_bytes(b"MZ-fake-exe")
+            (bundle / "handoff-cli.exe").write_bytes(b"MZ-fake-cli")
             (bundle / "web").mkdir()
             (bundle / "web" / "index.html").write_text("<h1>Handoff</h1>", encoding="utf-8")
+            build_exe.sync_top_level_skills(bundle)
+            self.assertTrue((bundle / "skills" / "handoff" / "SKILL.md").exists())
 
             zip_path = build_exe.create_release_zip(bundle, Path(tmp) / "out.zip")
             self.assertTrue(zip_path.exists())
             with zipfile.ZipFile(zip_path, "r") as zf:
                 names = set(zf.namelist())
                 self.assertIn("Handoff/Handoff.exe", names)
+                self.assertIn("Handoff/handoff-cli.exe", names)
+                self.assertIn("Handoff/skills/handoff/SKILL.md", names)
                 self.assertIn("Handoff/web/index.html", names)
+
+    def test_app_entry_dispatches_cli_and_mcp_subcommands(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ)
+            env["HANDOFF_DATA_DIR"] = tmp
+            env["HANDOFF_DISABLE_PLAYWRIGHT_PROXY"] = "1"
+
+            # 1. `app.py ls --json` dispatches to hub.cli cleanly
+            ls_proc = subprocess.run(
+                [sys.executable, str(ROOT_DIR / "app.py"), "ls", "--json"],
+                capture_output=True,
+                text=True,
+                cwd=str(ROOT_DIR),
+                env=env,
+                timeout=15,
+            )
+            self.assertEqual(ls_proc.returncode, 0, msg=ls_proc.stderr)
+            self.assertEqual(json.loads(ls_proc.stdout), [])
+
+            # 2. `app.py mcp-server` responds to MCP initialize over stdio
+            init_req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}) + "\n"
+            mcp_proc = subprocess.run(
+                [sys.executable, str(ROOT_DIR / "app.py"), "mcp-server"],
+                input=init_req.encode("utf-8"),
+                capture_output=True,
+                cwd=str(ROOT_DIR),
+                env=env,
+                timeout=15,
+            )
+            self.assertEqual(mcp_proc.returncode, 0, msg=mcp_proc.stderr.decode("utf-8", errors="replace"))
+            resp = json.loads(mcp_proc.stdout.decode("utf-8").strip().splitlines()[0])
+            self.assertEqual(resp["result"]["serverInfo"]["name"], "handoff-browser")
 
     def test_github_release_workflow_exists_and_is_valid(self) -> None:
         wf_path = ROOT_DIR / ".github" / "workflows" / "release.yml"
@@ -1224,6 +1276,14 @@ class TestP0P1Hardening(unittest.TestCase):
 
             router_cmd = _router_command(frozen=True, executable=str(exe_path))
             self.assertEqual(router_cmd, f'"{exe_path.resolve()}" --route-url "%1"')
+
+            # When invoked from handoff-cli.exe alongside Handoff.exe, router still registers GUI Handoff.exe
+            app_dir.mkdir(parents=True, exist_ok=True)
+            exe_path.write_bytes(b"MZ")
+            cli_path = app_dir / "handoff-cli.exe"
+            cli_path.write_bytes(b"MZ")
+            cli_router_cmd = _router_command(frozen=True, executable=str(cli_path))
+            self.assertEqual(cli_router_cmd, f'"{exe_path.resolve()}" --route-url "%1"')
 
             mcp_cmd = _resolve_ghub_command(frozen=True, executable=str(exe_path))
             self.assertEqual(mcp_cmd, str(exe_path.resolve()))

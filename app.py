@@ -78,11 +78,17 @@ def _notify_existing_instance_show(host: str, port: int) -> bool:
 
 
 def main() -> None:
-    # Self-contained frozen/CLI sub-modes (so Handoff.exe works directly for MCP & OAuth routing)
-    if len(sys.argv) >= 2 and sys.argv[1] == "mcp-server":
-        from hub.mcp_server import run_mcp_server
+    # Self-contained frozen/CLI sub-modes (so Handoff.exe works directly for MCP, CLI & OAuth routing)
+    if len(sys.argv) >= 2:
+        first_arg = sys.argv[1]
+        if first_arg == "mcp-server":
+            from hub.mcp_server import run_mcp_server
 
-        raise SystemExit(run_mcp_server())
+            raise SystemExit(run_mcp_server())
+        from hub.cli import CLI_SUBCOMMANDS, main as cli_main
+
+        if first_arg in CLI_SUBCOMMANDS:
+            raise SystemExit(cli_main(sys.argv[1:]))
 
     parser = argparse.ArgumentParser(description="Handoff — Isolated Browser & Agent Bridge")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Localhost IPC port (default: 18420)")

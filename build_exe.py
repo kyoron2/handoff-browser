@@ -67,6 +67,18 @@ def create_release_zip(bundle_dir: Path, zip_path: Path) -> Path:
     return zip_path
 
 
+def sync_top_level_skills(bundle_dir: Path, skills_src: Path | None = None) -> Path | None:
+    """Copy skills/ to the bundle root so users and `npx skills add` find SKILL.md directly."""
+    src = skills_src if skills_src is not None else (ROOT_DIR / "skills")
+    if not src.exists():
+        return None
+    dst = bundle_dir / "skills"
+    if dst.exists():
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+    return dst
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build Handoff Windows .exe bundle via PyInstaller")
     parser.add_argument("--clean", action="store_true", help="Remove previous build/ and dist/ directories before building")
@@ -91,8 +103,12 @@ def main(argv: list[str] | None = None) -> int:
         return res.returncode
 
     bundle_dir = DIST_DIR / APP_NAME
+    sync_top_level_skills(bundle_dir)
     exe_path = bundle_dir / (f"{APP_NAME}.exe" if sys.platform == "win32" else APP_NAME)
+    cli_path = bundle_dir / ("handoff-cli.exe" if sys.platform == "win32" else "handoff-cli")
     print(f"Build complete: {exe_path}")
+    if cli_path.exists():
+        print(f"CLI companion:  {cli_path}")
 
     if args.zip:
         zip_path = create_release_zip(bundle_dir, DIST_DIR / args.zip_name)
