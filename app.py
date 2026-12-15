@@ -163,6 +163,25 @@ def main() -> None:
         if srv is not None:
             threading.Thread(target=srv.shutdown, daemon=True).start()
 
+    def pick_folder(initial_dir: str = "") -> str:
+        win = state.get("window")
+        if win is not None:
+            try:
+                import webview
+
+                dlg_type = getattr(getattr(webview, "FileDialog", None), "FOLDER", getattr(webview, "FOLDER_DIALOG", 20))
+                res = win.create_file_dialog(dlg_type, directory=initial_dir or "")
+                if res and isinstance(res, (list, tuple)) and res[0]:
+                    return str(res[0])
+                if isinstance(res, str):
+                    return res
+                return ""
+            except Exception:
+                pass
+        from hub.server import _pick_folder_fallback
+
+        return _pick_folder_fallback(initial_dir)
+
     server = create_server(
         store,
         launcher,
@@ -170,6 +189,7 @@ def main() -> None:
         port=args.port,
         on_accounts_changed=on_accounts_changed,
         on_show_window=show_window,
+        on_pick_folder=pick_folder,
     )
     state["server"] = server
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)

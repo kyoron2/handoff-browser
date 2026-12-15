@@ -19,7 +19,7 @@ export const CACHED_SETTING_FIELDS = ['flclash_host', 'flclash_port', 'default_b
 // Form fields the 5s poll must not overwrite while they hold unsaved edits.
 export const DIRTY_TRACKED_FIELDS = [
   'setHost', 'setPort', 'setGroup', 'setNode', 'setClipSec',
-  'setRouterFallback', 'setRouterPatterns', 'syncFolderInput',
+  'setRouterFallback', 'setRouterPatterns', 'syncFolderInput', 'setDataDirInput',
 ];
 
 export const store = {
@@ -168,10 +168,18 @@ export function applyStateToUI(nextState) {
     setRouterFallback: s.router_fallback_browser || 'edge',
     setRouterPatterns: s.router_patterns ?? '',
     syncFolderInput: s.sync_folder ?? '',
+    setDataDirInput: store.state.data_dir ?? '',
   };
   for (const [id, val] of Object.entries(fieldMap)) {
     const el = $(id);
     if (el && document.activeElement !== el && !store.dirtyFields.has(id)) el.value = val ?? '';
+  }
+
+  const dataDirPill = $('dataDirModePill');
+  if (dataDirPill) {
+    const isCustom = Boolean(store.state.data_dir_custom);
+    dataDirPill.textContent = isCustom ? t('settings.data_dir_custom_pill') : t('settings.data_dir_default_pill');
+    dataDirPill.className = isCustom ? 'pill-tag on' : 'pill-tag';
   }
 
   hooks.renderAccounts();

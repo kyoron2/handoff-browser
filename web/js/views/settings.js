@@ -306,3 +306,58 @@ export async function importVault(evt) {
     toast(t('toast.import_vault_fail', { msg: e.message }), 'error');
   }
 }
+
+export async function pickDataDir(btn) {
+  const input = $('setDataDirInput');
+  return withButtonBusy(btn, t('common.busy_opening'), async () => {
+    try {
+      const res = await api('/api/dialog/folder', {
+        method: 'POST',
+        body: JSON.stringify({ initial_dir: (input && input.value.trim()) || '' }),
+      });
+      if (res && res.path && input) {
+        input.value = res.path;
+        store.dirtyFields.add('setDataDirInput');
+      }
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  });
+}
+
+export async function applyDataDir(btn, resetToDefault = false) {
+  const input = $('setDataDirInput');
+  const migrateEl = $('dataDirMigrateCheck');
+  const dataDir = resetToDefault ? '' : ((input && input.value.trim()) || '');
+  if (!resetToDefault && !dataDir) {
+    return toast(t('toast.data_dir_empty'), 'error');
+  }
+  const migrate = Boolean(migrateEl && migrateEl.checked);
+  const snap = snapshotFields(['setDataDirInput']);
+  return withButtonBusy(btn, t('common.busy_saving'), async () => {
+    try {
+      const res = await api('/api/data-dir', {
+        method: 'POST',
+        body: JSON.stringify({ data_dir: dataDir, migrate }),
+      });
+      clearDirty(snap);
+      if (input && res.data_dir) input.value = res.data_dir;
+      await refreshState();
+      if (res.migrated) {
+        toast(t('toast.data_dir_migrated', { count: res.accounts_count ?? 0 }), 'success');
+      } else {
+        toast(t('toast.data_dir_switched', { count: res.accounts_count ?? 0 }), 'success');
+      }
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  });
+}
+
+export async function openDataDir() {
+  try {
+    await api('/api/data-dir/open', { method: 'POST', body: '{}' });
+  } catch (e) {
+    toast(e.message, 'error');
+  }
+}

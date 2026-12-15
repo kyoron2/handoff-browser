@@ -25,9 +25,9 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
-from hub.store import DATA_DIR
+import hub.store as _store_mod
 
-PLAYBOOKS_DIR = DATA_DIR / "playbooks"
+PLAYBOOKS_DIR = _store_mod.DATA_DIR / "playbooks"
 MAX_PLAYBOOK_BYTES = 32 * 1024  # 32 KB hard limit per playbook
 
 _RISK_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -207,7 +207,11 @@ class PlaybookStore:
     """File-backed store for account & site playbooks."""
 
     def __init__(self, root_dir: Path | None = None) -> None:
-        self.root_dir = Path(root_dir) if root_dir is not None else PLAYBOOKS_DIR
+        self.root_dir = Path(root_dir) if root_dir is not None else (_store_mod.DATA_DIR / "playbooks")
+
+    def switch_root_dir(self, new_root: Path) -> None:
+        """Hot-switch this PlaybookStore instance to a different playbooks directory."""
+        self.root_dir = Path(new_root)
 
     def _playbook_path(self, bucket: str, slug: str) -> Path:
         safe_bucket = re.sub(r"[^a-zA-Z0-9.\-_]+", "-", (bucket or "").strip()).strip(".-") or "general"

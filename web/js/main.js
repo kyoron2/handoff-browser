@@ -74,6 +74,9 @@ import {
   toggleAutostart,
   exportVault,
   importVault,
+  pickDataDir,
+  applyDataDir,
+  openDataDir,
 } from './views/settings.js';
 import {
   refreshDrawerDynamicMeta,
@@ -578,6 +581,10 @@ function bindEvents() {
   document.querySelectorAll('[data-autostart-switch]').forEach((sw) => {
     sw.addEventListener('click', toggleAutostart);
   });
+  $('pickDataDirBtn').addEventListener('click', (e) => pickDataDir(e.currentTarget));
+  $('applyDataDirBtn').addEventListener('click', (e) => applyDataDir(e.currentTarget, false));
+  $('resetDataDirBtn').addEventListener('click', (e) => applyDataDir(e.currentTarget, true));
+  $('openDataDirBtn').addEventListener('click', openDataDir);
   document.querySelectorAll('select[data-autosave]').forEach((sel) => {
     sel.addEventListener('change', () => saveSetting(sel.dataset.autosave, sel.value));
   });

@@ -29,6 +29,7 @@ else:
     wintypes = None  # type: ignore[assignment]
     winreg = None  # type: ignore[assignment]
 
+import hub.store as _store_mod
 from hub.store import BASE_DIR, PROFILES_DIR, VaultStore
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")

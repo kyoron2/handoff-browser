@@ -1304,6 +1304,46 @@ class TestP0P1Hardening(unittest.TestCase):
         self.assertEqual(src_base, src_res)
         self.assertEqual(src_base, ROOT_DIR.resolve())
 
+    def test_configurable_data_dir_resolution_and_migration(self) -> None:
+        from hub.server import _migrate_data_dir_contents
+        from hub.store import read_user_config, resolve_data_dir, set_configured_data_dir
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            base_dir = tmp_path / "app"
+            cfg_file = tmp_path / "user_cfg" / "config.json"
+            custom_dir = tmp_path / "MyHandoffData"
+            env_dir = tmp_path / "EnvOverrideData"
+
+            # 1. Default falls back to base_dir/data
+            self.assertEqual(resolve_data_dir(base_dir, env_value="", config_path=cfg_file), base_dir / "data")
+
+            # 2. Custom config persists and takes effect when env is empty
+            saved = set_configured_data_dir(str(custom_dir), config_path=cfg_file, base_dir=base_dir, update_globals=False)
+            self.assertEqual(saved, custom_dir.resolve())
+            self.assertEqual(read_user_config(cfg_file).get("data_dir"), str(custom_dir.resolve()))
+            self.assertEqual(resolve_data_dir(base_dir, env_value="", config_path=cfg_file), custom_dir.resolve())
+
+            # 3. HANDOFF_DATA_DIR env still takes highest priority
+            self.assertEqual(resolve_data_dir(base_dir, env_value=str(env_dir), config_path=cfg_file), env_dir.resolve())
+
+            # 4. Migration copies vault.db to empty target, never overwrites existing vault.db
+            src_data = tmp_path / "src_data"
+            dst_empty = tmp_path / "dst_empty"
+            store1 = VaultStore(db_path=src_data / "vault.db")
+            store1.create_account({"label": "KeepMe", "email": "keep@example.com"})
+            self.assertTrue(_migrate_data_dir_contents(src_data, dst_empty))
+            store2 = VaultStore(db_path=dst_empty / "vault.db")
+            self.assertEqual([a["label"] for a in store2.list_accounts()], ["KeepMe"])
+
+            # Existing vault in target must NOT be overwritten
+            self.assertFalse(_migrate_data_dir_contents(src_data, dst_empty))
+
+            # 5. Resetting to default removes data_dir from config.json
+            reset = set_configured_data_dir("", config_path=cfg_file, base_dir=base_dir, update_globals=False)
+            self.assertEqual(reset, (base_dir / "data").resolve())
+            self.assertNotIn("data_dir", read_user_config(cfg_file))
+
     def test_clipboard_endpoint(self) -> None:
         import urllib.error
         import urllib.request

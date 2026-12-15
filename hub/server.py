@@ -8,6 +8,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 from http import HTTPStatus
@@ -36,7 +37,8 @@ from hub.router import (
     register_as_browser,
     unregister_as_browser,
 )
-from hub.store import BASE_DIR, RESOURCE_DIR, VaultStore
+import hub.store as _store_mod
+from hub.store import BASE_DIR, RESOURCE_DIR, VaultStore, read_user_config, set_configured_data_dir
 from hub.totp import generate_totp
 
 WEB_DIR = RESOURCE_DIR / "web"
@@ -159,11 +161,63 @@ def set_autostart(enabled: bool) -> bool:
     return True
 
 
+def _pick_folder_fallback(initial_dir: str = "") -> str:
+    """Open a native folder picker dialog on Windows when running without a WebView2 window."""
+    if sys.platform != "win32":
+        return ""
+    init_escaped = (initial_dir or "").replace("'", "''")
+    ps = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+        "$d.Description = 'Select Handoff Data Directory'; "
+        "$d.ShowNewFolderButton = $true; "
+        + (f"if (Test-Path '{init_escaped}') {{ $d.SelectedPath = '{init_escaped}' }}; " if init_escaped else "")
+        + "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }"
+    )
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-Command", ps],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        if res.returncode == 0:
+            return (res.stdout or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _migrate_data_dir_contents(src_dir: Path, dst_dir: Path) -> bool:
+    """Copy vault.db, profiles/, and playbooks/ into an empty target data directory (never overwrites existing vault)."""
+    src = src_dir.resolve()
+    dst = dst_dir.resolve()
+    if src == dst or (dst / "vault.db").exists():
+        return False
+    if dst.is_relative_to(src):
+        raise ValueError("新目录不能放在当前数据目录内部，请换一个独立目录")
+    copied_any = False
+    dst.mkdir(parents=True, exist_ok=True)
+    src_db = src / "vault.db"
+    if src_db.is_file():
+        shutil.copy2(src_db, dst / "vault.db")
+        copied_any = True
+    for folder_name in ("profiles", "playbooks"):
+        src_sub = src / folder_name
+        dst_sub = dst / folder_name
+        if src_sub.is_dir() and any(src_sub.iterdir()) and not dst_sub.exists():
+            shutil.copytree(src_sub, dst_sub)
+            copied_any = True
+    return copied_any
+
+
 def make_handler(
     store: VaultStore,
     launcher: BrowserLauncher,
     on_accounts_changed: Any = None,
     on_show_window: Any = None,
+    on_pick_folder: Any = None,
     playbooks: PlaybookStore | None = None,
     api_token: str | None = None,
 ):
@@ -312,6 +366,10 @@ def make_handler(
                             "sync_configured": sync_st["sync_configured"],
                             "sync_has_passphrase": sync_st["sync_has_passphrase"],
                             "sync_last_at": sync_st["sync_last_at"],
+                            "data_dir": str(store.db_path.parent.resolve()),
+                            "default_data_dir": str((BASE_DIR / "data").resolve()),
+                            "data_dir_custom": bool(read_user_config().get("data_dir")),
+                            "data_dir_env_override": bool(os.environ.get("HANDOFF_DATA_DIR", "").strip()),
                         }
                     )
                     return
@@ -535,6 +593,61 @@ def make_handler(
                     settings = store.update_public_settings(body)
                     public_settings = {k: v for k, v in settings.items() if k != "sync_passphrase_enc"}
                     self._send_json(public_settings)
+                    return
+
+                if path == "/api/data-dir":
+                    if os.environ.get("HANDOFF_DATA_DIR", "").strip():
+                        raise ValueError("当前已通过环境变量 HANDOFF_DATA_DIR 锁定数据目录，请先取消该环境变量")
+                    raw_dir = str(body.get("data_dir") or "").strip()
+                    migrate = bool(body.get("migrate", False))
+                    old_dir = store.db_path.parent.resolve()
+                    target_dir = (
+                        Path(os.path.expandvars(raw_dir)).expanduser().resolve()
+                        if raw_dir
+                        else (BASE_DIR / "data").resolve()
+                    )
+                    has_existing_vault = (target_dir / "vault.db").is_file()
+                    migrated = False
+                    if migrate and not has_existing_vault and old_dir != target_dir:
+                        migrated = _migrate_data_dir_contents(old_dir, target_dir)
+                    final_dir = set_configured_data_dir(raw_dir)
+                    store.switch_db_path(final_dir / "vault.db")
+                    pb_store.switch_root_dir(final_dir / "playbooks")
+                    if on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "data_dir": str(final_dir),
+                            "default_data_dir": str((BASE_DIR / "data").resolve()),
+                            "data_dir_custom": bool(raw_dir),
+                            "has_existing_vault": has_existing_vault,
+                            "migrated": migrated,
+                            "accounts_count": len(store.list_accounts()),
+                        }
+                    )
+                    return
+
+                if path == "/api/data-dir/open":
+                    cur_dir = store.db_path.parent.resolve()
+                    cur_dir.mkdir(parents=True, exist_ok=True)
+                    if sys.platform == "win32":
+                        os.startfile(str(cur_dir))  # type: ignore[attr-defined]
+                    elif sys.platform == "darwin":
+                        subprocess.Popen(["open", str(cur_dir)])
+                    else:
+                        subprocess.Popen(["xdg-open", str(cur_dir)])
+                    self._send_json({"ok": True, "data_dir": str(cur_dir)})
+                    return
+
+                if path == "/api/dialog/folder":
+                    initial = str(body.get("initial_dir") or store.db_path.parent.resolve())
+                    selected = ""
+                    if callable(on_pick_folder):
+                        selected = str(on_pick_folder(initial) or "").strip()
+                    else:
+                        selected = _pick_folder_fallback(initial)
+                    self._send_json({"ok": True, "path": selected})
                     return
 
                 if path == "/api/clipboard":
@@ -847,6 +960,7 @@ def create_server(
     port: int = DEFAULT_PORT,
     on_accounts_changed: Any = None,
     on_show_window: Any = None,
+    on_pick_folder: Any = None,
     api_token: str | None = None,
 ) -> ThreadingHTTPServer:
     token = api_token if api_token is not None else secrets.token_urlsafe(32)
@@ -855,6 +969,7 @@ def create_server(
         launcher,
         on_accounts_changed=on_accounts_changed,
         on_show_window=on_show_window,
+        on_pick_folder=on_pick_folder,
         api_token=token,
     )
     srv = ThreadingHTTPServer((host, port), handler_cls)

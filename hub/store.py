@@ -43,12 +43,60 @@ def resolve_app_dirs(
     return root, root
 
 
-def resolve_data_dir(base_dir: Path, env_value: str | None = None) -> Path:
-    """Return the writable data directory, honoring ``HANDOFF_DATA_DIR`` (e.g. for isolated tests)."""
+def user_config_path() -> Path:
+    """Return the per-user Handoff config path that survives portable exe upgrades."""
+    if os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            return Path(local_app) / "Handoff" / "config.json"
+        return Path.home() / ".handoff" / "config.json"
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg:
+        return Path(xdg) / "handoff" / "config.json"
+    return Path.home() / ".config" / "handoff" / "config.json"
+
+
+def read_user_config(config_path: Path | None = None) -> dict[str, Any]:
+    """Read the per-user JSON config file (returns {} if missing or invalid)."""
+    cfg_file = config_path if config_path is not None else user_config_path()
+    try:
+        if not cfg_file.is_file():
+            return {}
+        data = json.loads(cfg_file.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_user_config(data: dict[str, Any], config_path: Path | None = None) -> Path:
+    """Atomically persist the per-user JSON config file."""
+    cfg_file = config_path if config_path is not None else user_config_path()
+    cfg_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_file = cfg_file.with_suffix(".json.tmp")
+    tmp_file.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp_file, cfg_file)
+    return cfg_file
+
+
+def resolve_data_dir(
+    base_dir: Path,
+    env_value: str | None = None,
+    config_path: Path | None = None,
+) -> Path:
+    """Return the writable data directory.
+
+    Priority:
+      1. ``HANDOFF_DATA_DIR`` environment variable (e.g. isolated tests / CLI override)
+      2. Per-user config file (``%LOCALAPPDATA%\\Handoff\\config.json`` -> ``data_dir``)
+      3. Portable default ``<base_dir>/data``
+    """
     raw = os.environ.get("HANDOFF_DATA_DIR", "") if env_value is None else env_value
     raw = (raw or "").strip()
     if raw:
         return Path(os.path.expandvars(raw)).expanduser().resolve()
+    cfg_dir = str(read_user_config(config_path).get("data_dir") or "").strip()
+    if cfg_dir:
+        return Path(os.path.expandvars(cfg_dir)).expanduser().resolve()
     return base_dir / "data"
 
 
@@ -56,6 +104,54 @@ BASE_DIR, RESOURCE_DIR = resolve_app_dirs()
 DATA_DIR = resolve_data_dir(BASE_DIR)
 PROFILES_DIR = DATA_DIR / "profiles"
 DB_PATH = DATA_DIR / "vault.db"
+
+
+def set_configured_data_dir(
+    new_dir: str | None,
+    *,
+    config_path: Path | None = None,
+    base_dir: Path | None = None,
+    update_globals: bool = True,
+) -> Path:
+    """Persist a custom data directory (or reset to default when empty) and update active paths."""
+    global DATA_DIR, PROFILES_DIR, DB_PATH
+
+    root_base = base_dir if base_dir is not None else BASE_DIR
+    cleaned = (new_dir or "").strip()
+    if cleaned:
+        target = Path(os.path.expandvars(cleaned)).expanduser().resolve()
+        if target.exists() and not target.is_dir():
+            raise ValueError(f"目标路径不是文件夹：{target}")
+        target.mkdir(parents=True, exist_ok=True)
+        # Verify directory is writable
+        probe = target / f".handoff_write_test_{uuid.uuid4().hex[:8]}"
+        try:
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+        except OSError as exc:
+            raise ValueError(f"目录不可写：{target}（{exc}）") from exc
+        cfg = read_user_config(config_path)
+        cfg["data_dir"] = str(target)
+        write_user_config(cfg, config_path)
+    else:
+        target = (root_base / "data").resolve()
+        target.mkdir(parents=True, exist_ok=True)
+        cfg = read_user_config(config_path)
+        cfg.pop("data_dir", None)
+        write_user_config(cfg, config_path)
+
+    if update_globals:
+        DATA_DIR = target
+        PROFILES_DIR = target / "profiles"
+        DB_PATH = target / "vault.db"
+        PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+        launcher_mod = sys.modules.get("hub.launcher")
+        if launcher_mod is not None:
+            setattr(launcher_mod, "PROFILES_DIR", PROFILES_DIR)
+        playbooks_mod = sys.modules.get("hub.playbooks")
+        if playbooks_mod is not None:
+            setattr(playbooks_mod, "PLAYBOOKS_DIR", DATA_DIR / "playbooks")
+    return target
 
 DEFAULT_SETTINGS = {
     "flclash_host": "127.0.0.1",
@@ -139,12 +235,20 @@ def _parse_tags_json(raw: Any) -> list[str]:
 
 
 class VaultStore:
-    def __init__(self, db_path: Path = DB_PATH) -> None:
-        self.db_path = db_path
+    def __init__(self, db_path: Path | None = None) -> None:
+        self.db_path = db_path if db_path is not None else DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        PROFILES_DIR.mkdir(parents=True, exist_ok=True)
+        (self.db_path.parent / "profiles").mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._init_db()
+
+    def switch_db_path(self, new_db_path: Path) -> None:
+        """Hot-switch this VaultStore instance to a different vault.db path."""
+        with self._lock:
+            self.db_path = new_db_path
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            (self.db_path.parent / "profiles").mkdir(parents=True, exist_ok=True)
+            self._init_db()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -269,7 +373,7 @@ class VaultStore:
             "last_launched_at": row["last_launched_at"] or 0,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
-            "profile_dir": str(PROFILES_DIR / row["id"]),
+            "profile_dir": str(self.db_path.parent / "profiles" / row["id"]),
         }
 
     def list_accounts(self) -> list[dict[str, Any]]:
@@ -341,7 +445,7 @@ class VaultStore:
                 ),
             )
             conn.commit()
-        (PROFILES_DIR / acc_id).mkdir(parents=True, exist_ok=True)
+        (self.db_path.parent / "profiles" / acc_id).mkdir(parents=True, exist_ok=True)
         return self.get_account(acc_id)  # type: ignore[return-value]
 
     def update_account(self, account_id: str, data: dict[str, Any]) -> dict[str, Any]:

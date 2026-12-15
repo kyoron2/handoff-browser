@@ -69,6 +69,34 @@
         <button class="switch" id="autostartSwitch" data-autostart-switch type="button" role="switch" aria-checked="false" data-i18n-aria="settings.autostart_title" aria-label="开机自启"></button>
       </div>
     </div>
+
+    <div class="panel-card">
+      <div class="panel-head">
+        <div>
+          <h3 data-i18n="settings.data_dir_title">数据保存目录</h3>
+          <p data-i18n="settings.data_dir_desc">存放账号信息、独立窗口登录态和操作手册。设置固定目录后，以后升级新版 Handoff 也会自动继承所有数据。</p>
+        </div>
+        <span class="pill-tag" id="dataDirModePill" data-i18n="settings.data_dir_default_pill">默认位置</span>
+      </div>
+      <div class="form-grid" style="grid-template-columns:1fr;max-width:680px">
+        <label class="field">
+          <span class="field-label" data-i18n="settings.data_dir_label">当前目录路径</span>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input class="input mono" id="setDataDirInput" style="flex:1" data-i18n-placeholder="settings.data_dir_ph" placeholder="例如：D:\HandoffData" />
+            <button class="btn" id="pickDataDirBtn" type="button" data-i18n="settings.data_dir_pick">选择文件夹</button>
+          </div>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-secondary);cursor:pointer;user-select:none">
+          <input id="dataDirMigrateCheck" type="checkbox" checked />
+          <span data-i18n="settings.data_dir_migrate">如果目标目录是空的，自动把当前数据一并复制过去（已有数据时直接读取，不会覆盖）</span>
+        </label>
+      </div>
+      <div class="router-actions" style="margin-top:12px">
+        <button class="btn btn-primary btn-sm" id="applyDataDirBtn" type="button" data-i18n="settings.data_dir_apply">应用并切换</button>
+        <button class="btn btn-sm" id="resetDataDirBtn" type="button" data-i18n="settings.data_dir_reset">恢复默认</button>
+        <button class="btn btn-sm btn-ghost" id="openDataDirBtn" type="button" data-i18n="settings.data_dir_open">打开目录</button>
+      </div>
+    </div>
   </div>
 
   <!-- Pane: Network & Proxy (generic proxy first, FlClash / Mihomo as advanced preset) -->
