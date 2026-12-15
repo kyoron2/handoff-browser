@@ -361,3 +361,94 @@ export async function openDataDir() {
     toast(e.message, 'error');
   }
 }
+
+let _latestUpdateInfo = null;
+let _updatePollTimer = null;
+
+export async function checkForAppUpdate(btn) {
+  const statusEl = $('updateStatusText');
+  const applyBtn = $('applyUpdateBtn');
+  const linkEl = $('updateReleaseLink');
+  return withButtonBusy(btn, t('settings.update_checking'), async () => {
+    try {
+      const info = await api('/api/update/check');
+      _latestUpdateInfo = info;
+      if (linkEl && info.release_url) {
+        linkEl.href = info.release_url;
+        linkEl.style.display = '';
+      }
+      if (info.has_update) {
+        const sizeMb = info.asset_size ? ` (${(info.asset_size / (1024 * 1024)).toFixed(1)} MB)` : '';
+        if (statusEl) {
+          statusEl.textContent = t('settings.update_available', {
+            latest: info.latest_version,
+            current: info.current_version,
+            size: sizeMb,
+          });
+        }
+        if (applyBtn) {
+          applyBtn.style.display = info.asset_url ? '' : 'none';
+        }
+        toast(t('toast.update_found', { latest: info.latest_version }), 'success');
+      } else {
+        if (statusEl) {
+          statusEl.textContent = info.message || t('settings.update_latest', { current: info.current_version });
+        }
+        if (applyBtn) applyBtn.style.display = 'none';
+        toast(info.message || t('toast.update_latest'), 'success');
+      }
+    } catch (e) {
+      if (statusEl) statusEl.textContent = e.message;
+      toast(e.message, 'error');
+    }
+  });
+}
+
+function _stopUpdatePoll() {
+  if (_updatePollTimer) {
+    clearInterval(_updatePollTimer);
+    _updatePollTimer = null;
+  }
+}
+
+export async function applyAppUpdate(btn) {
+  const statusEl = $('updateStatusText');
+  const progWrap = $('updateProgressWrap');
+  const progBar = $('updateProgressBar');
+  const info = _latestUpdateInfo || {};
+  return withButtonBusy(btn, t('settings.update_downloading'), async () => {
+    try {
+      const res = await api('/api/update/apply', {
+        method: 'POST',
+        body: JSON.stringify({
+          asset_url: info.asset_url || '',
+          asset_name: info.asset_name || '',
+          install_kind: info.install_kind || '',
+        }),
+      });
+      if (progWrap) progWrap.style.display = '';
+      if (progBar) progBar.style.width = `${res.progress || 5}%`;
+      if (statusEl) statusEl.textContent = res.message || t('settings.update_downloading');
+      _stopUpdatePoll();
+      _updatePollTimer = setInterval(async () => {
+        try {
+          const st = await api('/api/update/status');
+          if (progBar) progBar.style.width = `${st.progress || 0}%`;
+          if (statusEl && st.message) statusEl.textContent = st.message;
+          if (st.state === 'error') {
+            _stopUpdatePoll();
+            toast(st.message || t('settings.update_failed'), 'error');
+          } else if (st.state === 'applying') {
+            _stopUpdatePoll();
+            toast(st.message || t('settings.update_restarting'), 'success');
+          }
+        } catch {
+          // Server shutting down to apply update — expected!
+          _stopUpdatePoll();
+        }
+      }, 600);
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  });
+}

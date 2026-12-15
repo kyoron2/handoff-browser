@@ -190,6 +190,7 @@ def main() -> None:
         on_accounts_changed=on_accounts_changed,
         on_show_window=show_window,
         on_pick_folder=pick_folder,
+        on_quit=quit_app,
     )
     state["server"] = server
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)

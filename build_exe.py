@@ -19,6 +19,7 @@ import zipfile
 
 ROOT_DIR = Path(__file__).resolve().parent
 SPEC_FILE = ROOT_DIR / "Handoff.spec"
+ISS_FILE = ROOT_DIR / "installer" / "Handoff.iss"
 DIST_DIR = ROOT_DIR / "dist"
 BUILD_DIR = ROOT_DIR / "build"
 APP_NAME = "Handoff"
@@ -79,11 +80,53 @@ def sync_top_level_skills(bundle_dir: Path, skills_src: Path | None = None) -> P
     return dst
 
 
+def find_iscc() -> Path | None:
+    """Locate Inno Setup compiler (ISCC.exe) on Windows."""
+    found = shutil.which("iscc") or shutil.which("ISCC")
+    if found:
+        return Path(found)
+    candidates = [
+        Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"),
+        Path(r"C:\Program Files\Inno Setup 6\ISCC.exe"),
+        Path.home() / "AppData" / "Local" / "Programs" / "Inno Setup 6" / "ISCC.exe",
+    ]
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def build_installer(version: str = "", iss_path: Path | None = None) -> Path:
+    """Compile dist/Handoff-Setup-x64.exe using Inno Setup 6."""
+    iscc = find_iscc()
+    if iscc is None:
+        raise FileNotFoundError(
+            "Inno Setup 6 (ISCC.exe) not found. Install it via: winget install JRSoftware.InnoSetup"
+        )
+    script = iss_path if iss_path is not None else ISS_FILE
+    if not script.is_file():
+        raise FileNotFoundError(f"Inno Setup script not found: {script}")
+    if not version:
+        from hub import __version__
+
+        version = __version__
+    cmd = [str(iscc), f"/DAppVersion={version}", str(script)]
+    print("Running:", " ".join(cmd))
+    res = subprocess.run(cmd, cwd=str(ROOT_DIR))
+    if res.returncode != 0:
+        raise RuntimeError(f"ISCC failed with exit code {res.returncode}")
+    out_exe = DIST_DIR / f"{APP_NAME}-Setup-x64.exe"
+    if not out_exe.is_file():
+        raise FileNotFoundError(f"Expected installer not generated: {out_exe}")
+    return out_exe
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build Handoff Windows .exe bundle via PyInstaller")
     parser.add_argument("--clean", action="store_true", help="Remove previous build/ and dist/ directories before building")
     parser.add_argument("--zip", action="store_true", help="Create a portable zip archive in dist/")
     parser.add_argument("--zip-name", default=f"{APP_NAME}-windows-x64.zip", help="Output zip filename inside dist/")
+    parser.add_argument("--installer", action="store_true", help="Also build Inno Setup installer dist/Handoff-Setup-x64.exe")
     parser.add_argument("--direct", action="store_true", help="Use direct PyInstaller CLI flags instead of Handoff.spec")
     args = parser.parse_args(argv)
 
@@ -114,6 +157,11 @@ def main(argv: list[str] | None = None) -> int:
         zip_path = create_release_zip(bundle_dir, DIST_DIR / args.zip_name)
         size_mb = zip_path.stat().st_size / (1024 * 1024)
         print(f"Packaged zip: {zip_path} ({size_mb:.1f} MB)")
+
+    if args.installer:
+        installer_path = build_installer()
+        size_mb = installer_path.stat().st_size / (1024 * 1024)
+        print(f"Packaged installer: {installer_path} ({size_mb:.1f} MB)")
 
     return 0
 

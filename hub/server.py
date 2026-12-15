@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from hub import __version__
 from hub.dpapi import copy_secret_to_clipboard
 from hub.flclash import (
     build_multiport_assignments,
@@ -38,8 +39,16 @@ from hub.router import (
     unregister_as_browser,
 )
 import hub.store as _store_mod
-from hub.store import BASE_DIR, RESOURCE_DIR, VaultStore, read_user_config, set_configured_data_dir
+from hub.store import (
+    BASE_DIR,
+    RESOURCE_DIR,
+    VaultStore,
+    default_data_dir_for_base,
+    read_user_config,
+    set_configured_data_dir,
+)
 from hub.totp import generate_totp
+from hub.updater import UpdateManager
 
 WEB_DIR = RESOURCE_DIR / "web"
 DEFAULT_HOST = "127.0.0.1"
@@ -218,10 +227,12 @@ def make_handler(
     on_accounts_changed: Any = None,
     on_show_window: Any = None,
     on_pick_folder: Any = None,
+    on_quit: Any = None,
     playbooks: PlaybookStore | None = None,
     api_token: str | None = None,
 ):
     pb_store = playbooks or PlaybookStore()
+    updater = UpdateManager(on_quit=on_quit)
     token = api_token if api_token is not None else secrets.token_urlsafe(32)
 
     class Handler(BaseHTTPRequestHandler):
@@ -367,11 +378,26 @@ def make_handler(
                             "sync_has_passphrase": sync_st["sync_has_passphrase"],
                             "sync_last_at": sync_st["sync_last_at"],
                             "data_dir": str(store.db_path.parent.resolve()),
-                            "default_data_dir": str((BASE_DIR / "data").resolve()),
+                            "default_data_dir": str(default_data_dir_for_base(BASE_DIR).resolve()),
                             "data_dir_custom": bool(read_user_config().get("data_dir")),
                             "data_dir_env_override": bool(os.environ.get("HANDOFF_DATA_DIR", "").strip()),
+                            "version": __version__,
+                            "frozen": bool(getattr(sys, "frozen", False)),
                         }
                     )
+                    return
+
+                if path == "/api/update/check":
+                    settings = store.get_settings()
+                    host = (settings.get("flclash_host") or "").strip()
+                    port = (settings.get("flclash_port") or "").strip()
+                    proxy_url = f"http://{host}:{port}" if host and port else ""
+                    res = updater.check(proxy_url=proxy_url)
+                    self._send_json(res)
+                    return
+
+                if path == "/api/update/status":
+                    self._send_json({"ok": True, **updater.get_status()})
                     return
 
                 if path == "/api/mcp/unified":
@@ -604,7 +630,7 @@ def make_handler(
                     target_dir = (
                         Path(os.path.expandvars(raw_dir)).expanduser().resolve()
                         if raw_dir
-                        else (BASE_DIR / "data").resolve()
+                        else default_data_dir_for_base(BASE_DIR).resolve()
                     )
                     has_existing_vault = (target_dir / "vault.db").is_file()
                     migrated = False
@@ -619,7 +645,7 @@ def make_handler(
                         {
                             "ok": True,
                             "data_dir": str(final_dir),
-                            "default_data_dir": str((BASE_DIR / "data").resolve()),
+                            "default_data_dir": str(default_data_dir_for_base(BASE_DIR).resolve()),
                             "data_dir_custom": bool(raw_dir),
                             "has_existing_vault": has_existing_vault,
                             "migrated": migrated,
@@ -648,6 +674,20 @@ def make_handler(
                     else:
                         selected = _pick_folder_fallback(initial)
                     self._send_json({"ok": True, "path": selected})
+                    return
+
+                if path == "/api/update/apply":
+                    settings = store.get_settings()
+                    host = (settings.get("flclash_host") or "").strip()
+                    port = (settings.get("flclash_port") or "").strip()
+                    proxy_url = f"http://{host}:{port}" if host and port else ""
+                    st = updater.start_apply(
+                        asset_url=str(body.get("asset_url") or ""),
+                        asset_name=str(body.get("asset_name") or ""),
+                        install_kind=str(body.get("install_kind") or ""),
+                        proxy_url=proxy_url,
+                    )
+                    self._send_json({"ok": True, **st})
                     return
 
                 if path == "/api/clipboard":
@@ -961,6 +1001,7 @@ def create_server(
     on_accounts_changed: Any = None,
     on_show_window: Any = None,
     on_pick_folder: Any = None,
+    on_quit: Any = None,
     api_token: str | None = None,
 ) -> ThreadingHTTPServer:
     token = api_token if api_token is not None else secrets.token_urlsafe(32)
@@ -970,6 +1011,7 @@ def create_server(
         on_accounts_changed=on_accounts_changed,
         on_show_window=on_show_window,
         on_pick_folder=on_pick_folder,
+        on_quit=on_quit,
         api_token=token,
     )
     srv = ThreadingHTTPServer((host, port), handler_cls)

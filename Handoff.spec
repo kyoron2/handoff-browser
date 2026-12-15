@@ -26,6 +26,7 @@ hiddenimports = [
     "hub.store",
     "hub.totp",
     "hub.tray",
+    "hub.updater",
 ]
 
 for pkg in ("pystray", "PIL", "webview", "cryptography"):

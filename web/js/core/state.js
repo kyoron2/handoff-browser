@@ -181,6 +181,10 @@ export function applyStateToUI(nextState) {
     dataDirPill.textContent = isCustom ? t('settings.data_dir_custom_pill') : t('settings.data_dir_default_pill');
     dataDirPill.className = isCustom ? 'pill-tag on' : 'pill-tag';
   }
+  const verPill = $('appVersionPill');
+  if (verPill && store.state.version) {
+    verPill.textContent = `v${store.state.version}`;
+  }
 
   hooks.renderAccounts();
   if (store.activeView === 'agent') {

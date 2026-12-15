@@ -97,6 +97,27 @@
         <button class="btn btn-sm btn-ghost" id="openDataDirBtn" type="button" data-i18n="settings.data_dir_open">打开目录</button>
       </div>
     </div>
+
+    <div class="panel-card">
+      <div class="panel-head">
+        <div>
+          <h3 data-i18n="settings.update_title">版本与原地更新</h3>
+          <p data-i18n="settings.update_desc">检查 GitHub 最新版本并直接原地更新重启，所有账号与登录态自动保留。</p>
+        </div>
+        <span class="pill-tag mono" id="appVersionPill">v1.0.0</span>
+      </div>
+      <div class="sync-meta-line" id="updateStatusText" style="margin-bottom:12px" data-i18n="settings.update_idle">点击下方按钮检查是否有新版本。</div>
+      <div id="updateProgressWrap" style="display:none;margin-bottom:12px">
+        <div style="height:8px;border-radius:999px;background:var(--bg-subtle);overflow:hidden">
+          <div id="updateProgressBar" style="height:100%;width:0%;background:var(--primary);transition:width .25s ease"></div>
+        </div>
+      </div>
+      <div class="router-actions">
+        <button class="btn btn-sm" id="checkUpdateBtn" type="button" data-i18n="settings.update_check">检查更新</button>
+        <button class="btn btn-primary btn-sm" id="applyUpdateBtn" type="button" style="display:none" data-i18n="settings.update_apply">一键原地更新</button>
+        <a class="btn btn-sm btn-ghost" id="updateReleaseLink" href="https://github.com/kyoron2/handoff-browser/releases" target="_blank" rel="noopener noreferrer" style="display:none" data-i18n="settings.update_release_link">查看更新日志</a>
+      </div>
+    </div>
   </div>
 
   <!-- Pane: Network & Proxy (generic proxy first, FlClash / Mihomo as advanced preset) -->

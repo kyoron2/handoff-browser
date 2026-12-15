@@ -78,17 +78,53 @@ def write_user_config(data: dict[str, Any], config_path: Path | None = None) -> 
     return cfg_file
 
 
+def default_user_data_dir() -> Path:
+    """Return the OS-standard per-user data directory that persists across upgrades."""
+    if os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            return Path(local_app) / "Handoff" / "data"
+        return Path.home() / ".handoff" / "data"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Handoff" / "data"
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data:
+        return Path(xdg_data) / "handoff" / "data"
+    return Path.home() / ".local" / "share" / "handoff" / "data"
+
+
+def default_data_dir_for_base(base_dir: Path, frozen: bool | None = None) -> Path:
+    """Return the default data directory when no env var or custom config is set.
+
+    - In frozen builds: uses ``<base_dir>/data`` if ``portable.flag`` or an existing
+      ``<base_dir>/data/vault.db`` is present (seamless legacy portable compatibility);
+      otherwise defaults to OS-standard ``%LOCALAPPDATA%\\Handoff\\data`` so upgrades
+      always inherit user data automatically.
+    - In source runs: uses ``<base_dir>/data``.
+    """
+    is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
+    local_data = base_dir / "data"
+    if not is_frozen:
+        return local_data
+    if (base_dir / "portable.flag").exists() or (local_data / "vault.db").is_file():
+        return local_data
+    return default_user_data_dir()
+
+
 def resolve_data_dir(
     base_dir: Path,
     env_value: str | None = None,
     config_path: Path | None = None,
+    frozen: bool | None = None,
 ) -> Path:
     """Return the writable data directory.
 
     Priority:
       1. ``HANDOFF_DATA_DIR`` environment variable (e.g. isolated tests / CLI override)
       2. Per-user config file (``%LOCALAPPDATA%\\Handoff\\config.json`` -> ``data_dir``)
-      3. Portable default ``<base_dir>/data``
+      3. Legacy portable ``<base_dir>/data`` (if ``portable.flag`` or ``vault.db`` exists)
+      4. OS-standard per-user data dir (``%LOCALAPPDATA%\\Handoff\\data``) when frozen,
+         or ``<base_dir>/data`` when running from source
     """
     raw = os.environ.get("HANDOFF_DATA_DIR", "") if env_value is None else env_value
     raw = (raw or "").strip()
@@ -97,7 +133,7 @@ def resolve_data_dir(
     cfg_dir = str(read_user_config(config_path).get("data_dir") or "").strip()
     if cfg_dir:
         return Path(os.path.expandvars(cfg_dir)).expanduser().resolve()
-    return base_dir / "data"
+    return default_data_dir_for_base(base_dir, frozen=frozen).resolve()
 
 
 BASE_DIR, RESOURCE_DIR = resolve_app_dirs()
@@ -111,6 +147,7 @@ def set_configured_data_dir(
     *,
     config_path: Path | None = None,
     base_dir: Path | None = None,
+    frozen: bool | None = None,
     update_globals: bool = True,
 ) -> Path:
     """Persist a custom data directory (or reset to default when empty) and update active paths."""
@@ -134,7 +171,7 @@ def set_configured_data_dir(
         cfg["data_dir"] = str(target)
         write_user_config(cfg, config_path)
     else:
-        target = (root_base / "data").resolve()
+        target = default_data_dir_for_base(root_base, frozen=frozen).resolve()
         target.mkdir(parents=True, exist_ok=True)
         cfg = read_user_config(config_path)
         cfg.pop("data_dir", None)

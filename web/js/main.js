@@ -77,6 +77,8 @@ import {
   pickDataDir,
   applyDataDir,
   openDataDir,
+  checkForAppUpdate,
+  applyAppUpdate,
 } from './views/settings.js';
 import {
   refreshDrawerDynamicMeta,
@@ -585,6 +587,8 @@ function bindEvents() {
   $('applyDataDirBtn').addEventListener('click', (e) => applyDataDir(e.currentTarget, false));
   $('resetDataDirBtn').addEventListener('click', (e) => applyDataDir(e.currentTarget, true));
   $('openDataDirBtn').addEventListener('click', openDataDir);
+  $('checkUpdateBtn').addEventListener('click', (e) => checkForAppUpdate(e.currentTarget));
+  $('applyUpdateBtn').addEventListener('click', (e) => applyAppUpdate(e.currentTarget));
   document.querySelectorAll('select[data-autosave]').forEach((sel) => {
     sel.addEventListener('change', () => saveSetting(sel.dataset.autosave, sel.value));
   });

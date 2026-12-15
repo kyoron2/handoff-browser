@@ -1137,11 +1137,63 @@ class TestPackagingAndReleaseWorkflow(unittest.TestCase):
             "windows-latest",
             "unittest",
             "build_exe.py",
+            "Handoff-Setup-x64.exe",
             "Handoff-windows-x64.zip",
             "softprops/action-gh-release",
             "contents: write",
         ):
             self.assertIn(required, content)
+
+    def test_inno_setup_script_and_updater_helpers(self) -> None:
+        from hub.updater import (
+            build_zip_update_ps_script,
+            is_newer_version,
+            parse_version,
+            select_windows_asset,
+        )
+
+        iss_path = ROOT_DIR / "installer" / "Handoff.iss"
+        self.assertTrue(iss_path.exists(), "installer/Handoff.iss is missing")
+        iss_text = iss_path.read_text(encoding="utf-8")
+        for expected in (
+            "PrivilegesRequired=lowest",
+            r"{localappdata}\Programs\{#AppName}",
+            "OutputBaseFilename=Handoff-Setup-x64",
+            "CloseApplications=yes",
+            "RestartApplications=yes",
+            "addtopath",
+            'Excludes: "data\\*"',
+        ):
+            self.assertIn(expected, iss_text)
+
+        self.assertEqual(parse_version("v1.2.3"), (1, 2, 3))
+        self.assertTrue(is_newer_version("v1.2.0", "1.1.9"))
+        self.assertFalse(is_newer_version("1.0.0", "1.0.0"))
+        self.assertFalse(is_newer_version("0.9.9", "1.0.0"))
+
+        assets = [
+            {"name": "Handoff-windows-x64.zip", "browser_download_url": "https://example.com/app.zip"},
+            {"name": "Handoff-Setup-x64.exe", "browser_download_url": "https://example.com/setup.exe"},
+        ]
+        inst, kind1 = select_windows_asset(assets, prefer_installer=True)
+        self.assertEqual(kind1, "installer")
+        self.assertEqual(inst["name"], "Handoff-Setup-x64.exe")
+
+        z, kind2 = select_windows_asset(assets, prefer_installer=False)
+        self.assertEqual(kind2, "zip")
+        self.assertEqual(z["name"], "Handoff-windows-x64.zip")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            ps = build_zip_update_ps_script(
+                current_pid=99999,
+                stage_dir=p / "stage",
+                target_dir=p / "app",
+                relaunch_exe=p / "app" / "Handoff.exe",
+            )
+            self.assertIn("data", ps)
+            self.assertIn("portable.flag", ps)
+            self.assertIn("Start-Process", ps)
 
         # If PyYAML is available in the environment, validate full YAML syntax as well
         try:
@@ -1315,8 +1367,17 @@ class TestP0P1Hardening(unittest.TestCase):
             custom_dir = tmp_path / "MyHandoffData"
             env_dir = tmp_path / "EnvOverrideData"
 
-            # 1. Default falls back to base_dir/data
-            self.assertEqual(resolve_data_dir(base_dir, env_value="", config_path=cfg_file), base_dir / "data")
+            # 1. Source default falls back to base_dir/data; frozen default uses OS-standard user data dir
+            self.assertEqual(resolve_data_dir(base_dir, env_value="", config_path=cfg_file, frozen=False), (base_dir / "data").resolve())
+            from hub.store import default_user_data_dir
+
+            self.assertEqual(resolve_data_dir(base_dir, env_value="", config_path=cfg_file, frozen=True), default_user_data_dir().resolve())
+
+            # 1b. Legacy portable compatibility: if base_dir/data/vault.db already exists, frozen keeps using it
+            legacy_base = tmp_path / "legacy_app"
+            (legacy_base / "data").mkdir(parents=True)
+            (legacy_base / "data" / "vault.db").write_bytes(b"sqlite")
+            self.assertEqual(resolve_data_dir(legacy_base, env_value="", config_path=cfg_file, frozen=True), (legacy_base / "data").resolve())
 
             # 2. Custom config persists and takes effect when env is empty
             saved = set_configured_data_dir(str(custom_dir), config_path=cfg_file, base_dir=base_dir, update_globals=False)
