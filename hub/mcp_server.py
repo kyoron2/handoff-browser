@@ -468,6 +468,33 @@ def build_unified_mcp_snippets(ghub_cmd: str | None = None) -> dict[str, Any]:
         }
     }
     json_config = json.dumps(mcp_entry, indent=2, ensure_ascii=False)
+    opencode_config = json.dumps(
+        {
+            "$schema": "https://opencode.ai/config.json",
+            "mcp": {
+                "handoff": {
+                    "type": "local",
+                    "command": [cmd, *args],
+                    "enabled": True,
+                }
+            },
+        },
+        indent=2,
+        ensure_ascii=False,
+    )
+    vscode_config = json.dumps(
+        {
+            "servers": {
+                "handoff": {
+                    "type": "stdio",
+                    "command": cmd,
+                    "args": args,
+                }
+            }
+        },
+        indent=2,
+        ensure_ascii=False,
+    )
     toml_cmd = cmd.replace("\\", "\\\\").replace('"', '\\"')
     codex_toml = (
         f'# ~/.codex/config.toml\n'
@@ -498,7 +525,11 @@ def build_unified_mcp_snippets(ghub_cmd: str | None = None) -> dict[str, Any]:
         "cursor_json": json_config,
         "antigravity_json": json_config,
         "codex_toml": codex_toml,
-        "windsurf_json": json_config,
+        "opencode_json": opencode_config,
+        "gemini_cli_json": json_config,
+        "vscode_json": vscode_config,
+        "trae_json": json_config,
+        "cline_json": json_config,
         "generic_json": json_config,
         "skill": {
             "local_cmd": f'npx skills add "{project_root}"',

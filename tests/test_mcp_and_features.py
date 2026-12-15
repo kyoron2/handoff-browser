@@ -575,9 +575,21 @@ for raw in sys.stdin:
 
         cursor_obj = json.loads(s1["cursor_json"])
         ag_obj = json.loads(s1["antigravity_json"])
+        opencode_obj = json.loads(s1["opencode_json"])
+        vscode_obj = json.loads(s1["vscode_json"])
         self.assertEqual(cursor_obj["mcpServers"]["handoff"]["command"], "handoff")
         self.assertEqual(cursor_obj["mcpServers"]["handoff"]["args"], ["mcp-server"])
         self.assertEqual(ag_obj, cursor_obj)
+        self.assertEqual(opencode_obj["mcp"]["handoff"]["type"], "local")
+        self.assertEqual(opencode_obj["mcp"]["handoff"]["command"], ["handoff", "mcp-server"])
+        self.assertTrue(opencode_obj["mcp"]["handoff"]["enabled"])
+        self.assertEqual(vscode_obj["servers"]["handoff"]["type"], "stdio")
+        self.assertEqual(vscode_obj["servers"]["handoff"]["command"], "handoff")
+        self.assertEqual(vscode_obj["servers"]["handoff"]["args"], ["mcp-server"])
+        self.assertEqual(json.loads(s1["gemini_cli_json"]), cursor_obj)
+        self.assertEqual(json.loads(s1["trae_json"]), cursor_obj)
+        self.assertEqual(json.loads(s1["cline_json"]), cursor_obj)
+        self.assertNotIn("windsurf_json", s1)
 
         # Paths with spaces should be quoted in claude_code CLI command
         s2 = build_unified_mcp_snippets(r"C:\Program Files\Handoff\handoff.exe")

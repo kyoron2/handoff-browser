@@ -11,7 +11,11 @@ export const UNIFIED_TAB_FILES = {
   cursor_json: 'mcp.json',
   antigravity_json: 'mcp_config.json',
   codex_toml: 'config.toml',
-  windsurf_json: 'mcp_config.json',
+  opencode_json: 'opencode.json',
+  gemini_cli_json: 'settings.json',
+  vscode_json: 'mcp.json',
+  trae_json: 'mcp.json',
+  cline_json: 'cline_mcp_settings.json',
   generic_json: 'JSON',
 };
 
@@ -20,7 +24,11 @@ export const UNIFIED_TOOL_NAMES = {
   cursor_json: 'Cursor',
   antigravity_json: 'Antigravity',
   codex_toml: 'Codex',
-  windsurf_json: 'Windsurf',
+  opencode_json: 'OpenCode',
+  gemini_cli_json: 'Gemini CLI',
+  vscode_json: 'VS Code',
+  trae_json: 'Trae',
+  cline_json: 'Cline / Roo',
 };
 
 export const AGENT_SETUP_KEY = 'handoff_agent_setup_v1';
