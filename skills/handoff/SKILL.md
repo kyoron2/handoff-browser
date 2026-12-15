@@ -88,6 +88,7 @@ claude mcp add handoff -- handoff mcp-server
 - **Direct Web Automation (`browser_*(account="...")`)**:
   - Every official `@playwright/mcp` `browser_*` tool (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_take_screenshot`, etc.) is exposed with a required `account` parameter (accepts account ID, display label like `"Work"` or `"抖音"`, or email).
   - Simply call `browser_navigate(account="Work", url="https://...")` directly — Handoff lazily starts that account's isolated browser + Playwright MCP worker on demand, strips `account`, and routes the call with zero cross-account state pollution.
+  - **First-run warmup**: On a fresh machine, the first `tools/list` pulls `@playwright/mcp` via `npx` (which may take a moment). If only the 11 core tools appear initially, wait for warmup or run `npm i -g @playwright/mcp` once in a terminal, then refresh MCP.
 
 ## 4. Guided Website Login Handoff (When a Site Asks to Sign In)
 

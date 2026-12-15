@@ -23,10 +23,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from hub.store import BASE_DIR, DATA_DIR
+import hub.store as _store_mod
+from hub.store import BASE_DIR
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-_DEFAULT_CACHE_PATH = DATA_DIR / "playwright_mcp_tools_cache.json"
 _CACHE_TTL_SECONDS = 24 * 3600
 _IDLE_TTL_SECONDS = 180.0
 _BROWSER_IDLE_TTL_SECONDS = 300.0
@@ -66,6 +66,67 @@ def _cleanup_remaining_pids() -> None:
         _kill_process_tree(pid)
 
 
+def _find_node_binary(name: str) -> str | None:
+    """Locate `node` or `npx` on PATH or common Windows install locations (for minimal GUI PATH)."""
+    if sys.platform == "win32":
+        names = (f"{name}.cmd", f"{name}.exe", name) if name == "npx" else (f"{name}.exe", name)
+    else:
+        names = (name,)
+    for candidate in names:
+        found = shutil.which(candidate)
+        if found:
+            return found
+    if sys.platform == "win32":
+        search_dirs: list[Path] = []
+        for env_key, rel in (
+            ("NVM_SYMLINK", ""),
+            ("ProgramFiles", "nodejs"),
+            ("LOCALAPPDATA", r"Programs\nodejs"),
+            ("USERPROFILE", r".volta\bin"),
+            ("USERPROFILE", r"scoop\apps\nodejs\current"),
+            ("USERPROFILE", r"scoop\apps\nodejs-lts\current"),
+        ):
+            base = os.environ.get(env_key, "").strip()
+            if base:
+                search_dirs.append(Path(base) / rel if rel else Path(base))
+        for d in search_dirs:
+            for candidate in names:
+                p = d / candidate
+                if p.is_file():
+                    return str(p)
+    return None
+
+
+def _find_cached_npx_playwright_cli() -> Path | None:
+    """Find an already-downloaded `@playwright/mcp/cli.js` inside npm's `_npx` cache for instant offline startup."""
+    roots: list[Path] = []
+    if sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app:
+            roots.append(Path(local_app) / "npm-cache" / "_npx")
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            roots.append(Path(appdata) / "npm-cache" / "_npx")
+    else:
+        roots.append(Path.home() / ".npm" / "_npx")
+
+    matches: list[Path] = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            for entry in root.iterdir():
+                cli_js = entry / "node_modules" / "@playwright" / "mcp" / "cli.js"
+                if cli_js.is_file():
+                    matches.append(cli_js)
+        except OSError:
+            continue
+    if not matches:
+        return None
+    matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return matches[0]
+
+
 def resolve_playwright_mcp_command(command_override: list[str] | None = None) -> list[str] | None:
     """Resolve the fastest local command to launch `@playwright/mcp` (avoiding npx cold-start when possible)."""
     if command_override is not None:
@@ -85,8 +146,8 @@ def resolve_playwright_mcp_command(command_override: list[str] | None = None) ->
             if parts:
                 return parts
 
-    # 1. Prefer direct `node.exe <cli.js>` from local or global node_modules (fastest, no cmd wrapper)
-    node_exe = shutil.which("node")
+    # 1. Prefer direct `node.exe <cli.js>` from local, global, or `_npx` cache (fastest, zero network)
+    node_exe = _find_node_binary("node")
     if node_exe:
         candidates = [
             BASE_DIR / "node_modules" / "@playwright" / "mcp" / "cli.js",
@@ -102,6 +163,9 @@ def resolve_playwright_mcp_command(command_override: list[str] | None = None) ->
                     Path.home() / ".npm-global" / "lib" / "node_modules" / "@playwright" / "mcp" / "cli.js",
                 ]
             )
+        cached_cli = _find_cached_npx_playwright_cli()
+        if cached_cli is not None:
+            candidates.append(cached_cli)
         for cli_js in candidates:
             if cli_js.exists():
                 return [node_exe, str(cli_js)]
@@ -114,7 +178,7 @@ def resolve_playwright_mcp_command(command_override: list[str] | None = None) ->
         return [direct_bin]
 
     # 3. Fallback to npx.cmd / npx
-    npx_exe = (shutil.which("npx.cmd") or shutil.which("npx")) if sys.platform == "win32" else shutil.which("npx")
+    npx_exe = _find_node_binary("npx")
     if npx_exe:
         return [npx_exe, "-y", "@playwright/mcp@latest"]
 
@@ -343,10 +407,10 @@ class PlaywrightMCPProxy:
         cache_ttl_seconds: float = _CACHE_TTL_SECONDS,
         idle_ttl_seconds: float = _IDLE_TTL_SECONDS,
         browser_idle_ttl_seconds: float = _BROWSER_IDLE_TTL_SECONDS,
-        discovery_timeout: float = 15.0,
+        discovery_timeout: float = 30.0,
     ) -> None:
         self._command_override = command_override
-        self._cache_path = cache_path or _DEFAULT_CACHE_PATH
+        self._explicit_cache_path = cache_path
         self._cache_ttl = float(cache_ttl_seconds)
         self._idle_ttl = float(idle_ttl_seconds)
         self._browser_idle_ttl = float(browser_idle_ttl_seconds)
@@ -360,6 +424,12 @@ class PlaywrightMCPProxy:
         # Monotonic timestamp of the last failed discovery; failures are retried after a short cooldown
         self._discovery_failed_at: float | None = None
         self._discovery_retry_cooldown = _DISCOVERY_RETRY_COOLDOWN_SECONDS
+
+    @property
+    def _cache_path(self) -> Path:
+        if self._explicit_cache_path is not None:
+            return self._explicit_cache_path
+        return _store_mod.DATA_DIR / "playwright_mcp_tools_cache.json"
 
     def _get_base_cmd(self) -> list[str] | None:
         return resolve_playwright_mcp_command(self._command_override)
