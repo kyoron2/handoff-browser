@@ -3,8 +3,8 @@
    ========================================================================== */
 
 import { api } from '../core/api.js';
-import { store } from '../core/state.js';
-import { $, t, esc, codeLabel } from '../core/utils.js';
+import { store, refreshState } from '../core/state.js';
+import { $, t, esc, codeLabel, toast, withButtonBusy } from '../core/utils.js';
 
 export const UNIFIED_TAB_FILES = {
   claude_code: '@terminal',
@@ -69,6 +69,33 @@ export function renderUnifiedMcpTab(tab) {
   }
   $('agentMcpFilename').textContent = codeLabel(UNIFIED_TAB_FILES[tab] || 'JSON');
   $('agentMcpPre').textContent = (store.unifiedMcpData && store.unifiedMcpData[tab]) || t('agent.mcp_empty_snippet');
+  const installBtn = $('installAgentMcpBtn');
+  if (installBtn) {
+    const supported = (store.unifiedMcpData && store.unifiedMcpData.auto_install_clients) || [];
+    installBtn.style.display = supported.includes(tab) ? '' : 'none';
+  }
+}
+
+export async function installUnifiedMcpToClient(btn) {
+  const client = store.unifiedMcpTab || '';
+  if (!client) return;
+  await withButtonBusy(btn, '写入中...', async () => {
+    const res = await api('/api/mcp/install', {
+      method: 'POST',
+      body: JSON.stringify({ client }),
+    });
+    toast(res.message || 'MCP 配置已写入');
+  });
+}
+
+export async function installSkillToLocalDirs(btn) {
+  await withButtonBusy(btn, '安装中...', async () => {
+    const res = await api('/api/skill/install', {
+      method: 'POST',
+      body: '{}',
+    });
+    toast(res.message || 'Skill 已安装到本机目录');
+  });
 }
 
 export function renderSkillTab(tab) {
@@ -123,7 +150,42 @@ export function unifiedToolName(tab) {
   return UNIFIED_TOOL_NAMES[tab] || t('agent.tab_generic');
 }
 
+export function renderAgentRuntimeBanner() {
+  const bar = $('agentRuntimeBar');
+  const textEl = $('agentRuntimeText');
+  const warmupBtn = $('agentWarmupBtn');
+  const nodeLink = $('agentNodeDownloadLink');
+  if (!bar || !textEl) return;
+  const rt = store.state.mcp_runtime || {};
+  if (!rt.mode || rt.mode === 'ready') {
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'flex';
+  if (rt.mode === 'no_node') {
+    bar.className = 'cdp-banner warn';
+    textEl.innerHTML = '<strong>仅管理模式（缺少网页驱动）</strong>：未检测到 Node.js，AI 目前只能管理账号与验证码，无法点击/读取网页。安装 Node.js 后点击预热即可启用全部 <code>browser_*</code> 工具。';
+    if (warmupBtn) warmupBtn.style.display = 'none';
+    if (nodeLink) nodeLink.style.display = '';
+  } else {
+    bar.className = 'cdp-banner warn';
+    textEl.innerHTML = '<strong>网页驱动尚未预热</strong>：已检测到 Node.js，建议先点击右侧按钮一键预热 <code>@playwright/mcp</code> 缓存，避免 AI 首次调用网页操作时等待下载。';
+    if (warmupBtn) warmupBtn.style.display = '';
+    if (nodeLink) nodeLink.style.display = 'none';
+  }
+}
+
+export async function runPlaywrightWarmup(btn) {
+  await withButtonBusy(btn, '预热中...', async () => {
+    const res = await api('/api/mcp/warmup', { method: 'POST', body: '{}' });
+    toast(res.message || '网页驱动预热完成');
+    await refreshState();
+    renderAgentRuntimeBanner();
+  });
+}
+
 export function renderAgentSetupState() {
+  renderAgentRuntimeBanner();
   const setup = readAgentSetup();
   const done = Boolean(setup.done);
   const bar = $('agentDoneBar');

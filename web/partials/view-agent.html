@@ -1,5 +1,13 @@
 <!-- VIEW 2: Agent 接入 (3-step setup guide + abilities + advanced) -->
 <section id="view-agent" style="display:none">
+  <div class="cdp-banner" id="agentRuntimeBar" style="display:none;margin-bottom:14px;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <div id="agentRuntimeText" style="font-size:13px;line-height:1.5"></div>
+    <div style="display:flex;gap:8px;flex-shrink:0">
+      <button class="btn btn-sm btn-primary" id="agentWarmupBtn" type="button" style="display:none">一键预热网页驱动</button>
+      <a class="btn btn-sm" id="agentNodeDownloadLink" href="https://nodejs.org" target="_blank" rel="noopener" style="display:none">下载 Node.js</a>
+    </div>
+  </div>
+
   <div class="agent-done-bar" id="agentDoneBar" style="display:none">
     <span class="agent-done-icon">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
@@ -59,7 +67,10 @@
             <div class="code-window">
               <div class="code-toolbar">
                 <span class="code-lang" id="agentMcpFilename">终端</span>
-                <button class="code-copy-btn" id="copyAgentMcpBtn" type="button" data-i18n-title="common.copy" data-i18n-aria="common.copy" title="复制" aria-label="复制"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <button class="btn btn-sm btn-primary" id="installAgentMcpBtn" type="button" style="display:none;padding:3px 10px;font-size:12px">一键写入配置</button>
+                  <button class="code-copy-btn" id="copyAgentMcpBtn" type="button" data-i18n-title="common.copy" data-i18n-aria="common.copy" title="复制" aria-label="复制"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button>
+                </div>
               </div>
               <pre id="agentMcpPre"></pre>
             </div>
@@ -121,7 +132,10 @@
   <details class="settings-details">
     <summary><span data-i18n="agent.skill_title">安装 Skill：让 AI 先查操作手册、按规矩办事</span></summary>
     <div class="settings-details-body">
-      <p class="setup-step-desc" id="skillTabHint" data-i18n="agent.skill_hint_local">从本机目录安装到 Claude Code、Cursor、Antigravity、Codex、OpenCode、Gemini CLI 等工具。</p>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+        <p class="setup-step-desc" id="skillTabHint" style="margin:0" data-i18n="agent.skill_hint_local">从本机目录安装到 Claude Code、Cursor、Antigravity、Codex、OpenCode、Gemini CLI 等工具。</p>
+        <button class="btn btn-sm btn-primary" id="installSkillLocalBtn" type="button">一键安装 Skill 到本机（免 Node）</button>
+      </div>
       <div class="snippet-tabs" role="tablist">
         <button class="snippet-tab active" data-skill-tab="local" type="button" data-i18n="agent.skill_tab_local">本机安装</button>
         <button class="snippet-tab" data-skill-tab="github" type="button" data-i18n="agent.skill_tab_github">从 GitHub 安装</button>

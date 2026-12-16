@@ -442,7 +442,12 @@ def _resolve_ghub_command(
         return ghub_cmd.strip()
     is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
     if is_frozen:
-        return str(Path(executable if executable is not None else sys.executable).resolve())
+        exe_path = Path(executable if executable is not None else sys.executable).resolve()
+        if os.name == "nt":
+            cli_sibling = exe_path.parent / "handoff-cli.exe"
+            if cli_sibling.is_file():
+                return str(cli_sibling)
+        return str(exe_path)
     found = shutil.which("handoff")
     if found:
         return "handoff"
@@ -537,6 +542,141 @@ def build_unified_mcp_snippets(ghub_cmd: str | None = None) -> dict[str, Any]:
             "local_skill_dir": str(local_skill_dir),
             "local_skill_file": str(local_skill_file),
         },
+        "auto_install_clients": [
+            "cursor_json",
+            "antigravity_json",
+            "opencode_json",
+            "gemini_cli_json",
+            "vscode_json",
+            "trae_json",
+            "cline_json",
+        ],
+    }
+
+
+def _mcp_client_config_path(client: str, home_dir: Path | None = None, appdata_dir: Path | None = None) -> tuple[Path, str]:
+    """Return (target_json_path, schema_kind) for one-click MCP config installation."""
+    home = (home_dir if home_dir is not None else Path.home()).resolve()
+    if appdata_dir is not None:
+        appdata = appdata_dir.resolve()
+    elif os.name == "nt" and os.environ.get("APPDATA", "").strip():
+        appdata = Path(os.environ["APPDATA"]).resolve()
+    else:
+        appdata = home / ".config"
+
+    mapping: dict[str, tuple[Path, str]] = {
+        "cursor_json": (home / ".cursor" / "mcp.json", "mcpServers"),
+        "antigravity_json": (home / ".gemini" / "antigravity" / "mcp_config.json", "mcpServers"),
+        "opencode_json": (home / ".config" / "opencode" / "opencode.json", "opencode"),
+        "gemini_cli_json": (home / ".gemini" / "settings.json", "mcpServers"),
+        "vscode_json": (appdata / "Code" / "User" / "mcp.json", "vscode"),
+        "trae_json": (appdata / "Trae" / "User" / "mcp.json", "mcpServers"),
+        "cline_json": (
+            appdata / "Code" / "User" / "globalStorage" / "saoudrizwan.claude-dev" / "settings" / "cline_mcp_settings.json",
+            "mcpServers",
+        ),
+    }
+    if client not in mapping:
+        raise ValueError(f"暂不支持自动写入客户端 '{client}'，请复制配置片段手动粘贴。")
+    return mapping[client]
+
+
+def install_mcp_config_for_client(
+    client: str,
+    ghub_cmd: str | None = None,
+    home_dir: Path | None = None,
+    appdata_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Non-destructively merge Handoff MCP server entry into a client's JSON config (with .bak backup)."""
+    target_path, kind = _mcp_client_config_path(client, home_dir=home_dir, appdata_dir=appdata_dir)
+    cmd = _resolve_ghub_command(ghub_cmd)
+    args = ["mcp-server"]
+
+    existing: dict[str, Any] = {}
+    backup_path = ""
+    if target_path.is_file():
+        raw = target_path.read_text(encoding="utf-8")
+        if raw.strip():
+            try:
+                parsed = json.loads(raw)
+                if not isinstance(parsed, dict):
+                    raise ValueError(f"目标配置文件不是合法 JSON 对象：{target_path}")
+                existing = parsed
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"现有配置文件 JSON 语法有误，已取消自动写入以免覆盖：{exc}") from exc
+        bak = target_path.with_name(f"{target_path.name}.handoff.bak")
+        shutil.copy2(target_path, bak)
+        backup_path = str(bak)
+
+    if kind == "opencode":
+        if "$schema" not in existing:
+            existing["$schema"] = "https://opencode.ai/config.json"
+        mcp_map = existing.get("mcp")
+        if not isinstance(mcp_map, dict):
+            mcp_map = {}
+        mcp_map["handoff"] = {"type": "local", "command": [cmd, *args], "enabled": True}
+        existing["mcp"] = mcp_map
+    elif kind == "vscode":
+        srv_map = existing.get("servers")
+        if not isinstance(srv_map, dict):
+            srv_map = {}
+        srv_map["handoff"] = {"type": "stdio", "command": cmd, "args": args}
+        existing["servers"] = srv_map
+    else:
+        srv_map = existing.get("mcpServers")
+        if not isinstance(srv_map, dict):
+            srv_map = {}
+        srv_map["handoff"] = {"command": cmd, "args": args}
+        existing["mcpServers"] = srv_map
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp_path, target_path)
+
+    return {
+        "ok": True,
+        "client": client,
+        "path": str(target_path),
+        "backup_path": backup_path,
+        "command": cmd,
+        "message": f"已写入 {target_path}" + ("（原文件已自动备份）" if backup_path else ""),
+    }
+
+
+def install_skill_locally(
+    home_dir: Path | None = None,
+    source_skill_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Physically copy Handoff's `SKILL.md` folder into standard local Agent skills directories."""
+    src = (source_skill_dir if source_skill_dir is not None else (RESOURCE_DIR / "skills" / "handoff")).resolve()
+    if not (src / "SKILL.md").is_file():
+        # Fallback to BASE_DIR/skills/handoff
+        alt = (BASE_DIR / "skills" / "handoff").resolve()
+        if (alt / "SKILL.md").is_file():
+            src = alt
+        else:
+            raise FileNotFoundError(f"未找到 Skill 源文件：{src / 'SKILL.md'}")
+
+    home = (home_dir if home_dir is not None else Path.home()).resolve()
+    targets = [
+        home / ".agents" / "skills" / "handoff",
+        home / ".claude" / "skills" / "handoff",
+        home / ".cursor" / "skills" / "handoff",
+        home / ".gemini" / "antigravity" / "skills" / "handoff",
+    ]
+    installed: list[str] = []
+    for dest in targets:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, dest, dirs_exist_ok=True)
+        installed.append(str(dest))
+
+    return {
+        "ok": True,
+        "source": str(src),
+        "installed_paths": installed,
+        "count": len(installed),
+        "message": f"已物理安装 Skill 到 {len(installed)} 个本机 Agent 目录（不依赖 Node / npx）",
     }
 
 
@@ -1192,7 +1332,7 @@ class MCPServer:
                 "result": {
                     "protocolVersion": version,
                     "capabilities": {
-                        "tools": {"listChanged": False},
+                        "tools": {"listChanged": bool(self.proxy is not None)},
                     },
                     "serverInfo": dict(SERVER_INFO),
                 },
@@ -1281,7 +1421,7 @@ class MCPServer:
                 "result": {
                     "protocolVersion": version,
                     "capabilities": {
-                        "tools": {"listChanged": False},
+                        "tools": {"listChanged": bool(self.proxy is not None)},
                     },
                     "serverInfo": dict(SERVER_INFO),
                 },
@@ -1416,6 +1556,12 @@ class MCPServer:
                         await self.proxy.reap_idle_sessions()
                     except Exception:
                         pass
+
+        async def _notify_tools_changed() -> None:
+            await _write({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+
+        if self.proxy is not None and hasattr(self.proxy, "set_on_tools_changed"):
+            self.proxy.set_on_tools_changed(_notify_tools_changed)
 
         reaper_task = asyncio.create_task(_idle_reaper())
         try:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import socket
 import sys
@@ -24,6 +25,50 @@ def _port_in_use(host: str, port: int) -> bool:
             return True
     except OSError:
         return False
+
+
+def _probe_handoff_health(host: str, port: int) -> dict[str, Any] | None:
+    """Return `/api/health` JSON if the listener on host:port is a Handoff instance, else None."""
+    try:
+        with _NO_PROXY_OPENER.open(f"http://{host}:{port}/api/health", timeout=0.8) as resp:
+            if resp.status != 200:
+                return None
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            if isinstance(data, dict) and data.get("app") == "handoff":
+                return data
+    except Exception:
+        return None
+    return None
+
+
+def _find_next_free_port(host: str, start_port: int, max_offset: int = 20) -> int:
+    for offset in range(1, max_offset + 1):
+        cand = start_port + offset
+        if not _port_in_use(host, cand):
+            return cand
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
+
+
+def _reconcile_windows_integrations() -> None:
+    """Keep Windows autostart shortcut and HKCU browser router aligned with current executable path."""
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return
+    try:
+        from hub.launcher import is_autostart_enabled, set_autostart
+
+        if is_autostart_enabled():
+            set_autostart(True)
+    except Exception:
+        pass
+    try:
+        from hub.router import is_router_registered, register_as_browser
+
+        if is_router_registered():
+            register_as_browser(open_settings=False)
+    except Exception:
+        pass
 
 
 def _set_webview2_memory_level(win: Any, low: bool) -> None:
@@ -79,17 +124,12 @@ def _notify_existing_instance_show(host: str, port: int) -> bool:
 
 def main() -> None:
     # Self-contained frozen/CLI sub-modes (so Handoff.exe works directly for MCP, CLI & OAuth routing)
-    if len(sys.argv) >= 2:
-        first_arg = sys.argv[1]
-        if first_arg == "mcp-server":
-            from hub.mcp_server import run_mcp_server
+    from hub.cli import CLI_SUBCOMMANDS, _ensure_utf8_stdio, main as cli_main
 
-            raise SystemExit(run_mcp_server())
-        from hub.cli import CLI_SUBCOMMANDS, main as cli_main
+    if len(sys.argv) >= 2 and sys.argv[1] in CLI_SUBCOMMANDS:
+        raise SystemExit(cli_main(sys.argv[1:]))
 
-        if first_arg in CLI_SUBCOMMANDS:
-            raise SystemExit(cli_main(sys.argv[1:]))
-
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Handoff — Isolated Browser & Agent Bridge")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Localhost IPC port (default: 18420)")
     parser.add_argument("--route-url", default="", help="Route an OAuth/HTTP URL via Handoff account picker and exit")
@@ -107,16 +147,28 @@ def main() -> None:
         route_url(args.route_url, force_picker=bool(args.test))
         return
 
-    url = f"http://{DEFAULT_HOST}:{args.port}"
+    active_port = args.port
 
-    # Single-instance check: if already running, bring the existing native window to front and exit
-    if _port_in_use(DEFAULT_HOST, args.port):
-        if not args.start_minimized and not args.no_window:
-            if args.browser:
-                webbrowser.open(url)
+    # Single-instance check: distinguish Handoff vs unrelated software occupying the port
+    if _port_in_use(DEFAULT_HOST, active_port):
+        health = _probe_handoff_health(DEFAULT_HOST, active_port)
+        if health is not None:
+            if not args.start_minimized and not args.no_window:
+                url = f"http://{DEFAULT_HOST}:{active_port}"
+                if args.browser:
+                    webbrowser.open(url)
+                    return
+                if _notify_existing_instance_show(DEFAULT_HOST, active_port):
+                    return
             else:
-                _notify_existing_instance_show(DEFAULT_HOST, args.port)
-        return
+                return
+        # Port is occupied by an unrelated app (or an unresponsive legacy instance): pick next free port
+        active_port = _find_next_free_port(DEFAULT_HOST, active_port)
+
+    url = f"http://{DEFAULT_HOST}:{active_port}"
+
+    if not args.no_window:
+        threading.Thread(target=_reconcile_windows_integrations, daemon=True).start()
 
     store = VaultStore()
     launcher = BrowserLauncher(store)
@@ -186,7 +238,7 @@ def main() -> None:
         store,
         launcher,
         host=DEFAULT_HOST,
-        port=args.port,
+        port=active_port,
         on_accounts_changed=on_accounts_changed,
         on_show_window=show_window,
         on_pick_folder=pick_folder,
@@ -245,6 +297,7 @@ def main() -> None:
         ico_path = WEB_DIR / "app.ico"
         storage_dir = DATA_DIR / "webview"
         storage_dir.mkdir(parents=True, exist_ok=True)
+        webview_failed = False
         try:
             webview.start(
                 gui="edgechromium",
@@ -252,12 +305,32 @@ def main() -> None:
                 private_mode=False,
                 storage_path=str(storage_dir),
             )
+        except Exception as exc:
+            webview_failed = True
+            state["window"] = None
+            print(f"[Handoff] WebView2 不可用（{exc}），已自动降级为系统浏览器模式：{url}")
+            if not args.start_minimized:
+                webbrowser.open(url)
         finally:
-            state["quitting"] = True
-            tray = state.get("tray")
-            if tray is not None:
-                tray.stop()
-            server.shutdown()
+            if not webview_failed:
+                state["quitting"] = True
+                tray = state.get("tray")
+                if tray is not None:
+                    tray.stop()
+                server.shutdown()
+        if not webview_failed:
+            return
+        # Fall through to keep HTTP server + tray alive in degraded browser mode
+        if args.no_tray:
+            try:
+                server_thread.join()
+            except KeyboardInterrupt:
+                server.shutdown()
+            return
+        try:
+            server_thread.join()
+        except KeyboardInterrupt:
+            quit_app()
         return
 
     # ── Headless Server / Legacy Browser Mode (--no-window / --browser) ───────

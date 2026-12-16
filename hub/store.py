@@ -191,8 +191,8 @@ def set_configured_data_dir(
     return target
 
 DEFAULT_SETTINGS = {
-    "flclash_host": "127.0.0.1",
-    "flclash_port": "7890",
+    "flclash_host": "",
+    "flclash_port": "",
     "flclash_node_name": "美国-01",
     "flclash_group_name": "Google-固定节点",
     "default_browser": "edge",
@@ -809,3 +809,90 @@ class VaultStore:
             except Exception:
                 return False
         return False
+
+    def has_dpapi_mismatch(self) -> bool:
+        """Detect whether vault secrets appear copied from another Windows user/machine.
+
+        Returns True only when at least one encrypted secret exists and every sampled secret fails
+        DPAPI decryption on this machine.
+        """
+        samples: list[str] = []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT password_enc, totp_secret_enc, backup_codes_enc FROM accounts LIMIT 8"
+            ).fetchall()
+            for r in rows:
+                for col in ("totp_secret_enc", "password_enc", "backup_codes_enc"):
+                    val = (r[col] or "").strip()
+                    if val:
+                        samples.append(val)
+                        if len(samples) >= 3:
+                            break
+                if len(samples) >= 3:
+                    break
+            if not samples:
+                row = conn.execute(
+                    "SELECT value FROM settings WHERE key = 'sync_passphrase_enc'"
+                ).fetchone()
+                if row and (row["value"] or "").strip():
+                    samples.append(str(row["value"]).strip())
+        if not samples:
+            return False
+        for blob in samples:
+            try:
+                dpapi_decrypt(blob)
+                return False
+            except Exception:
+                continue
+        return True
+
+
+def _count_vault_accounts(db_file: Path) -> int:
+    try:
+        if not db_file.is_file():
+            return 0
+        conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=1.5)
+        try:
+            row = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            conn.close()
+    except Exception:
+        return 0
+
+
+def scan_legacy_data_candidates(
+    current_data_dir: Path,
+    base_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Scan common legacy data locations (e.g. old `_internal/data`) when current vault is empty."""
+    cur_resolved = current_data_dir.resolve()
+    root = (base_dir if base_dir is not None else BASE_DIR).resolve()
+    candidates = [
+        root / "_internal" / "data",
+        root / "data",
+        root.parent / "_internal" / "data",
+        root.parent / "data",
+        default_user_data_dir(),
+    ]
+    seen: set[Path] = {cur_resolved}
+    found: list[dict[str, Any]] = []
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        db_file = resolved / "vault.db"
+        cnt = _count_vault_accounts(db_file)
+        if cnt > 0:
+            found.append(
+                {
+                    "path": str(resolved),
+                    "accounts_count": cnt,
+                    "has_profiles": (resolved / "profiles").is_dir(),
+                }
+            )
+    return found

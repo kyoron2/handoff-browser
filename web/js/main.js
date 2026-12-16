@@ -40,6 +40,9 @@ import {
   renderSkillTab,
   writeAgentSetup,
   renderAgentSetupState,
+  runPlaywrightWarmup,
+  installUnifiedMcpToClient,
+  installSkillToLocalDirs,
   reopenAgentGuide,
   getTryPromptText,
   renderTryPrompt,
@@ -74,6 +77,8 @@ import {
   toggleAutostart,
   exportVault,
   importVault,
+  pickSyncFolder,
+  detectLocalProxyToForm,
   pickDataDir,
   applyDataDir,
   openDataDir,
@@ -362,6 +367,27 @@ function bindEvents() {
     if (action === 'official-login') return openOfficialLoginModal();
     if (action === 'import-local') return openImportModal();
     if (action === 'manual-add') return openAccountDrawer(null);
+    if (action === 'goto-restore') {
+      switchView('settings');
+      const tabBtn = document.querySelector('[data-settings-tab="backup"]');
+      if (tabBtn) tabBtn.click();
+      const el = $('vaultPass') || $('syncFolderInput');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    if (action === 'import-legacy') {
+      const srcDir = btn.dataset.sourceDir || '';
+      if (!srcDir) return;
+      withButtonBusy(btn, '迁移中...', async () => {
+        const res = await api('/api/data-dir/import-legacy', {
+          method: 'POST',
+          body: JSON.stringify({ source_dir: srcDir }),
+        });
+        toast(res.message || '旧版数据迁移成功');
+        await refreshState();
+      }).catch((err) => toast(err.message, 'error'));
+      return;
+    }
     if (action === 'toggle-pin') return togglePinAccount(id);
     if (action === 'launch') return launchAccount(id, btn.dataset.mode || 'normal', btn);
     if (action === 'reauth') return reauthAccount(id, btn);
@@ -496,9 +522,27 @@ function bindEvents() {
 
   // Agent Bridge View controls
   $('agentRefreshMcpBtn').addEventListener('click', loadUnifiedMcp);
+  const warmupBtn = $('agentWarmupBtn');
+  if (warmupBtn) {
+    warmupBtn.addEventListener('click', (e) => {
+      runPlaywrightWarmup(e.currentTarget).catch((err) => toast(err.message, 'error'));
+    });
+  }
   document.querySelectorAll('[data-unified-tab]').forEach((btn) => {
     btn.addEventListener('click', () => renderUnifiedMcpTab(btn.dataset.unifiedTab));
   });
+  const installMcpBtn = $('installAgentMcpBtn');
+  if (installMcpBtn) {
+    installMcpBtn.addEventListener('click', (e) => {
+      installUnifiedMcpToClient(e.currentTarget).catch((err) => toast(err.message, 'error'));
+    });
+  }
+  const installSkillBtn = $('installSkillLocalBtn');
+  if (installSkillBtn) {
+    installSkillBtn.addEventListener('click', (e) => {
+      installSkillToLocalDirs(e.currentTarget).catch((err) => toast(err.message, 'error'));
+    });
+  }
   $('copyAgentMcpBtn').addEventListener('click', (e) => {
     const txt = (store.unifiedMcpData && store.unifiedMcpData[store.unifiedMcpTab]) || '';
     if (txt) copyPlainText(txt, t('toast.copied_unified'), e.currentTarget);
@@ -578,8 +622,22 @@ function bindEvents() {
 
   // Backup & General Settings controls
   $('exportVaultBtn').addEventListener('click', exportVault);
-  $('importVaultBtn').addEventListener('click', () => $('importFile').click());
+  $('importVaultBtn').addEventListener('click', () => {
+    const passEl = $('vaultPass');
+    if (passEl && !passEl.value.trim()) {
+      passEl.focus();
+    }
+    $('importFile').click();
+  });
   $('importFile').addEventListener('change', importVault);
+  const pickSyncBtn = $('pickSyncFolderBtn');
+  if (pickSyncBtn) {
+    pickSyncBtn.addEventListener('click', (e) => pickSyncFolder(e.currentTarget));
+  }
+  const detectProxyBtn = $('detectProxyBtn');
+  if (detectProxyBtn) {
+    detectProxyBtn.addEventListener('click', (e) => detectLocalProxyToForm(e.currentTarget));
+  }
   document.querySelectorAll('[data-autostart-switch]').forEach((sw) => {
     sw.addEventListener('click', toggleAutostart);
   });

@@ -56,16 +56,44 @@ def build_pyinstaller_command(use_spec: bool = True, clean: bool = False) -> lis
 
 
 def create_release_zip(bundle_dir: Path, zip_path: Path) -> Path:
-    """Zip the PyInstaller --onedir bundle into a portable archive."""
+    """Zip the PyInstaller --onedir bundle flat at archive root (avoids nested Handoff/Handoff on Windows Extract All)."""
     if not bundle_dir.exists():
         raise FileNotFoundError(f"Bundle directory not found: {bundle_dir}")
     zip_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for file_path in sorted(bundle_dir.rglob("*")):
             if file_path.is_file():
-                arcname = file_path.relative_to(bundle_dir.parent)
+                arcname = file_path.relative_to(bundle_dir)
                 zf.write(file_path, arcname)
     return zip_path
+
+
+def write_portable_shortcut_helper(bundle_dir: Path) -> Path:
+    """Write a one-click desktop shortcut creator so portable users never drag bare Handoff.exe out of _internal."""
+    bat_path = bundle_dir / "创建桌面快捷方式.bat"
+    content = (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "setlocal\r\n"
+        "set \"DIR=%~dp0\"\r\n"
+        "set \"TARGET=%DIR%Handoff.exe\"\r\n"
+        "if not exist \"%TARGET%\" (\r\n"
+        "  echo 未找到 Handoff.exe，请在本程序目录内运行此脚本。\r\n"
+        "  pause\r\n"
+        "  exit /b 1\r\n"
+        ")\r\n"
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command \""
+        "$ws = New-Object -ComObject WScript.Shell; "
+        "$lnk = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Handoff.lnk'); "
+        "$lnk.TargetPath = '%TARGET%'; "
+        "$lnk.WorkingDirectory = '%DIR%'; "
+        "$lnk.IconLocation = '%TARGET%,0'; "
+        "$lnk.Save()\"\r\n"
+        "echo 已在桌面创建 Handoff 快捷方式（请勿单独拖出 Handoff.exe）。\r\n"
+        "pause\r\n"
+    )
+    bat_path.write_text(content, encoding="utf-8")
+    return bat_path
 
 
 def sync_top_level_skills(bundle_dir: Path, skills_src: Path | None = None) -> Path | None:
@@ -147,6 +175,7 @@ def main(argv: list[str] | None = None) -> int:
 
     bundle_dir = DIST_DIR / APP_NAME
     sync_top_level_skills(bundle_dir)
+    write_portable_shortcut_helper(bundle_dir)
     exe_path = bundle_dir / (f"{APP_NAME}.exe" if sys.platform == "win32" else APP_NAME)
     cli_path = bundle_dir / ("handoff-cli.exe" if sys.platform == "win32" else "handoff-cli")
     print(f"Build complete: {exe_path}")

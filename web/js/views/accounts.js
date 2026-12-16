@@ -117,11 +117,32 @@ export function renderBentoOverview() {
   }
 
   // 3. AI Agent / MCP
+  const mcpRuntime = store.state.mcp_runtime || {};
+  const agentDot = $('bentoAgentDot');
+  const agentStatus = $('bentoAgentStatus');
+  if (agentDot && agentStatus) {
+    if (mcpRuntime.mode === 'no_node') {
+      agentDot.className = 'status-dot warn';
+      agentStatus.textContent = '仅管理模式';
+    } else if (mcpRuntime.mode === 'needs_warmup') {
+      agentDot.className = 'status-dot warn';
+      agentStatus.textContent = '需预热驱动';
+    } else {
+      agentDot.className = 'status-dot online';
+      agentStatus.textContent = t('bento.agent_ready');
+    }
+  }
   const agentSub = $('bentoAgentSub');
   if (agentSub) {
-    const pbText = t('bento.agent_playbooks', { count: totalPlaybooks });
-    const cdpSuffix = activeCdp > 0 ? t('bento.agent_cdp_active', { count: activeCdp }) : '';
-    agentSub.textContent = `${pbText}${cdpSuffix}`;
+    if (mcpRuntime.mode === 'no_node') {
+      agentSub.textContent = '缺少 Node.js（点击查看修复）';
+    } else if (mcpRuntime.mode === 'needs_warmup') {
+      agentSub.textContent = '点击一键预热网页驱动';
+    } else {
+      const pbText = t('bento.agent_playbooks', { count: totalPlaybooks });
+      const cdpSuffix = activeCdp > 0 ? t('bento.agent_cdp_active', { count: activeCdp }) : '';
+      agentSub.textContent = `${pbText}${cdpSuffix}`;
+    }
   }
 
   // 4. Local Storage
@@ -165,7 +186,17 @@ export function renderAccounts() {
   renderFilterBar(all);
 
   if (all.length === 0) {
+    const legacyList = Array.isArray(store.state.legacy_candidates) ? store.state.legacy_candidates : [];
+    const legacyBanner = legacyList.length > 0
+      ? `<div class="cdp-banner warn" style="margin-bottom:16px;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div style="font-size:13px;line-height:1.5">
+            <strong>检测到本机旧版 Handoff 数据</strong>：在 <code>${esc(legacyList[0].path)}</code> 发现 ${esc(legacyList[0].accounts_count)} 个历史账号，可一键迁移到当前目录。
+          </div>
+          <button class="btn btn-sm btn-primary" type="button" data-action="import-legacy" data-source-dir="${esc(legacyList[0].path)}">一键迁移旧版数据</button>
+        </div>`
+      : '';
     const emptyHtml = `
+      ${legacyBanner}
       <div class="empty-hero">
         <div class="empty-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v8M8 12h8"/></svg>
@@ -178,6 +209,7 @@ export function renderAccounts() {
             <span>${esc(t('topbar.official_login'))}</span>
           </button>
           <button class="btn" type="button" data-action="import-local">${esc(t('topbar.import_local'))}</button>
+          <button class="btn" type="button" data-action="goto-restore">从 .ghub 备份恢复 / 云盘同步</button>
           <button class="btn btn-ghost" type="button" data-action="manual-add">${esc(t('topbar.manual_add'))}</button>
         </div>
       </div>`;
@@ -386,7 +418,15 @@ export function renderAccounts() {
       </article>`;
   };
 
-  const html = `<div class="account-grid">${indexed.map((item) => renderCard(item.a)).join('')}</div>`;
+  const dpapiBanner = store.state.dpapi_mismatch
+    ? `<div class="cdp-banner error" style="margin-bottom:14px;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div style="font-size:13px;line-height:1.5">
+          <strong>检测到当前数据来自另一台电脑</strong>：本机 Windows 密钥无法解密原电脑加密保存的密码与 2FA 密钥（浏览器登录态也需重新登录）。请用原电脑导出的 <code>.ghub</code> 便携加密备份恢复密钥。
+        </div>
+        <button class="btn btn-sm btn-primary" type="button" data-action="goto-restore">前往从 .ghub 恢复</button>
+      </div>`
+    : '';
+  const html = `${dpapiBanner}<div class="account-grid">${indexed.map((item) => renderCard(item.a)).join('')}</div>`;
   if (html !== store.lastAccountsHtml) {
     wrap.innerHTML = html;
     store.lastAccountsHtml = html;

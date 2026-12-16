@@ -44,7 +44,31 @@ export async function api(url, opts = {}) {
   }
 
   if (!res.ok) {
-    throw new Error(data.error || translate('toast.request_fail', { status: res.status }));
+    if (res.status === 409 && data.code === 'PROXY_UNREACHABLE' && !opts._proxyFallbackRetried) {
+      const target = data.host_port || data.proxy || '';
+      const msg = `本地代理 ${target} 未运行或无法连接。\n\n是否忽略代理，改用直连启动独立窗口？`;
+      if (typeof window !== 'undefined' && typeof window.confirm === 'function' && window.confirm(msg)) {
+        let nextBody = {};
+        if (typeof rest.body === 'string' && rest.body.trim()) {
+          try {
+            nextBody = JSON.parse(rest.body);
+          } catch {
+            nextBody = {};
+          }
+        }
+        nextBody.allow_direct_fallback = true;
+        return api(url, {
+          ...opts,
+          _proxyFallbackRetried: true,
+          body: JSON.stringify(nextBody),
+        });
+      }
+    }
+    const err = new Error(data.error || translate('toast.request_fail', { status: res.status }));
+    err.status = res.status;
+    err.code = data.code || '';
+    err.data = data;
+    throw err;
   }
   return data;
 }

@@ -29,7 +29,15 @@ from hub.flclash import (
     probe_proxy_exit_ip,
 )
 from hub.importer import clone_local_profile, scan_local_browser_profiles
-from hub.launcher import BrowserLauncher, build_agent_snippets, build_shortcut_ps_script, detect_browsers
+from hub.launcher import (
+    BrowserLauncher,
+    ProxyUnreachableError,
+    build_agent_snippets,
+    build_shortcut_ps_script,
+    detect_browsers,
+    detect_local_proxy,
+)
+from hub.mcp_proxy import get_playwright_runtime_status, warmup_playwright_mcp
 from hub.playbooks import PlaybookStore
 from hub.router import (
     is_router_registered,
@@ -45,6 +53,7 @@ from hub.store import (
     VaultStore,
     default_data_dir_for_base,
     read_user_config,
+    scan_legacy_data_candidates,
     set_configured_data_dir,
 )
 from hub.totp import generate_totp
@@ -341,6 +350,17 @@ def make_handler(
             parsed = urlparse(self.path)
             path = parsed.path
 
+            if path == "/api/health":
+                self._send_json(
+                    {
+                        "app": "handoff",
+                        "version": __version__,
+                        "exe_path": str(Path(sys.executable).resolve()),
+                        "pid": os.getpid(),
+                    }
+                )
+                return
+
             if path.startswith("/api/") and not self._check_api_auth():
                 return
 
@@ -361,16 +381,17 @@ def make_handler(
                         acc_pbs = pb_store.list_for_account(acc["id"], account_url=acc.get("app_url", ""))
                         acc["playbooks_count"] = len(acc_pbs)
                         acc["playbook_names"] = [p["name"] for p in acc_pbs]
-                    fl_ok = check_flclash_port(
-                        settings.get("flclash_host", "127.0.0.1"),
-                        int(settings.get("flclash_port", "7890") or "7890"),
-                    )
+                    fl_host = (settings.get("flclash_host") or "").strip()
+                    fl_port = (settings.get("flclash_port") or "").strip()
+                    proxy_configured = bool(fl_host and fl_port)
+                    fl_ok = check_flclash_port(fl_host, int(fl_port)) if proxy_configured else False
                     self._send_json(
                         {
                             "accounts": accounts,
                             "settings": public_settings,
                             "browsers": detect_browsers(),
                             "flclash_online": fl_ok,
+                            "proxy_configured": proxy_configured,
                             "running_count": len(running),
                             "autostart": is_autostart_enabled(),
                             "router_registered": is_router_registered(),
@@ -383,6 +404,11 @@ def make_handler(
                             "data_dir_env_override": bool(os.environ.get("HANDOFF_DATA_DIR", "").strip()),
                             "version": __version__,
                             "frozen": bool(getattr(sys, "frozen", False)),
+                            "mcp_runtime": get_playwright_runtime_status(),
+                            "dpapi_mismatch": store.has_dpapi_mismatch(),
+                            "legacy_candidates": (
+                                scan_legacy_data_candidates(store.db_path.parent) if len(accounts) == 0 else []
+                            ),
                         }
                     )
                     return
@@ -429,11 +455,17 @@ def make_handler(
 
                 if path == "/api/flclash/probe":
                     settings = store.get_settings()
-                    res = probe_proxy_exit_ip(
-                        settings.get("flclash_host", "127.0.0.1"),
-                        int(settings.get("flclash_port", "7890") or "7890"),
-                    )
+                    fl_host = (settings.get("flclash_host") or "").strip()
+                    fl_port = (settings.get("flclash_port") or "").strip()
+                    if not fl_host or not fl_port:
+                        self._send_json({"ok": False, "error": "当前为直连模式，未配置默认代理地址与端口"})
+                        return
+                    res = probe_proxy_exit_ip(fl_host, int(fl_port))
                     self._send_json(res)
+                    return
+
+                if path == "/api/proxy/detect":
+                    self._send_json({"ok": True, **detect_local_proxy()})
                     return
 
                 if path.startswith("/api/accounts/") and path.endswith("/secrets"):
@@ -520,7 +552,14 @@ def make_handler(
                     browser = body.get("browser") or settings.get("default_browser", "edge")
                     proxy_url = (body.get("proxy_url") or "").strip()
                     start_url = (body.get("start_url") or "").strip()
-                    res = launcher.start_official_login(browser=browser, proxy_url=proxy_url, start_url=start_url)
+                    allow_direct = bool(body.get("allow_direct_fallback", False))
+                    extra = {"allow_direct_fallback": True} if allow_direct else {}
+                    res = launcher.start_official_login(
+                        browser=browser,
+                        proxy_url=proxy_url,
+                        start_url=start_url,
+                        **extra,
+                    )
                     self._send_json(res)
                     return
 
@@ -654,6 +693,41 @@ def make_handler(
                     )
                     return
 
+                if path == "/api/data-dir/import-legacy":
+                    raw_src = str(body.get("source_dir") or "").strip()
+                    if not raw_src:
+                        raise ValueError("缺少 source_dir 参数")
+                    src_dir = Path(os.path.expandvars(raw_src)).expanduser().resolve()
+                    cur_dir = store.db_path.parent.resolve()
+                    if src_dir == cur_dir:
+                        raise ValueError("源目录与当前数据目录相同")
+                    if not (src_dir / "vault.db").is_file():
+                        raise ValueError(f"未在目标目录找到 vault.db：{src_dir}")
+                    if len(store.list_accounts()) > 0:
+                        raise ValueError("当前数据目录已有账号，为防止覆盖请先导出备份或切换目录")
+                    # Close / remove empty vault.db before copying legacy vault.db into cur_dir
+                    cur_dir.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_dir / "vault.db", cur_dir / "vault.db")
+                    for sub_name in ("profiles", "playbooks"):
+                        s_sub = src_dir / sub_name
+                        d_sub = cur_dir / sub_name
+                        if s_sub.is_dir():
+                            shutil.copytree(s_sub, d_sub, dirs_exist_ok=True)
+                    store.switch_db_path(cur_dir / "vault.db")
+                    pb_store.switch_root_dir(cur_dir / "playbooks")
+                    if on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "source_dir": str(src_dir),
+                            "data_dir": str(cur_dir),
+                            "accounts_count": len(store.list_accounts()),
+                            "message": f"已迁移旧版数据（共 {len(store.list_accounts())} 个账号）",
+                        }
+                    )
+                    return
+
                 if path == "/api/data-dir/open":
                     cur_dir = store.db_path.parent.resolve()
                     cur_dir.mkdir(parents=True, exist_ok=True)
@@ -704,6 +778,26 @@ def make_handler(
                         on_show_window()
                         shown = True
                     self._send_json({"ok": True, "shown": shown})
+                    return
+
+                if path == "/api/mcp/warmup":
+                    res = warmup_playwright_mcp()
+                    self._send_json(res, status=200 if res.get("ok") else 400)
+                    return
+
+                if path == "/api/mcp/install":
+                    from hub.mcp_server import install_mcp_config_for_client
+
+                    client = str(body.get("client") or "").strip()
+                    res = install_mcp_config_for_client(client)
+                    self._send_json(res)
+                    return
+
+                if path == "/api/skill/install":
+                    from hub.mcp_server import install_skill_locally
+
+                    res = install_skill_locally()
+                    self._send_json(res)
                     return
 
                 if path == "/api/router/register":
@@ -788,7 +882,15 @@ def make_handler(
                         mode = body.get("mode", "normal")
                         target_url = body.get("url")
                         enable_cdp = bool(body.get("enable_cdp", False))
-                        res = launcher.launch(acc_id, mode=mode, target_url=target_url, enable_cdp=enable_cdp)
+                        allow_direct = bool(body.get("allow_direct_fallback", False))
+                        extra = {"allow_direct_fallback": True} if allow_direct else {}
+                        res = launcher.launch(
+                            acc_id,
+                            mode=mode,
+                            target_url=target_url,
+                            enable_cdp=enable_cdp,
+                            **extra,
+                        )
                         self._send_json(res)
                         return
 
@@ -796,7 +898,14 @@ def make_handler(
                         acc = store.get_account(acc_id)
                         if not acc:
                             raise KeyError("账号不存在")
-                        res = launcher.launch(acc_id, mode="normal", enable_cdp=True)
+                        allow_direct = bool(body.get("allow_direct_fallback", False))
+                        extra = {"allow_direct_fallback": True} if allow_direct else {}
+                        res = launcher.launch(
+                            acc_id,
+                            mode="normal",
+                            enable_cdp=True,
+                            **extra,
+                        )
                         snippets = build_agent_snippets(
                             res["cdp_http"],
                             res.get("cdp_ws", ""),
@@ -837,7 +946,9 @@ def make_handler(
 
                     if action == "reauth":
                         # 1. Launch isolated profile directly to Google ServiceLogin?Email=...
-                        res = launcher.launch(acc_id, mode="reauth")
+                        allow_direct = bool(body.get("allow_direct_fallback", False))
+                        extra = {"allow_direct_fallback": True} if allow_direct else {}
+                        res = launcher.launch(acc_id, mode="reauth", **extra)
                         # 2. Optionally pre-copy password to clipboard (auto-clears in 30s)
                         secrets = store.get_account_secrets(acc_id)
                         settings = store.get_settings()
@@ -913,6 +1024,16 @@ def make_handler(
                     return
 
                 self._send_json({"error": "Not Found"}, status=404)
+            except ProxyUnreachableError as exc:
+                self._send_json(
+                    {
+                        "error": str(exc),
+                        "code": "PROXY_UNREACHABLE",
+                        "proxy": exc.proxy_url,
+                        "host_port": exc.host_port,
+                    },
+                    status=409,
+                )
             except (ValueError, KeyError) as exc:
                 self._send_json({"error": str(exc)}, status=400)
             except Exception as exc:
@@ -937,6 +1058,16 @@ def make_handler(
                     self._send_json(acc)
                     return
                 self._send_json({"error": "Not Found"}, status=404)
+            except ProxyUnreachableError as exc:
+                self._send_json(
+                    {
+                        "error": str(exc),
+                        "code": "PROXY_UNREACHABLE",
+                        "proxy": exc.proxy_url,
+                        "host_port": exc.host_port,
+                    },
+                    status=409,
+                )
             except (ValueError, KeyError) as exc:
                 self._send_json({"error": str(exc)}, status=400)
             except Exception as exc:
@@ -985,6 +1116,16 @@ def make_handler(
                     return
 
                 self._send_json({"error": "Not Found"}, status=404)
+            except ProxyUnreachableError as exc:
+                self._send_json(
+                    {
+                        "error": str(exc),
+                        "code": "PROXY_UNREACHABLE",
+                        "proxy": exc.proxy_url,
+                        "host_port": exc.host_port,
+                    },
+                    status=409,
+                )
             except (ValueError, KeyError) as exc:
                 self._send_json({"error": str(exc)}, status=400)
             except Exception as exc:

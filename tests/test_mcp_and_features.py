@@ -1081,16 +1081,19 @@ class TestPackagingAndReleaseWorkflow(unittest.TestCase):
             (bundle / "web").mkdir()
             (bundle / "web" / "index.html").write_text("<h1>Handoff</h1>", encoding="utf-8")
             build_exe.sync_top_level_skills(bundle)
+            build_exe.write_portable_shortcut_helper(bundle)
             self.assertTrue((bundle / "skills" / "handoff" / "SKILL.md").exists())
+            self.assertTrue((bundle / "创建桌面快捷方式.bat").exists())
 
             zip_path = build_exe.create_release_zip(bundle, Path(tmp) / "out.zip")
             self.assertTrue(zip_path.exists())
             with zipfile.ZipFile(zip_path, "r") as zf:
                 names = set(zf.namelist())
-                self.assertIn("Handoff/Handoff.exe", names)
-                self.assertIn("Handoff/handoff-cli.exe", names)
-                self.assertIn("Handoff/skills/handoff/SKILL.md", names)
-                self.assertIn("Handoff/web/index.html", names)
+                self.assertIn("Handoff.exe", names)
+                self.assertIn("handoff-cli.exe", names)
+                self.assertIn("创建桌面快捷方式.bat", names)
+                self.assertIn("skills/handoff/SKILL.md", names)
+                self.assertIn("web/index.html", names)
 
     def test_app_entry_dispatches_cli_and_mcp_subcommands(self) -> None:
         import os
@@ -1349,8 +1352,17 @@ class TestP0P1Hardening(unittest.TestCase):
             cli_router_cmd = _router_command(frozen=True, executable=str(cli_path))
             self.assertEqual(cli_router_cmd, f'"{exe_path.resolve()}" --route-url "%1"')
 
+            # MCP prefers CUI sibling handoff-cli.exe on Windows to avoid GUI subsystem stdio issues
+            import os
+
             mcp_cmd = _resolve_ghub_command(frozen=True, executable=str(exe_path))
-            self.assertEqual(mcp_cmd, str(exe_path.resolve()))
+            expected_mcp = str(cli_path.resolve()) if os.name == "nt" else str(exe_path.resolve())
+            self.assertEqual(mcp_cmd, expected_mcp)
+
+            # Without sibling handoff-cli.exe, falls back cleanly to Handoff.exe
+            cli_path.unlink()
+            mcp_cmd_fallback = _resolve_ghub_command(frozen=True, executable=str(exe_path))
+            self.assertEqual(mcp_cmd_fallback, str(exe_path.resolve()))
 
         src_base, src_res = resolve_app_dirs(frozen=False)
         self.assertEqual(src_base, src_res)
@@ -1653,6 +1665,161 @@ class TestRouterCLI(unittest.TestCase):
                 if p.strip() and not p.strip().startswith("#")
             ]
             self.assertEqual(res_reset["patterns"], expected_defaults)
+
+
+class TestOnboardingAndUsabilityFixes(unittest.TestCase):
+    def test_default_proxy_is_direct_and_unreachable_loopback_raises(self) -> None:
+        import socket
+        from hub.launcher import BrowserLauncher, ProxyUnreachableError, probe_proxy_reachable
+        from hub.store import DEFAULT_SETTINGS
+
+        self.assertEqual(DEFAULT_SETTINGS["flclash_host"], "")
+        self.assertEqual(DEFAULT_SETTINGS["flclash_port"], "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            launcher = BrowserLauncher(store)
+            acc = store.create_account({"label": "DirectAcc", "email": "d@example.com"})
+            self.assertEqual(launcher._resolve_proxy(acc), "")
+
+            # Bind an ephemeral port and close it immediately to guarantee an unreachable loopback port
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                dead_port = s.getsockname()[1]
+
+            ok, hp = probe_proxy_reachable(f"http://127.0.0.1:{dead_port}", timeout=0.2)
+            self.assertFalse(ok)
+            self.assertEqual(hp, f"127.0.0.1:{dead_port}")
+
+            store.update_settings({"flclash_host": "127.0.0.1", "flclash_port": str(dead_port)})
+            with self.assertRaises(ProxyUnreachableError):
+                launcher._prepare_effective_proxy(acc, allow_direct_fallback=False)
+
+            eff, fallback = launcher._prepare_effective_proxy(acc, allow_direct_fallback=True)
+            self.assertEqual(eff, "")
+            self.assertTrue(fallback)
+
+    def test_mcp_zero_cold_start_builtin_schema_and_list_changed(self) -> None:
+        import asyncio
+        import time
+        from hub.mcp_proxy import BUILTIN_PLAYWRIGHT_TOOLS_SCHEMA, PlaywrightMCPProxy, get_playwright_runtime_status
+
+        rt = get_playwright_runtime_status()
+        self.assertIn(rt["mode"], ("ready", "needs_warmup", "no_node"))
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                proxy = PlaywrightMCPProxy(
+                    command_override=[sys.executable, "-c", "import time; time.sleep(5)"],
+                    cache_path=Path(tmp) / "cache.json",
+                    use_builtin_fallback=True,
+                )
+                t0 = time.monotonic()
+                tools = await proxy.get_tools()
+                elapsed = time.monotonic() - t0
+                await proxy.close_all()
+
+                self.assertLess(elapsed, 0.5)
+                self.assertGreaterEqual(len(tools), len(BUILTIN_PLAYWRIGHT_TOOLS_SCHEMA))
+                names = {t["name"] for t in tools}
+                self.assertIn("browser_navigate", names)
+                self.assertIn("browser_snapshot", names)
+                nav = next(t for t in tools if t["name"] == "browser_navigate")
+                self.assertIn("account", nav["inputSchema"]["required"])
+
+        asyncio.run(_run())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            srv = MCPServer(store=store, launcher=_FakeLauncher(store), enable_proxy=True)
+            resp = asyncio.run(srv.handle_message_async({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}))
+            self.assertIsNotNone(resp)
+            self.assertTrue(resp["result"]["capabilities"]["tools"]["listChanged"])
+
+    def test_one_click_mcp_and_skill_install_and_legacy_scan(self) -> None:
+        from hub.mcp_server import install_mcp_config_for_client, install_skill_locally
+        from hub.store import scan_legacy_data_candidates
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            appdata = root / "appdata"
+
+            # Pre-seed an existing opencode.json to verify backup + non-destructive merge
+            oc_path = home / ".config" / "opencode" / "opencode.json"
+            oc_path.parent.mkdir(parents=True, exist_ok=True)
+            oc_path.write_text(json.dumps({"theme": "dark"}), encoding="utf-8")
+
+            res_oc = install_mcp_config_for_client(
+                "opencode_json",
+                ghub_cmd="C:\\Handoff\\handoff-cli.exe",
+                home_dir=home,
+                appdata_dir=appdata,
+            )
+            self.assertTrue(res_oc["ok"])
+            self.assertTrue(Path(res_oc["backup_path"]).is_file())
+            merged = json.loads(oc_path.read_text(encoding="utf-8"))
+            self.assertEqual(merged["theme"], "dark")
+            self.assertEqual(merged["mcp"]["handoff"]["type"], "local")
+            self.assertEqual(merged["mcp"]["handoff"]["command"], ["C:\\Handoff\\handoff-cli.exe", "mcp-server"])
+
+            res_vs = install_mcp_config_for_client(
+                "vscode_json",
+                ghub_cmd="C:\\Handoff\\handoff-cli.exe",
+                home_dir=home,
+                appdata_dir=appdata,
+            )
+            vs_data = json.loads(Path(res_vs["path"]).read_text(encoding="utf-8"))
+            self.assertEqual(vs_data["servers"]["handoff"]["type"], "stdio")
+
+            res_skill = install_skill_locally(home_dir=home, source_skill_dir=ROOT_DIR / "skills" / "handoff")
+            self.assertTrue(res_skill["ok"])
+            self.assertGreaterEqual(res_skill["count"], 4)
+            self.assertTrue((home / ".agents" / "skills" / "handoff" / "SKILL.md").is_file())
+
+            # Legacy data candidate scan
+            fake_base = root / "app"
+            legacy_dir = fake_base / "_internal" / "data"
+            legacy_store = VaultStore(db_path=legacy_dir / "vault.db")
+            legacy_store.create_account({"label": "OldAcc", "email": "old@example.com"})
+            cur_dir = fake_base / "new_data"
+            cur_dir.mkdir(parents=True, exist_ok=True)
+            cands = scan_legacy_data_candidates(cur_dir, base_dir=fake_base)
+            self.assertTrue(any(Path(c["path"]).resolve() == legacy_dir.resolve() and c["accounts_count"] == 1 for c in cands))
+
+    def test_app_mcp_server_help_exits_fast_and_health_endpoint(self) -> None:
+        import threading
+        import urllib.request
+        from hub.server import create_server
+
+        proc = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "app.py"), "mcp-server", "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("mcp-server", proc.stdout.lower())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            launcher = _FakeLauncher(store)
+            server = create_server(store, launcher, host="127.0.0.1", port=0)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=3) as resp:
+                    self.assertEqual(resp.status, 200)
+                    data = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(data["app"], "handoff")
+                    self.assertIn("version", data)
+                    self.assertIn("exe_path", data)
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

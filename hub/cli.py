@@ -46,7 +46,7 @@ def _resolve_account(store: VaultStore, query: str) -> dict[str, Any]:
     if len(matches) > 1:
         names = ", ".join(f"{m['label']} ({m['id']})" for m in matches)
         raise SystemExit(f"Error: ambiguous account '{q}'. Matches: {names}")
-    raise SystemExit(f"Error: account '{q}' not found. Run `ghub ls` to list accounts.")
+    raise SystemExit(f"Error: account '{q}' not found. Run `handoff ls` to list accounts.")
 
 
 def _cmd_ls(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
@@ -548,11 +548,20 @@ def _ensure_utf8_stdio() -> None:
                 pass
 
 
+def _is_raw_mcp_stdio_invocation(argv: list[str] | None) -> bool:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if not raw or raw[0] != "mcp-server":
+        return False
+    return not any(tok in ("-h", "--help") for tok in raw[1:])
+
+
 def main(argv: list[str] | None = None) -> int:
+    # Configure UTF-8 stdout/stderr BEFORE parse_args() so `--help` never emits garbled GBK
+    # on CP65001 Windows terminals, while leaving raw binary stdio untouched for `mcp-server`.
+    if not _is_raw_mcp_stdio_invocation(argv):
+        _ensure_utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command != "mcp-server":
-        _ensure_utf8_stdio()
     store = VaultStore()
     launcher = BrowserLauncher(store)
     return int(args.func(args, store, launcher))

@@ -367,11 +367,14 @@ def clone_local_profile(
                 skipped_files += 1
 
     warning = ""
+    hint = ""
     if not cookies_copied:
         if src_has_cookies:
             warning = "未能复制 Cookies（原浏览器正在占用 Cookies 文件）。请先完全关闭主 Edge/Chrome 几秒后再重新导入，或在新窗口中手动登录一次。"
         else:
             warning = "源配置目录未检测到 Cookies 文件，打开隔离窗口后可能需要手动登录。"
+    else:
+        hint = "提示：Chrome 127+ / 新版 Edge 启用了系统级 App-Bound Encryption，如个别站点显示未登录，在独立窗口中补登一次即可长期保持。"
 
     final_tier = "hot" if tier == "hot" else "cold"
     acc = store.create_account(
@@ -393,5 +396,6 @@ def clone_local_profile(
         "cookies_copied": cookies_copied,
         "skipped_files": skipped_files,
         "warning": warning,
+        "hint": hint,
         "size_mb": size_mb,
     }

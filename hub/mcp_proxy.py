@@ -185,6 +185,315 @@ def resolve_playwright_mcp_command(command_override: list[str] | None = None) ->
     return None
 
 
+def get_playwright_runtime_status() -> dict[str, Any]:
+    """Inspect real local Node.js & `@playwright/mcp` readiness without blocking on network."""
+    node_exe = _find_node_binary("node")
+    npx_exe = _find_node_binary("npx")
+    has_local_cli = False
+    if node_exe:
+        candidates = [BASE_DIR / "node_modules" / "@playwright" / "mcp" / "cli.js"]
+        if sys.platform == "win32":
+            appdata = os.environ.get("APPDATA")
+            if appdata:
+                candidates.append(Path(appdata) / "npm" / "node_modules" / "@playwright" / "mcp" / "cli.js")
+        else:
+            candidates.extend(
+                [
+                    Path("/usr/local/lib/node_modules/@playwright/mcp/cli.js"),
+                    Path.home() / ".npm-global" / "lib" / "node_modules" / "@playwright" / "mcp" / "cli.js",
+                ]
+            )
+        cached_cli = _find_cached_npx_playwright_cli()
+        if cached_cli is not None:
+            candidates.append(cached_cli)
+        has_local_cli = any(c.exists() for c in candidates)
+    if not has_local_cli:
+        direct_bin = shutil.which("playwright-mcp.cmd") if sys.platform == "win32" else shutil.which("playwright-mcp")
+        if direct_bin or shutil.which("playwright-mcp"):
+            has_local_cli = True
+
+    cmd = resolve_playwright_mcp_command()
+    if has_local_cli:
+        mode = "ready"
+    elif node_exe or npx_exe:
+        mode = "needs_warmup"
+    else:
+        mode = "no_node"
+
+    return {
+        "ready": mode == "ready",
+        "mode": mode,
+        "has_node": bool(node_exe),
+        "has_npx": bool(npx_exe),
+        "has_local_cli": has_local_cli,
+        "node_path": node_exe or "",
+        "command": cmd or [],
+    }
+
+
+def warmup_playwright_mcp(timeout: float = 90.0) -> dict[str, Any]:
+    """Pre-download `@playwright/mcp` into local npm/npx cache so future MCP calls start instantly."""
+    status = get_playwright_runtime_status()
+    if status["mode"] == "ready":
+        return {"ok": True, "already_ready": True, "status": status, "message": "网页驱动已就绪，无需重复预热。"}
+    if status["mode"] == "no_node":
+        return {
+            "ok": False,
+            "status": status,
+            "error": "未检测到 Node.js，请先安装 Node.js LTS (https://nodejs.org) 后再点击预热。",
+        }
+    npx_exe = _find_node_binary("npx")
+    if not npx_exe:
+        return {"ok": False, "status": status, "error": "未找到 npx 命令，请检查 Node.js 安装是否完整。"}
+    try:
+        proc = subprocess.run(
+            [npx_exe, "-y", "@playwright/mcp@latest", "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=_CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "status": get_playwright_runtime_status(), "error": "预热超时，请检查网络连接或代理设置后重试。"}
+    except Exception as exc:
+        return {"ok": False, "status": get_playwright_runtime_status(), "error": f"预热失败：{exc}"}
+
+    after = get_playwright_runtime_status()
+    if proc.returncode == 0 and after["mode"] == "ready":
+        return {
+            "ok": True,
+            "already_ready": False,
+            "status": after,
+            "message": "网页驱动 (@playwright/mcp) 已预热完成，后续可毫秒级启动。",
+        }
+    detail = (proc.stderr or proc.stdout or "").strip()[:300]
+    return {
+        "ok": False,
+        "status": after,
+        "error": f"预热未完成（退出码 {proc.returncode}）：{detail or '请检查网络后重试'}",
+    }
+
+
+# Built-in static snapshot of core official `@playwright/mcp` tools so `tools/list` responds in
+# <10ms on cold start without blocking AI clients on `npx -y @playwright/mcp@latest` network fetch.
+BUILTIN_PLAYWRIGHT_TOOLS_SCHEMA: list[dict[str, Any]] = [
+    {
+        "name": "browser_navigate",
+        "description": "Navigate to a URL in the active tab.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"url": {"type": "string", "description": "The URL to navigate to"}},
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "browser_navigate_back",
+        "description": "Go back to the previous page in browser history.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "browser_snapshot",
+        "description": "Capture accessibility snapshot of the current page (preferred over screenshots for element refs).",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "browser_click",
+        "description": "Perform click on a web page element identified by ref from browser_snapshot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "element": {"type": "string", "description": "Human-readable element description"},
+                "ref": {"type": "string", "description": "Exact target element reference from the page snapshot"},
+                "doubleClick": {"type": "boolean", "description": "Whether to perform a double click"},
+                "button": {"type": "string", "description": "Button to click: left, right, or middle"},
+            },
+            "required": ["element", "ref"],
+        },
+    },
+    {
+        "name": "browser_type",
+        "description": "Type text into an editable element.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "element": {"type": "string", "description": "Human-readable element description"},
+                "ref": {"type": "string", "description": "Exact target element reference from the page snapshot"},
+                "text": {"type": "string", "description": "Text to type into the element"},
+                "submit": {"type": "boolean", "description": "Whether to submit entered text (press Enter after)"},
+                "slowly": {"type": "boolean", "description": "Whether to type one character at a time"},
+            },
+            "required": ["element", "ref", "text"],
+        },
+    },
+    {
+        "name": "browser_fill_form",
+        "description": "Fill multiple form fields at once.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "fields": {
+                    "type": "array",
+                    "description": "Fields to fill in",
+                    "items": {"type": "object"},
+                }
+            },
+            "required": ["fields"],
+        },
+    },
+    {
+        "name": "browser_press_key",
+        "description": "Press a key on the keyboard (e.g. Enter, Escape, ArrowDown).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"key": {"type": "string", "description": "Name of the key to press"}},
+            "required": ["key"],
+        },
+    },
+    {
+        "name": "browser_hover",
+        "description": "Hover over an element on the page.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "element": {"type": "string", "description": "Human-readable element description"},
+                "ref": {"type": "string", "description": "Exact target element reference from the page snapshot"},
+            },
+            "required": ["element", "ref"],
+        },
+    },
+    {
+        "name": "browser_select_option",
+        "description": "Select an option in a dropdown.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "element": {"type": "string", "description": "Human-readable element description"},
+                "ref": {"type": "string", "description": "Exact target element reference from the page snapshot"},
+                "values": {"type": "array", "items": {"type": "string"}, "description": "Option values to select"},
+            },
+            "required": ["element", "ref", "values"],
+        },
+    },
+    {
+        "name": "browser_drag",
+        "description": "Perform drag and drop between two elements.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "startElement": {"type": "string"},
+                "startRef": {"type": "string"},
+                "endElement": {"type": "string"},
+                "endRef": {"type": "string"},
+            },
+            "required": ["startElement", "startRef", "endElement", "endRef"],
+        },
+    },
+    {
+        "name": "browser_take_screenshot",
+        "description": "Take a screenshot of the current page or a specific element.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "raw": {"type": "boolean", "description": "Whether to return PNG instead of JPEG"},
+                "filename": {"type": "string", "description": "File name to save the screenshot to"},
+                "fullPage": {"type": "boolean", "description": "Capture full scrollable page"},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "browser_evaluate",
+        "description": "Evaluate JavaScript expression on page or element.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "function": {"type": "string", "description": "JavaScript function string to evaluate"},
+                "element": {"type": "string"},
+                "ref": {"type": "string"},
+            },
+            "required": ["function"],
+        },
+    },
+    {
+        "name": "browser_tabs",
+        "description": "List, create, close, or select a browser tab.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "description": "Operation: list, new, close, or select"},
+                "index": {"type": "number", "description": "Tab index for close or select"},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "browser_wait_for",
+        "description": "Wait for text to appear/disappear or a specified time to pass.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "time": {"type": "number", "description": "The time to wait in seconds"},
+                "text": {"type": "string", "description": "The text to wait for"},
+                "textGone": {"type": "string", "description": "The text to wait for to disappear"},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "browser_handle_dialog",
+        "description": "Handle a browser alert/confirm/prompt dialog.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "accept": {"type": "boolean", "description": "Whether to accept the dialog"},
+                "promptText": {"type": "string", "description": "The text of the prompt in case of a prompt dialog"},
+            },
+            "required": ["accept"],
+        },
+    },
+    {
+        "name": "browser_file_upload",
+        "description": "Upload one or multiple files.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths to upload"}
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "browser_console_messages",
+        "description": "Returns all console messages.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "browser_network_requests",
+        "description": "Returns all network requests since loading the page.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "browser_resize",
+        "description": "Resize the browser window.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "width": {"type": "number"},
+                "height": {"type": "number"},
+            },
+            "required": ["width", "height"],
+        },
+    },
+    {
+        "name": "browser_close",
+        "description": "Close the current page.",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+]
+
+
 def inject_account_param(tool_spec: dict[str, Any]) -> dict[str, Any]:
     """Deep-copy an official MCP tool spec and inject a required `account` parameter."""
     out = copy.deepcopy(tool_spec)
@@ -408,6 +717,8 @@ class PlaywrightMCPProxy:
         idle_ttl_seconds: float = _IDLE_TTL_SECONDS,
         browser_idle_ttl_seconds: float = _BROWSER_IDLE_TTL_SECONDS,
         discovery_timeout: float = 30.0,
+        use_builtin_fallback: bool | None = None,
+        on_tools_changed: Callable[[], Any] | None = None,
     ) -> None:
         self._command_override = command_override
         self._explicit_cache_path = cache_path
@@ -415,15 +726,22 @@ class PlaywrightMCPProxy:
         self._idle_ttl = float(idle_ttl_seconds)
         self._browser_idle_ttl = float(browser_idle_ttl_seconds)
         self._discovery_timeout = float(discovery_timeout)
+        self._use_builtin_fallback = (command_override is None) if use_builtin_fallback is None else bool(use_builtin_fallback)
+        self._on_tools_changed = on_tools_changed
         self._pool: dict[str, _PooledSession] = {}
         # Tracks ONLY browser windows spawned by MCP itself (reused=False) for graceful idle auto-close
         self._mcp_owned_browsers: dict[str, tuple[Any, float]] = {}
         self._tools_lock = asyncio.Lock()
         self._cached_injected_tools: list[dict[str, Any]] | None = None
+        self._using_builtin_snapshot = False
+        self._bg_refresh_task: asyncio.Task[None] | None = None
         self._proxied_tool_names: set[str] = set()
         # Monotonic timestamp of the last failed discovery; failures are retried after a short cooldown
         self._discovery_failed_at: float | None = None
         self._discovery_retry_cooldown = _DISCOVERY_RETRY_COOLDOWN_SECONDS
+
+    def set_on_tools_changed(self, callback: Callable[[], Any] | None) -> None:
+        self._on_tools_changed = callback
 
     @property
     def _cache_path(self) -> Path:
@@ -467,12 +785,50 @@ class PlaywrightMCPProxy:
         except Exception:
             pass
 
-    async def get_tools(self) -> list[dict[str, Any]]:
-        """Return account-injected official Playwright MCP tool specs (cached for <10ms startup).
+    async def _probe_live_tools(self, base_cmd: list[str], cmd_key: str) -> list[dict[str, Any]] | None:
+        session = _ChildMCPSession(base_cmd)
+        try:
+            await session.start(timeout=self._discovery_timeout)
+            res = await session.request("tools/list", {}, timeout=self._discovery_timeout)
+            tools = res.get("tools") if isinstance(res, dict) else None
+            if isinstance(tools, list):
+                raw_tools = [t for t in tools if isinstance(t, dict) and t.get("name")]
+                if raw_tools:
+                    self._save_disk_cache(cmd_key, raw_tools)
+                    return raw_tools
+        except Exception:
+            return None
+        finally:
+            await session.close()
+        return None
 
-        Successful discovery is cached for the process lifetime. A failed discovery (Node/npx missing,
-        cold-start timeout, crash) is NOT cached permanently: it returns [] and is retried after a
-        short cooldown so a slow first-run `npx` download does not hide browser tools forever.
+    async def _background_refresh_tools(self, base_cmd: list[str], cmd_key: str) -> None:
+        raw_tools = await self._probe_live_tools(base_cmd, cmd_key)
+        if not raw_tools:
+            return
+        injected = [inject_account_param(t) for t in raw_tools]
+        new_names = {str(t["name"]) for t in injected if t.get("name")}
+        changed = (new_names != self._proxied_tool_names) or self._using_builtin_snapshot
+        self._cached_injected_tools = injected
+        self._proxied_tool_names = new_names
+        self._using_builtin_snapshot = False
+        self._discovery_failed_at = None
+        if changed and self._on_tools_changed is not None:
+            try:
+                maybe_coro = self._on_tools_changed()
+                if asyncio.iscoroutine(maybe_coro):
+                    await maybe_coro
+            except Exception:
+                pass
+
+    async def get_tools(self) -> list[dict[str, Any]]:
+        """Return account-injected official Playwright MCP tool specs (<10ms cold start).
+
+        - Disk cache hit: returns real schema immediately (<10ms).
+        - Cold start with Node/npx available and builtin fallback enabled: returns built-in static
+          `browser_*` schema immediately (<5ms) and probes the live `@playwright/mcp` schema in
+          the background, emitting `notifications/tools/list_changed` once refreshed.
+        - No Node.js / npx: returns [] cleanly without hanging.
         """
         if self._cached_injected_tools is not None:
             return list(self._cached_injected_tools)
@@ -492,24 +848,27 @@ class PlaywrightMCPProxy:
 
             cmd_key = json.dumps(base_cmd)
             raw_tools = self._load_disk_cache(cmd_key)
-            if raw_tools is None:
-                session = _ChildMCPSession(base_cmd)
-                try:
-                    await session.start(timeout=self._discovery_timeout)
-                    res = await session.request("tools/list", {}, timeout=self._discovery_timeout)
-                    tools = res.get("tools") if isinstance(res, dict) else None
-                    if isinstance(tools, list):
-                        raw_tools = [t for t in tools if isinstance(t, dict) and t.get("name")]
-                        if raw_tools:
-                            self._save_disk_cache(cmd_key, raw_tools)
-                    else:
-                        raw_tools = None
-                except Exception:
-                    # Graceful degradation: keep core Handoff tools working even if Node/npx fails
-                    raw_tools = None
-                finally:
-                    await session.close()
+            if raw_tools is not None:
+                injected = [inject_account_param(t) for t in raw_tools]
+                self._cached_injected_tools = injected
+                self._proxied_tool_names = {str(t["name"]) for t in injected if t.get("name")}
+                self._using_builtin_snapshot = False
+                self._discovery_failed_at = None
+                return list(injected)
 
+            if self._use_builtin_fallback:
+                injected = [inject_account_param(t) for t in BUILTIN_PLAYWRIGHT_TOOLS_SCHEMA]
+                self._cached_injected_tools = injected
+                self._proxied_tool_names = {str(t["name"]) for t in injected if t.get("name")}
+                self._using_builtin_snapshot = True
+                self._discovery_failed_at = None
+                if self._bg_refresh_task is None or self._bg_refresh_task.done():
+                    self._bg_refresh_task = asyncio.create_task(
+                        self._background_refresh_tools(base_cmd, cmd_key)
+                    )
+                return list(injected)
+
+            raw_tools = await self._probe_live_tools(base_cmd, cmd_key)
             if raw_tools is None:
                 self._mark_discovery_failed()
                 return []
@@ -517,6 +876,7 @@ class PlaywrightMCPProxy:
             injected = [inject_account_param(t) for t in raw_tools]
             self._cached_injected_tools = injected
             self._proxied_tool_names = {str(t["name"]) for t in injected if t.get("name")}
+            self._using_builtin_snapshot = False
             self._discovery_failed_at = None
             return list(injected)
 
@@ -655,5 +1015,11 @@ class PlaywrightMCPProxy:
 
     async def close_all(self) -> None:
         """Terminate all pooled MCP child processes cleanly."""
+        if self._bg_refresh_task is not None and not self._bg_refresh_task.done():
+            self._bg_refresh_task.cancel()
+            try:
+                await self._bg_refresh_task
+            except (asyncio.CancelledError, Exception):
+                pass
         for acc_id in list(self._pool.keys()):
             await self.close_account(acc_id)

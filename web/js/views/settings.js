@@ -294,7 +294,11 @@ export async function importVault(evt) {
   const file = evt.target.files[0];
   evt.target.value = '';
   if (!file) return;
-  const passphrase = $('vaultPass').value;
+  let passphrase = ($('vaultPass') && $('vaultPass').value) || '';
+  if (!passphrase && typeof window.prompt === 'function') {
+    passphrase = window.prompt('请输入该 .ghub 备份文件的密码：') || '';
+    if (passphrase && $('vaultPass')) $('vaultPass').value = passphrase;
+  }
   if (!passphrase) return toast(t('toast.need_pass'), 'error');
   try {
     const text = await file.text();
@@ -305,6 +309,49 @@ export async function importVault(evt) {
   } catch (e) {
     toast(t('toast.import_vault_fail', { msg: e.message }), 'error');
   }
+}
+
+export async function pickSyncFolder(btn) {
+  const input = $('syncFolderInput');
+  return withButtonBusy(btn, t('common.busy_opening'), async () => {
+    try {
+      const res = await api('/api/dialog/folder', {
+        method: 'POST',
+        body: JSON.stringify({ initial_dir: (input && input.value.trim()) || '' }),
+      });
+      if (res && res.path && input) {
+        input.value = res.path;
+        store.dirtyFields.add('syncFolderInput');
+      }
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  });
+}
+
+export async function detectLocalProxyToForm(btn) {
+  return withButtonBusy(btn, '探测中...', async () => {
+    try {
+      const res = await api('/api/proxy/detect');
+      if (res && res.found && res.host && res.port) {
+        const hostEl = $('setHost');
+        const portEl = $('setPort');
+        if (hostEl) {
+          hostEl.value = res.host;
+          store.dirtyFields.add('setHost');
+        }
+        if (portEl) {
+          portEl.value = res.port;
+          store.dirtyFields.add('setPort');
+        }
+        toast(`已检测到本机代理 ${res.host}:${res.port}，请点击「保存代理」生效`, 'success');
+      } else {
+        toast('未检测到运行中的本机代理端口，当前保持直连即可', 'info');
+      }
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  });
 }
 
 export async function pickDataDir(btn) {

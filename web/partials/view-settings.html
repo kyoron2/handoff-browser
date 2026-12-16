@@ -145,6 +145,7 @@
       </div>
       <div class="router-actions">
         <button class="btn btn-primary" id="saveFlclashBtn" type="button" data-i18n="settings.save_proxy">保存代理</button>
+        <button class="btn" id="detectProxyBtn" type="button">自动探测本机代理</button>
       </div>
       <div class="probe-result" id="flclashProbeResult"></div>
     </div>
@@ -153,7 +154,7 @@
       <summary data-i18n="settings.flclash_summary">高级：FlClash / Mihomo 规则（可选）</summary>
       <div class="settings-details-body">
         <p style="margin:0 0 14px;font-size:12.5px;color:var(--text-secondary)" data-i18n-html="settings.flclash_desc_html">
-          如果你用 FlClash / Mihomo，可以在这里生成固定节点脚本，或给每个账号分配独立出口端口（详见 <code>docs/advanced_flclash.md</code>）。
+          如果你用 FlClash / Mihomo，可以在这里生成固定节点脚本，或给每个账号分配独立出口端口（详见 <a href="https://github.com/kyoron2/handoff-browser/blob/main/docs/advanced_flclash.md" target="_blank" rel="noopener noreferrer">在线 FlClash 高级配置文档</a>）。
         </p>
 
         <div class="mode-switcher" role="tablist">
@@ -266,7 +267,10 @@
       <div class="form-grid">
         <label class="field">
           <span class="field-label" data-i18n="settings.cloud_folder">云盘文件夹路径</span>
-          <input class="input" id="syncFolderInput" data-i18n-placeholder="settings.cloud_folder_ph" placeholder="例如：C:\Users\你\OneDrive\Handoff" />
+          <div style="display:flex;gap:8px;align-items:center">
+            <input class="input" id="syncFolderInput" style="flex:1" data-i18n-placeholder="settings.cloud_folder_ph" placeholder="例如：C:\Users\你\OneDrive\Handoff" />
+            <button class="btn" id="pickSyncFolderBtn" type="button">选择文件夹</button>
+          </div>
         </label>
         <label class="field">
           <span class="field-label" data-i18n-html="settings.cloud_pass_html">备份密码 <span class="field-hint">（至少 6 位，每台电脑要一致）</span></span>
@@ -300,7 +304,7 @@
       <p class="tech-note" data-i18n-html="settings.tech_note_html">
         • 备份文件（<code>.ghub</code> / <code>vault_sync.ghub</code>）使用 PBKDF2-HMAC-SHA256 + AES-256-GCM 加密，写入时采用原子写入，避免文件损坏。<br />
         • 本机保存的密钥和备份密码由系统加密保护（Windows DPAPI / macOS Keychain / Linux 0600 密钥文件）。<br />
-        • Handoff 不会解密或上传浏览器 Cookie，更多安全边界见项目根目录 <code>SECURITY.md</code>。
+        • Handoff 不会解密或上传浏览器 Cookie，更多安全边界见 <a href="https://github.com/kyoron2/handoff-browser/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">在线安全说明（SECURITY.md）</a>。
       </p>
     </div>
   </div>

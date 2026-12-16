@@ -43,6 +43,85 @@ _DWMWA_CLOAKED = 14
 _SW_SHOWNORMAL = 1
 _SW_SHOWMINNOACTIVE = 7
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+class ProxyUnreachableError(RuntimeError):
+    """Raised when a configured local proxy port is not listening before launching a browser."""
+
+    def __init__(self, proxy_url: str, host_port: str) -> None:
+        self.proxy_url = proxy_url
+        self.host_port = host_port
+        super().__init__(
+            f"本地代理 {host_port} 未运行或无法连接。请先启动代理客户端，或改用直连启动。"
+        )
+
+
+def _parse_proxy_host_port(proxy_url: str) -> tuple[str, int | None]:
+    raw = (proxy_url or "").strip()
+    if not raw or raw.lower() == "direct":
+        return "", None
+    candidate = raw if "://" in raw else f"http://{raw}"
+    try:
+        parsed = urlparse(candidate)
+        return (parsed.hostname or "").strip().lower(), parsed.port
+    except Exception:
+        return "", None
+
+
+def probe_proxy_reachable(proxy_url: str, timeout: float = 0.6) -> tuple[bool, str]:
+    """Check whether a configured loopback proxy port is listening.
+
+    Non-loopback (remote) proxies are treated as reachable to avoid false positives or slow DNS.
+    """
+    host, port = _parse_proxy_host_port(proxy_url)
+    if not host or not port:
+        return True, ""
+    host_port = f"{host}:{port}"
+    if host not in _LOOPBACK_HOSTS:
+        return True, host_port
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True, host_port
+    except OSError:
+        return False, host_port
+
+
+def detect_local_proxy(timeout: float = 0.25) -> dict[str, Any]:
+    """Best-effort detection of an active local proxy (Windows system proxy or common ports)."""
+    candidates: list[tuple[str, int, str]] = []
+    if sys.platform == "win32" and winreg is not None:
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            ) as key:
+                enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+                server, _ = winreg.QueryValueEx(key, "ProxyServer")
+                if int(enabled or 0) == 1 and server:
+                    # Handle either "127.0.0.1:7890" or "http=127.0.0.1:7890;https=..."
+                    first = str(server).split(";")[0].strip()
+                    if "=" in first:
+                        first = first.split("=", 1)[1].strip()
+                    h, p = _parse_proxy_host_port(first)
+                    if h and p:
+                        candidates.append((h, p, "system_proxy"))
+        except OSError:
+            pass
+    for port in (7890, 7897, 10808, 10809):
+        candidates.append(("127.0.0.1", port, "local_port"))
+
+    seen: set[tuple[str, int]] = set()
+    for host, port, source in candidates:
+        if (host, port) in seen:
+            continue
+        seen.add((host, port))
+        try:
+            with socket.create_connection((host, int(port)), timeout=timeout):
+                return {"found": True, "host": host, "port": str(port), "source": source}
+        except OSError:
+            continue
+    return {"found": False, "host": "", "port": "", "source": ""}
 
 
 def _is_port_free(port: int, host: str = "127.0.0.1") -> bool:
@@ -750,11 +829,27 @@ class BrowserLauncher:
                 return ""
             return custom
         settings = self.store.get_settings()
-        host = settings.get("flclash_host", "127.0.0.1").strip()
-        port = settings.get("flclash_port", "7890").strip()
+        host = (settings.get("flclash_host") or "").strip()
+        port = (settings.get("flclash_port") or "").strip()
         if host and port:
             return f"http://{host}:{port}"
         return ""
+
+    def _prepare_effective_proxy(
+        self,
+        account: dict[str, Any],
+        allow_direct_fallback: bool = False,
+    ) -> tuple[str, bool]:
+        """Resolve proxy and verify loopback port reachability before spawning a browser."""
+        proxy = self._resolve_proxy(account)
+        if not proxy:
+            return "", False
+        ok, host_port = probe_proxy_reachable(proxy)
+        if ok:
+            return proxy, False
+        if allow_direct_fallback:
+            return "", True
+        raise ProxyUnreachableError(proxy, host_port or proxy)
 
     def is_running(self, account_id: str) -> bool:
         return bool(self._find_profile_pids(account_id))
@@ -793,6 +888,7 @@ class BrowserLauncher:
         mode: str = "normal",
         target_url: str | None = None,
         cdp_port: int | None = None,
+        proxy_override: str | None = None,
     ) -> list[str]:
         browsers = detect_browsers()
         browser_key = account.get("browser", "edge")
@@ -823,7 +919,7 @@ class BrowserLauncher:
                 _apply_edge_memory_prefs(profile_dir)
             args.extend(_EDGE_NO_SIGNIN_FLAGS)
 
-        proxy = self._resolve_proxy(account)
+        proxy = self._resolve_proxy(account) if proxy_override is None else proxy_override
         if proxy:
             args.append(f"--proxy-server={proxy}")
 
@@ -849,6 +945,7 @@ class BrowserLauncher:
         mode: str = "normal",
         target_url: str | None = None,
         enable_cdp: bool = False,
+        allow_direct_fallback: bool = False,
     ) -> dict[str, Any]:
         account = self.store.get_account(account_id)
         if not account:
@@ -912,9 +1009,19 @@ class BrowserLauncher:
             else:
                 self.enforce_max_active_windows(account_id)
 
+            effective_proxy, proxy_fallback = self._prepare_effective_proxy(
+                account, allow_direct_fallback=allow_direct_fallback
+            )
+            eff_proxy_str = effective_proxy or ("直连（本地代理不可达已降级）" if proxy_fallback else "直连")
             used_ports = set(self.running_cdp_ports(force=False).values())
             cdp_port = _allocate_cdp_port(account_id, used_ports)
-            args = self._build_args(account, mode=mode, target_url=target_url, cdp_port=cdp_port)
+            args = self._build_args(
+                account,
+                mode=mode,
+                target_url=target_url,
+                cdp_port=cdp_port,
+                proxy_override=effective_proxy,
+            )
             creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             proc = subprocess.Popen(
                 args,
@@ -960,7 +1067,8 @@ class BrowserLauncher:
                 "pid": proc.pid,
                 "mode": mode,
                 "reused": False,
-                "proxy": proxy_str,
+                "proxy": eff_proxy_str,
+                "proxy_fallback": proxy_fallback,
                 "profile_dir": str(PROFILES_DIR / account_id),
                 "cdp_port": cdp_port,
                 "cdp_http": f"http://127.0.0.1:{cdp_port}",
@@ -996,7 +1104,11 @@ class BrowserLauncher:
         else:
             self.enforce_max_active_windows(account_id)
 
-        args = self._build_args(account, mode=mode, target_url=target_url)
+        effective_proxy, proxy_fallback = self._prepare_effective_proxy(
+            account, allow_direct_fallback=allow_direct_fallback
+        )
+        eff_proxy_str = effective_proxy or ("直连（本地代理不可达已降级）" if proxy_fallback else "直连")
+        args = self._build_args(account, mode=mode, target_url=target_url, proxy_override=effective_proxy)
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         proc = subprocess.Popen(
             args,
@@ -1016,9 +1128,10 @@ class BrowserLauncher:
             "pid": proc.pid,
             "mode": mode,
             "reused": False,
-            "proxy": proxy_str,
+            "proxy": eff_proxy_str,
+            "proxy_fallback": proxy_fallback,
             "profile_dir": str(PROFILES_DIR / account_id),
-            "message": f"已启动独立浏览器窗口（代理: {proxy_str}）",
+            "message": f"已启动独立浏览器窗口（代理: {eff_proxy_str}）",
         }
 
     def graceful_close_cdp(self, account_id: str, timeout: float = 4.0) -> bool:
@@ -1238,6 +1351,7 @@ class BrowserLauncher:
         browser: str = "edge",
         proxy_url: str = "",
         start_url: str = "",
+        allow_direct_fallback: bool = False,
     ) -> dict[str, Any]:
         """Create an isolated profile dir and open pure stock Edge/Chrome to the chosen login URL."""
         target = validate_browser_url(start_url, allow_empty=True) or "about:blank"
@@ -1247,11 +1361,13 @@ class BrowserLauncher:
             raise RuntimeError("未在系统中找到 Edge 或 Chrome 浏览器")
 
         profile_id = uuid.uuid4().hex[:12]
+        fake_acc = {"id": profile_id, "browser": browser, "proxy_url": proxy_url}
+        proxy, proxy_fallback = self._prepare_effective_proxy(
+            fake_acc, allow_direct_fallback=allow_direct_fallback
+        )
+
         profile_dir = PROFILES_DIR / profile_id
         profile_dir.mkdir(parents=True, exist_ok=True)
-
-        fake_acc = {"id": profile_id, "browser": browser, "proxy_url": proxy_url}
-        proxy = self._resolve_proxy(fake_acc)
 
         args = [
             exe,
@@ -1283,7 +1399,8 @@ class BrowserLauncher:
         return {
             "profile_id": profile_id,
             "browser": "chrome" if "chrome" in Path(exe).name.lower() else "edge",
-            "proxy": proxy or "直连",
+            "proxy": proxy or ("直连（本地代理不可达已降级）" if proxy_fallback else "直连"),
+            "proxy_fallback": proxy_fallback,
             "pid": proc.pid,
         }
 
