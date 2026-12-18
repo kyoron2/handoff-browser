@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress'
 
 export default defineConfig({
-  base: '/',
+  base: process.env.DOCS_BASE || '/',
   cleanUrls: true,
   lastUpdated: true,
 
@@ -114,7 +114,7 @@ export default defineConfig({
         returnToTopLabel: '返回顶部',
         langMenuLabel: '切换语言',
         footer: {
-          message: '基于 MIT 协议开源 · 100% 本地运行',
+          message: '基于 MIT 协议开源 · 100% 本地运行 · 友链：<a href="https://linux.do/" target="_blank" rel="noopener">LINUX DO</a>',
           copyright: 'Copyright © Handoff Browser Contributors',
         },
       },
@@ -176,7 +176,7 @@ export default defineConfig({
           level: [2, 3],
         },
         footer: {
-          message: 'Released under the MIT License · 100% Local',
+          message: 'Released under the MIT License · 100% Local · Community: <a href="https://linux.do/" target="_blank" rel="noopener">LINUX DO</a>',
           copyright: 'Copyright © Handoff Browser Contributors',
         },
       },

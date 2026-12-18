@@ -1,0 +1,37 @@
+name: Bug Report / 问题反馈
+description: 报告程序错误、兼容性问题或异常行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述 / What happened?
+      description: 清晰描述你遇到的问题以及预期行为。
+      placeholder: 例如：点击启动独立窗口后未弹出浏览器，终端输出……
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      placeholder: |
+        1. 执行 ...
+        2. 点击 ...
+        3. 出现错误 ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境 / Environment
+      description: 操作系统、Handoff 版本（安装包或源码）、Edge/Chrome 版本、AI Agent 客户端（如有）
+      placeholder: Windows 11 24H2 / Handoff v1.0.0 / Chrome 136 / Cursor
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志或截图 / Logs or screenshots
+      description: 请注意脱敏，不要粘贴真实密码、TOTP 密钥或个人 Cookie。
+      render: shell

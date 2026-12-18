@@ -27,8 +27,8 @@ Zero CDP flags during login        Zero main-browser overlap       127.0.0.1 onl
 ```
 
 1. **Pure Human-in-the-Loop (HITL) Sign-In**: `handoff login` opens a clean, dedicated Edge/Chrome `--user-data-dir` **without** `--remote-debugging-port`. You sign in once using your real password, Passkey, or phone prompt (Google, GitHub, X, Notion, or any site).
-2. **Unified Zero-Dependency MCP Server (`handoff mcp-server`)**: Configure **once** in Claude Code, Cursor, or Antigravity to list accounts, launch/stop sandboxes with localhost CDP, inspect tabs, open URLs, and fetch live 6-digit TOTP codes — without ever exposing raw passwords or secrets.
-3. **Native Desktop App + CLI**: Use the `handoff` CLI from any terminal or launch the native desktop app (`pywebview` + system tray) for visual account management, 1-click MCP snippets, local OAuth browser routing (`handoff router`), and optional AES-256-GCM cloud-folder sync.
+2. **Unified Zero-Dependency MCP Server (`handoff mcp-server`)**: Configure **once** in Claude Code, Cursor, or Antigravity (1-click install from the desktop app, including the Agent Skill) to list accounts, launch/stop isolated windows with localhost CDP, inspect tabs, open URLs, run Playwright actions, and fetch live 6-digit TOTP codes — without ever exposing raw passwords or secrets.
+3. **Native Desktop App + CLI**: Use the `handoff` CLI from any terminal or launch the native desktop app (`pywebview` + system tray) for visual account management, 1-click MCP + Skill setup, per-account HTTP/SOCKS5 proxies, and Windows OAuth browser routing (`handoff router`).
 
 ---
 
@@ -52,16 +52,18 @@ Zero CDP flags during login        Zero main-browser overlap       127.0.0.1 onl
 Requires **Python 3.10+** (Windows, macOS, or Linux) with **Microsoft Edge** or **Google Chrome** installed.
 
 ```bash
-# Recommended (via uv)
-uv tool install handoff-browser
+# Recommended: install directly from GitHub via uv
+uv tool install git+https://github.com/kyoron2/handoff-browser.git
 
-# From source (local dev install)
+# Or from a local clone (dev install)
 git clone https://github.com/kyoron2/handoff-browser.git
 cd handoff-browser
 python -m venv .venv
 .\.venv\Scripts\activate      # macOS/Linux: source .venv/bin/activate
 pip install -e . --no-build-isolation --no-deps
 ```
+
+> **Windows Standalone Installer**: Download `Handoff-Setup-x64.exe` or portable `Handoff-windows-x64.zip` from [GitHub Releases](https://github.com/kyoron2/handoff-browser/releases) — no Python setup required.
 
 ### Install the Agent Skill (1-Line)
 
@@ -126,6 +128,8 @@ handoff ui
 
 ---
 
-## License
+## License & Community
 
 Released under the [MIT License](./LICENSE).
+
+Community & Friends: [LINUX DO](https://linux.do/) · [Contributing Guide](./CONTRIBUTING.md)

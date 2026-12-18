@@ -6,7 +6,6 @@ Handoff (`handoff-browser`) is built to make AI browser automation **safer** tha
 
 1. **Zero Cookie or Browser-Password Decryption**
    - Handoff **never** decrypts, extracts, or transmits browser `Cookies`, `Login Data`, or `Web Data` databases.
-   - When using the optional local profile cloner, browser password and autofill/payment databases (`Login Data*`, `Web Data`) are **excluded by default**.
    - Sessions work natively because Edge/Chrome runs directly against its own isolated `--user-data-dir` on your local machine.
 
 2. **Zero Main-Browser Exposure**

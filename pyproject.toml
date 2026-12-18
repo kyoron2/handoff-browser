@@ -9,12 +9,45 @@ description = "You log in. Your AI agent drives. Isolated, logged-in browser pro
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
+authors = [
+    { name = "Handoff Contributors" },
+]
+keywords = [
+    "mcp",
+    "ai-agent",
+    "browser-automation",
+    "playwright",
+    "cdp",
+    "chrome",
+    "edge",
+    "claude-code",
+    "cursor",
+    "local-first",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Internet :: WWW/HTTP :: Browsers",
+    "Topic :: Software Development :: Testing",
+]
 dependencies = [
     "cryptography>=42.0.0",
     "pystray>=0.19.5",
     "Pillow>=10.0.0",
     "pywebview>=5.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/kyoron2/handoff-browser"
+Repository = "https://github.com/kyoron2/handoff-browser"
+Issues = "https://github.com/kyoron2/handoff-browser/issues"
+Documentation = "https://kyoron2.github.io/handoff-browser/"
 
 [project.scripts]
 handoff = "hub.cli:main"

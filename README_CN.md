@@ -1,6 +1,6 @@
 # Handoff (`handoff-browser`)
 
-**你负责登录，Agent 负责干活。为每个账号提供独立、持久化、可随时交接给 AI Agent 的本地浏览器沙盒。**
+**你负责登录，Agent 负责干活。为每个账号提供独立、持久化、可随时交接给 AI Agent 的本地独立窗口。**
 
 [English Documentation (README.md)](./README.md) · [安全承诺 (SECURITY.md)](./SECURITY.md) · [进阶代理指南 (FlClash)](./docs/advanced_flclash.md)
 
@@ -21,14 +21,14 @@
 ## 工作原理
 
 ```text
-[1. 你来登录（纯净浏览器）]         [2. 本地独立沙盒目录]          [3. Agent 接管（仅本机 CDP/MCP）]
+[1. 你来登录（纯净浏览器）]         [2. 本地独立窗口目录]          [3. Agent 接管（仅本机 CDP/MCP）]
 handoff login work         --->    data/profiles/<id>/    --->   handoff up work --cdp / handoff mcp-server
 登录阶段零 CDP 参数                与主力浏览器彻底物理隔离        严格绑定 127.0.0.1 · 适配任意 MCP 客户端
 ```
 
-1. **纯净人工官方登录（HITL）**：`handoff login` 启动独立 `--user-data-dir` 的 Edge/Chrome 沙盒，**登录阶段绝不附带 `--remote-debugging-port`**。原生支持密码、Passkey 与手机确认（适用于 Google、GitHub、X、Notion 或任意网站）。
-2. **零依赖统一 MCP 服务端（`handoff mcp-server`）**：在 Claude Code、Cursor 或 Antigravity 中**配置一次**，即可按账号名列出账号、按需开启/关闭隔离沙盒、查看标签页、打开指定网页并获取实时 6 位 2FA 动态码（绝不暴露明文密码或密钥）。
-3. **原生桌面端 + CLI 双形态**：终端使用 `handoff` 命令，或直接启动基于 `pywebview` 的原生桌面端（系统托盘、关窗最小化），支持一键复制 MCP 配置、本地 OAuth 默认浏览器路由（`handoff router`）与 AES-256-GCM 云盘自动加密同步。
+1. **纯净人工官方登录（HITL）**：`handoff login` 启动独立 `--user-data-dir` 的 Edge/Chrome 独立窗口，**登录阶段绝不附带 `--remote-debugging-port`**。原生支持密码、Passkey 与手机确认（适用于 Google、GitHub、X、Notion 或任意网站）。
+2. **零依赖统一 MCP 服务端（`handoff mcp-server`）**：在 Claude Code、Cursor 或 Antigravity 中**一键配置一次**（桌面端同步安装 Agent Skill），即可按账号名列出账号、按需开启/关闭独立窗口、查看标签页、执行网页自动化交互并获取实时 6 位 2FA 动态码（绝不暴露明文密码或密钥）。
+3. **原生桌面端 + CLI 双形态**：终端使用 `handoff` 命令，或直接启动基于 `pywebview` 的原生桌面端（系统托盘、关窗最小化），支持一键写入 MCP 配置、单账号 HTTP/SOCKS5 代理配置与 Windows OAuth 默认浏览器选号路由（`handoff router`）。
 
 ---
 
@@ -52,16 +52,18 @@ handoff login work         --->    data/profiles/<id>/    --->   handoff up work
 环境要求：Windows / macOS / Linux、**Python 3.10+**，本机已安装 **Microsoft Edge** 或 **Google Chrome**。
 
 ```bash
-# 推荐通过 uv 安装
-uv tool install handoff-browser
+# 推荐通过 uv 直接从 GitHub 安装
+uv tool install git+https://github.com/kyoron2/handoff-browser.git
 
-# 从源码本地安装（开发推荐）
+# 或从源码本地安装（开发推荐）
 git clone https://github.com/kyoron2/handoff-browser.git
 cd handoff-browser
 python -m venv .venv
 .\.venv\Scripts\activate      # macOS/Linux: source .venv/bin/activate
 pip install -e . --no-build-isolation --no-deps
 ```
+
+> **Windows 独立安装包**：无需配置 Python，直接从 [GitHub Releases](https://github.com/kyoron2/handoff-browser/releases) 下载 `Handoff-Setup-x64.exe` 安装包或 `Handoff-windows-x64.zip` 便携版。
 
 ### 一行安装 Agent Skill
 
@@ -126,6 +128,8 @@ handoff ui
 
 ---
 
-## 开源协议
+## 开源协议与社区友链
 
 本项目基于 [MIT License](./LICENSE) 开源。
+
+社区与友链：[LINUX DO](https://linux.do/) · [参与贡献 (CONTRIBUTING.md)](./CONTRIBUTING.md)

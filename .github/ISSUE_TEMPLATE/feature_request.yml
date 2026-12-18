@@ -1,0 +1,24 @@
+name: Feature Request / 功能建议
+description: 提出新功能想法或体验优化建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你想解决什么痛点？ / Problem statement
+      description: 描述你在使用 Handoff 或接入 AI Agent 时遇到的具体场景。
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的实现方式 / Proposed solution
+      description: 描述你期望的交互方式、CLI 命令或 MCP 工具能力。
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充说明 / Additional context
+      description: 截图、参考项目或其他背景信息。
