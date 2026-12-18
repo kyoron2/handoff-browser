@@ -208,19 +208,43 @@
 
         <!-- Tab: Window & proxy -->
         <div class="drawer-pane" data-drawer-pane="window" hidden>
-          <div class="form-grid">
-            <label class="field">
-              <span class="field-label" data-i18n="drawer.field_browser">浏览器</span>
-              <select class="input" id="accBrowser">
-                <option value="edge" data-i18n="drawer.browser_edge">Microsoft Edge（不登录微软账号）</option>
-                <option value="chrome" data-i18n="drawer.browser_chrome">Google Chrome</option>
-              </select>
-            </label>
-            <label class="field">
-              <span class="field-label" data-i18n-html="drawer.field_proxy_html">专属代理 <span class="field-hint">（留空走默认代理）</span></span>
-              <input class="input" id="accProxy" data-i18n-placeholder="drawer.field_proxy_ph" placeholder="http://127.0.0.1:7890 或 direct" />
-            </label>
+          <label class="field" style="margin-bottom:14px">
+            <span class="field-label" data-i18n="drawer.field_browser">浏览器</span>
+            <select class="input" id="accBrowser">
+              <option value="edge" data-i18n="drawer.browser_edge">Microsoft Edge（不登录微软账号）</option>
+              <option value="chrome" data-i18n="drawer.browser_chrome">Google Chrome</option>
+            </select>
+          </label>
+
+          <div class="proxy-config-card" id="drawerProxyCard">
+            <div class="proxy-config-head">
+              <span class="field-label" data-i18n="drawer.field_proxy_title">网络与代理</span>
+              <button class="btn btn-sm" id="drawerTestProxyBtn" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                <span data-i18n="drawer.proxy_test_btn">测试代理 / 检测出口 IP</span>
+              </button>
+            </div>
+
+            <div class="proxy-mode-segmented" id="drawerProxyModeGroup" role="radiogroup" aria-label="网络与代理">
+              <button class="proxy-mode-btn active" type="button" role="radio" aria-checked="true" data-proxy-mode="inherit" data-i18n="drawer.proxy_mode_inherit">跟随全局默认</button>
+              <button class="proxy-mode-btn" type="button" role="radio" aria-checked="false" data-proxy-mode="direct" data-i18n="drawer.proxy_mode_direct">强制直连</button>
+              <button class="proxy-mode-btn" type="button" role="radio" aria-checked="false" data-proxy-mode="custom" data-i18n="drawer.proxy_mode_custom">独立代理 (HTTP / SOCKS5)</button>
+            </div>
+
+            <div class="proxy-mode-hint" id="drawerProxyModeHint"></div>
+
+            <div class="proxy-custom-wrap" id="accProxyCustomWrap" hidden>
+              <label class="field">
+                <span class="field-label" data-i18n="drawer.proxy_custom_label">独立代理地址</span>
+                <input class="input proxy-url-input" id="accProxy" data-i18n-placeholder="drawer.field_proxy_ph" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:7891" autocomplete="off" spellcheck="false" />
+              </label>
+              <div class="proxy-format-hint" id="accProxyFormatHint" data-i18n="drawer.proxy_format_hint">支持 http://、https://、socks5://、socks5h://，带认证可写 http://用户:密码@地址:端口</div>
+              <div class="proxy-auth-hint" id="accProxyAuthHint" hidden data-i18n="drawer.proxy_auth_saved">已加密保存该代理的账号密码；保持输入框不变即可继续沿用，不会泄露明文。</div>
+            </div>
+
+            <div class="proxy-test-result" id="drawerProxyTestResult" hidden></div>
           </div>
+
           <label class="field">
             <span class="field-label" data-i18n="drawer.field_url">默认打开网址</span>
             <div class="url-presets" id="urlPresets">

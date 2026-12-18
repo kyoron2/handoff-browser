@@ -308,12 +308,58 @@ export function renderAccounts() {
 
   const avatarColorMap = buildAvatarColorMap(all);
 
+  const ICON_PROXY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+
+  const redactProxyUrl = (raw) => {
+    const s = String(raw || '').trim();
+    if (!s || s.toLowerCase() === 'direct') return s;
+    // Mask any userinfo (`user:pass@` or `user@`) defensively
+    return s.replace(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@\s]+)@/, '$1***@');
+  };
+
+  const compactProxyTarget = (raw) => {
+    const redacted = redactProxyUrl(raw);
+    const noScheme = redacted.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
+    const noAuth = noScheme.replace(/^[^/@\s]+@/, '');
+    return noAuth.replace(/\/+$/, '');
+  };
+
+  const resolveProxyChip = (a) => {
+    const raw = String(a.proxy_url || '').trim();
+    if (raw.toLowerCase() === 'direct') {
+      return {
+        label: t('card.proxy_direct'),
+        title: t('card.proxy_direct_forced_title'),
+        cls: 'is-direct',
+      };
+    }
+    if (raw) {
+      const redacted = redactProxyUrl(raw);
+      const target = compactProxyTarget(redacted) || redacted;
+      return {
+        label: t('card.proxy_custom', { target }),
+        title: t('card.proxy_custom_title', { url: redacted }),
+        cls: 'is-custom',
+      };
+    }
+    if (defaultProxyHost && defaultProxyPort) {
+      return {
+        label: t('card.proxy_default', { port: defaultProxyPort }),
+        title: t('card.proxy_default_title', { target: `${defaultProxyHost}:${defaultProxyPort}` }),
+        cls: 'is-default',
+      };
+    }
+    return {
+      label: t('card.proxy_direct'),
+      title: t('card.proxy_direct_title'),
+      cls: 'is-direct',
+    };
+  };
+
   const renderCard = (a) => {
     const initial = esc(initialOf(a.label, a.email, 'H'));
     const avatarColor = resolveAccountAvatarColor(a, avatarColorMap);
-    const proxyLabel = a.proxy_url
-      ? a.proxy_url
-      : (defaultProxyHost && defaultProxyPort ? t('card.proxy_default', { port: defaultProxyPort }) : t('card.proxy_direct'));
+    const proxyChip = resolveProxyChip(a);
     const isChrome = a.browser === 'chrome';
     const browserLabel = isChrome ? t('card.browser_chrome') : t('card.browser_edge');
     const browserIcon = isChrome ? ICON_BROWSER_CHROME : ICON_BROWSER_EDGE;
@@ -390,7 +436,7 @@ export function renderAccounts() {
 
         <div class="meta-chips">
           <span class="meta-chip meta-chip-browser">${browserIcon}<span>${esc(browserLabel)}</span></span>
-          <span class="meta-chip">${esc(proxyLabel)}</span>
+          <button class="meta-chip meta-chip-proxy ${proxyChip.cls}" type="button" data-action="open-proxy-edit" data-id="${esc(a.id)}" title="${esc(proxyChip.title)}">${ICON_PROXY}<span>${esc(proxyChip.label)}</span></button>
           <span class="meta-chip">${esc(t('card.disk_size', { mb: a.size_mb ?? 0 }))}</span>
           ${a.playbooks_count > 0 ? `<button class="meta-chip pb-chip" type="button" data-action="open-playbooks" data-id="${esc(a.id)}" title="${esc(t('pb.card_badge_title'))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>${a.playbooks_count}</button>` : ''}
           ${tags.map((tg) => `<span class="tag-pill">${esc(tg)}</span>`).join('')}

@@ -930,6 +930,448 @@ def test_optional_email_and_portable_roundtrip() -> None:
         assert len(store2.list_accounts()) == 2
 
 
+def test_proxy_validation_and_chromium_normalization() -> None:
+    from unittest.mock import patch
+    from hub.proxy import format_chromium_proxy_arg, validate_proxy_url
+
+    assert validate_proxy_url("") == ""
+    assert validate_proxy_url("   ") == ""
+    assert validate_proxy_url("direct") == "direct"
+    assert validate_proxy_url(" DIRECT ") == "direct"
+    assert validate_proxy_url("http://127.0.0.1:7890") == "http://127.0.0.1:7890"
+    assert validate_proxy_url("HTTP://127.0.0.1:7890/") == "http://127.0.0.1:7890"
+    assert validate_proxy_url("HTTPS://proxy.example.com:8443") == "https://proxy.example.com:8443"
+    assert validate_proxy_url("socks5://127.0.0.1:1080") == "socks5://127.0.0.1:1080"
+    assert (
+        validate_proxy_url("socks5h://user:pass@10.0.0.2:1080")
+        == "socks5h://user:pass@10.0.0.2:1080"
+    )
+    assert validate_proxy_url("http://[::1]:7890") == "http://[::1]:7890"
+
+    for bad in (
+        "ftp://127.0.0.1:21",
+        "socks4://127.0.0.1:1080",
+        "127.0.0.1:7890",
+        "http://127.0.0.1",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:abc",
+        "http://:7890",
+        "http://127.0.0.1:7890/path?x=1",
+        "http://127.0.0.1:7890 --evil",
+        "javascript:alert(1)",
+    ):
+        try:
+            validate_proxy_url(bad)
+            raise AssertionError(f"Expected ValueError for invalid proxy URL: {bad!r}")
+        except ValueError:
+            pass
+
+    assert format_chromium_proxy_arg("socks5h://127.0.0.1:1080") == "socks5://127.0.0.1:1080"
+    assert format_chromium_proxy_arg("SOCKS5H://u:p@1.2.3.4:1080") == "socks5://u:p@1.2.3.4:1080"
+    assert format_chromium_proxy_arg("http://127.0.0.1:7890") == "http://127.0.0.1:7890"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        store = VaultStore(db_path=tmp_path / "vault.db")
+        launcher = BrowserLauncher(store)
+
+        with patch("hub.launcher.detect_browsers", return_value={"edge": r"C:\Fake\msedge.exe", "chrome": r"C:\Fake\chrome.exe"}):
+            # 1. No global default + inherit -> neither --proxy-server nor --no-proxy-server
+            acc_inherit = store.create_account({"label": "InheritNoGlobal", "proxy_url": ""})
+            args_inherit = launcher._build_args(acc_inherit)
+            assert not any(a.startswith("--proxy-server=") for a in args_inherit)
+            assert "--no-proxy-server" not in args_inherit
+
+            # 2. Global default configured + inherit -> uses global default
+            store.update_settings({"flclash_host": "127.0.0.1", "flclash_port": "7890"})
+            args_global = launcher._build_args(acc_inherit)
+            assert "--proxy-server=http://127.0.0.1:7890" in args_global
+            assert "--no-proxy-server" not in args_global
+
+            # 3. Forced direct overrides global default AND passes --no-proxy-server
+            acc_direct = store.create_account({"label": "ForcedDirect", "proxy_url": "DIRECT"})
+            assert acc_direct["proxy_url"] == "direct"
+            args_direct = launcher._build_args(acc_direct)
+            assert "--no-proxy-server" in args_direct
+            assert not any(a.startswith("--proxy-server=") for a in args_direct)
+
+            # 4. Custom socks5h:// is normalized to socks5:// for Chromium
+            acc_socks = store.create_account({"label": "Socks5hAcc", "proxy_url": "socks5h://127.0.0.1:1080"})
+            args_socks = launcher._build_args(acc_socks)
+            assert "--proxy-server=socks5://127.0.0.1:1080" in args_socks
+            assert "--no-proxy-server" not in args_socks
+
+
+def test_proxy_crud_credential_preservation_and_http_redaction() -> None:
+    import socket
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        store = VaultStore(db_path=tmp_path / "vault.db")
+        launcher = BrowserLauncher(store)
+        server = create_server(store, launcher, host="127.0.0.1", port=0)
+        port = server.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        tok = server.api_token  # type: ignore[attr-defined]
+        th = threading.Thread(target=server.serve_forever, daemon=True)
+        th.start()
+        try:
+            # 1. Invalid proxy_url on POST /api/accounts -> 400
+            bad_req = _api_req(
+                base,
+                "/api/accounts",
+                tok,
+                method="POST",
+                payload={"label": "BadProxy", "proxy_url": "ftp://1.2.3.4:21"},
+            )
+            try:
+                urllib.request.urlopen(bad_req)
+                raise AssertionError("Expected 400 for invalid proxy_url")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400
+
+            # 2. Valid authenticated proxy_url -> stored raw in SQLite, redacted in HTTP response
+            secret = "SuperSecretProxy99"
+            raw_proxy = f"socks5://alice:{secret}@10.0.0.5:1080"
+            create_req = _api_req(
+                base,
+                "/api/accounts",
+                tok,
+                method="POST",
+                payload={"label": "AuthProxyAcc", "email": "auth@example.com", "proxy_url": raw_proxy},
+            )
+            with urllib.request.urlopen(create_req) as resp:
+                assert resp.status == 201
+                created_body = resp.read().decode("utf-8")
+            assert secret not in created_body
+            created = json.loads(created_body)
+            assert created["proxy_url"] == "socks5://***@10.0.0.5:1080"
+            assert created["proxy_has_auth"] is True
+            assert store.get_account(created["id"])["proxy_url"] == raw_proxy
+
+            # 3. GET /api/state redacts proxy_url and sets proxy_has_auth
+            with urllib.request.urlopen(_api_req(base, "/api/state", tok)) as resp:
+                state_body = resp.read().decode("utf-8")
+            assert secret not in state_body
+            state = json.loads(state_body)
+            assert state["accounts"][0]["proxy_url"] == "socks5://***@10.0.0.5:1080"
+            assert state["accounts"][0]["proxy_has_auth"] is True
+
+            # 4. PUT /api/accounts/:id sending redacted proxy_url preserves raw credentials in SQLite
+            put_req = _api_req(
+                base,
+                f"/api/accounts/{created['id']}",
+                tok,
+                method="PUT",
+                payload={"label": "AuthProxyRenamed", "proxy_url": "socks5://***@10.0.0.5:1080"},
+            )
+            with urllib.request.urlopen(put_req) as resp:
+                put_body = resp.read().decode("utf-8")
+            assert secret not in put_body
+            put_acc = json.loads(put_body)
+            assert put_acc["label"] == "AuthProxyRenamed"
+            assert put_acc["proxy_url"] == "socks5://***@10.0.0.5:1080"
+            assert put_acc["proxy_has_auth"] is True
+            assert store.get_account(created["id"])["proxy_url"] == raw_proxy
+
+            # 5. PUT /api/accounts/:id switching to direct clears proxy_has_auth
+            put_direct = _api_req(
+                base,
+                f"/api/accounts/{created['id']}",
+                tok,
+                method="PUT",
+                payload={"proxy_url": "direct"},
+            )
+            with urllib.request.urlopen(put_direct) as resp:
+                direct_acc = json.loads(resp.read().decode("utf-8"))
+            assert direct_acc["proxy_url"] == "direct"
+            assert direct_acc["proxy_has_auth"] is False
+            assert store.get_account(created["id"])["proxy_url"] == "direct"
+
+            # 6. 409 PROXY_UNREACHABLE on launch never leaks loopback proxy credentials
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                dead_port = s.getsockname()[1]
+            leak_secret = "LoopbackLeakCheck77"
+            store.update_account(
+                created["id"],
+                {"proxy_url": f"http://bob:{leak_secret}@127.0.0.1:{dead_port}"},
+            )
+            launch_req = _api_req(
+                base,
+                f"/api/accounts/{created['id']}/launch",
+                tok,
+                method="POST",
+                payload={},
+            )
+            try:
+                urllib.request.urlopen(launch_req)
+                raise AssertionError("Expected 409 PROXY_UNREACHABLE")
+            except urllib.error.HTTPError as err:
+                assert err.code == 409
+                err_body = err.read().decode("utf-8")
+                assert leak_secret not in err_body
+                err_json = json.loads(err_body)
+                assert err_json["code"] == "PROXY_UNREACHABLE"
+                assert err_json["proxy"] == f"http://***@127.0.0.1:{dead_port}"
+        finally:
+            server.shutdown()
+
+
+def test_proxy_connectivity_and_api_endpoint() -> None:
+    import base64
+    import http.server
+    import socket
+    import struct
+    from unittest.mock import patch
+    from hub.proxy import test_proxy_connectivity
+
+    mock_ip_payload = json.dumps(
+        {
+            "status": "success",
+            "query": "203.0.113.42",
+            "country": "美国",
+            "regionName": "加利福尼亚",
+            "city": "洛杉矶",
+            "isp": "Example ISP",
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    # 1. Mock IP-API target server
+    class _TargetHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(mock_ip_payload)))
+            self.end_headers()
+            self.wfile.write(mock_ip_payload)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            pass
+
+    target_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _TargetHandler)
+    target_port = target_srv.server_address[1]
+    target_url = f"http://127.0.0.1:{target_port}/json/"
+    threading.Thread(target=target_srv.serve_forever, daemon=True).start()
+
+    # 2. Mock HTTP proxy requiring Basic auth (alice:HttpPass88)
+    expected_basic = "Basic " + base64.b64encode(b"alice:HttpPass88").decode("ascii")
+
+    class _HttpProxyHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.headers.get("Proxy-Authorization") != expected_basic:
+                self.send_response(407)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(mock_ip_payload)))
+            self.end_headers()
+            self.wfile.write(mock_ip_payload)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            pass
+
+    http_proxy_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _HttpProxyHandler)
+    http_proxy_port = http_proxy_srv.server_address[1]
+    threading.Thread(target=http_proxy_srv.serve_forever, daemon=True).start()
+
+    # 3. Mock SOCKS5 proxy requiring RFC 1929 user/pass auth (bob:SocksPass77)
+    socks_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    socks_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    socks_srv.bind(("127.0.0.1", 0))
+    socks_srv.listen(8)
+    socks_port = socks_srv.getsockname()[1]
+    socks_stop = threading.Event()
+
+    def _handle_socks_client(conn: socket.socket) -> None:
+        try:
+            conn.settimeout(3.0)
+            hdr = conn.recv(2)
+            if len(hdr) < 2 or hdr[0] != 5:
+                return
+            methods = conn.recv(hdr[1])
+            if 0x02 not in methods:
+                conn.sendall(b"\x05\xff")
+                return
+            conn.sendall(b"\x05\x02")
+            av = conn.recv(2)
+            ulen = av[1]
+            user = conn.recv(ulen)
+            plen = conn.recv(1)[0]
+            pwd = conn.recv(plen)
+            if user != b"bob" or pwd != b"SocksPass77":
+                conn.sendall(b"\x01\x01")
+                return
+            conn.sendall(b"\x01\x00")
+            req_hdr = conn.recv(4)
+            atyp = req_hdr[3]
+            if atyp == 1:
+                dst_ip = socket.inet_ntoa(conn.recv(4))
+            elif atyp == 3:
+                dlen = conn.recv(1)[0]
+                dst_ip = conn.recv(dlen).decode("ascii")
+            else:
+                conn.sendall(b"\x05\x08\x00\x01\x00\x00\x00\x00\x00\x00")
+                return
+            dst_port = struct.unpack("!H", conn.recv(2))[0]
+            with socket.create_connection((dst_ip, dst_port), timeout=3.0) as upstream:
+                conn.sendall(b"\x05\x00\x00\x01\x7f\x00\x00\x01" + struct.pack("!H", socks_port))
+                req_data = conn.recv(4096)
+                upstream.sendall(req_data)
+                while True:
+                    chunk = upstream.recv(4096)
+                    if not chunk:
+                        break
+                    conn.sendall(chunk)
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _socks_loop() -> None:
+        socks_srv.settimeout(0.2)
+        while not socks_stop.is_set():
+            try:
+                c, _ = socks_srv.accept()
+                threading.Thread(target=_handle_socks_client, args=(c,), daemon=True).start()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+    threading.Thread(target=_socks_loop, daemon=True).start()
+
+    try:
+        # A. Direct probe
+        r_direct = test_proxy_connectivity("direct", probe_url=target_url)
+        assert r_direct["ok"] is True
+        assert r_direct["mode"] == "direct"
+        assert r_direct["proxy"] == "direct"
+        assert r_direct["ip"] == "203.0.113.42"
+        assert isinstance(r_direct["latency_ms"], int) and r_direct["latency_ms"] >= 0
+
+        # B. Unreachable loopback proxy -> PROXY_UNREACHABLE + redacted
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            dead_port = s.getsockname()[1]
+        r_dead = test_proxy_connectivity(f"http://u:DeadSecret@{ '127.0.0.1' }:{dead_port}", probe_url=target_url)
+        assert r_dead["ok"] is False
+        assert r_dead["code"] == "PROXY_UNREACHABLE"
+        assert "DeadSecret" not in json.dumps(r_dead, ensure_ascii=False)
+        assert r_dead["proxy"] == f"http://***@127.0.0.1:{dead_port}"
+
+        # C. HTTP proxy auth success & failure
+        r_http_ok = test_proxy_connectivity(
+            f"http://alice:HttpPass88@127.0.0.1:{http_proxy_port}", probe_url=target_url
+        )
+        assert r_http_ok["ok"] is True
+        assert r_http_ok["ip"] == "203.0.113.42"
+        assert r_http_ok["proxy"] == f"http://***@127.0.0.1:{http_proxy_port}"
+        assert "HttpPass88" not in json.dumps(r_http_ok, ensure_ascii=False)
+
+        r_http_bad = test_proxy_connectivity(
+            f"http://alice:WrongPass@127.0.0.1:{http_proxy_port}", probe_url=target_url
+        )
+        assert r_http_bad["ok"] is False
+        assert r_http_bad["code"] == "PROXY_AUTH_FAILED"
+        assert "WrongPass" not in json.dumps(r_http_bad, ensure_ascii=False)
+
+        # D. SOCKS5 & SOCKS5H proxy auth success & failure
+        for scheme in ("socks5", "socks5h"):
+            r_socks_ok = test_proxy_connectivity(
+                f"{scheme}://bob:SocksPass77@127.0.0.1:{socks_port}", probe_url=target_url
+            )
+            assert r_socks_ok["ok"] is True, r_socks_ok
+            assert r_socks_ok["ip"] == "203.0.113.42"
+            assert r_socks_ok["proxy"] == f"{scheme}://***@127.0.0.1:{socks_port}"
+            assert "SocksPass77" not in json.dumps(r_socks_ok, ensure_ascii=False)
+
+        r_socks_bad = test_proxy_connectivity(
+            f"socks5://bob:BadSocks@127.0.0.1:{socks_port}", probe_url=target_url
+        )
+        assert r_socks_bad["ok"] is False
+        assert r_socks_bad["code"] == "PROXY_AUTH_FAILED"
+        assert "BadSocks" not in json.dumps(r_socks_bad, ensure_ascii=False)
+
+        # E. HTTP API POST /api/proxy/test
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            launcher = BrowserLauncher(store)
+            acc = store.create_account(
+                {
+                    "label": "SavedAuthAcc",
+                    "proxy_url": f"http://alice:HttpPass88@127.0.0.1:{http_proxy_port}",
+                }
+            )
+            server = create_server(store, launcher, host="127.0.0.1", port=0)
+            port = server.server_address[1]
+            base = f"http://127.0.0.1:{port}"
+            tok = server.api_token  # type: ignore[attr-defined]
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                # 1. Invalid URL -> 400 INVALID_PROXY_URL
+                bad_req = _api_req(
+                    base, "/api/proxy/test", tok, method="POST", payload={"proxy_url": "ftp://1.2.3.4:21"}
+                )
+                try:
+                    urllib.request.urlopen(bad_req)
+                    raise AssertionError("Expected 400 INVALID_PROXY_URL")
+                except urllib.error.HTTPError as err:
+                    assert err.code == 400
+                    body = json.loads(err.read().decode("utf-8"))
+                    assert body["ok"] is False
+                    assert body["code"] == "INVALID_PROXY_URL"
+
+                # 2. Redacted URL + account_id resolves saved raw credentials internally
+                with patch("hub.proxy.DEFAULT_IP_PROBE_URL", target_url), patch(
+                    "hub.server.test_proxy_connectivity",
+                    side_effect=lambda u, mode="": test_proxy_connectivity(u, mode=mode, probe_url=target_url),
+                ):
+                    ok_req = _api_req(
+                        base,
+                        "/api/proxy/test",
+                        tok,
+                        method="POST",
+                        payload={
+                            "proxy_url": f"http://***@127.0.0.1:{http_proxy_port}",
+                            "account_id": acc["id"],
+                        },
+                    )
+                    with urllib.request.urlopen(ok_req) as resp:
+                        assert resp.status == 200
+                        raw_resp = resp.read().decode("utf-8")
+                    assert "HttpPass88" not in raw_resp
+                    data = json.loads(raw_resp)
+                    assert data["ok"] is True
+                    assert data["mode"] == "custom"
+                    assert data["ip"] == "203.0.113.42"
+
+                    # 3. Empty proxy_url -> direct when no global default, default when configured
+                    emp_req = _api_req(base, "/api/proxy/test", tok, method="POST", payload={"proxy_url": ""})
+                    with urllib.request.urlopen(emp_req) as resp:
+                        d_emp = json.loads(resp.read().decode("utf-8"))
+                    assert d_emp["ok"] is True
+                    assert d_emp["mode"] == "direct"
+                    assert d_emp["proxy"] == "direct"
+            finally:
+                server.shutdown()
+    finally:
+        socks_stop.set()
+        try:
+            socks_srv.close()
+        except Exception:
+            pass
+        http_proxy_srv.shutdown()
+        target_srv.shutdown()
+
+
 _ALL_TESTS = (
     test_dpapi_and_portable,
     test_totp,
@@ -944,6 +1386,9 @@ _ALL_TESTS = (
     test_pinned_tags_migration_pin_endpoint_and_portable,
     test_security_hardening_regressions,
     test_optional_email_and_portable_roundtrip,
+    test_proxy_validation_and_chromium_normalization,
+    test_proxy_crud_credential_preservation_and_http_redaction,
+    test_proxy_connectivity_and_api_endpoint,
 )
 
 

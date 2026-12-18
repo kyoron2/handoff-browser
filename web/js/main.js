@@ -89,6 +89,10 @@ import {
   openAccountDrawer,
   closeDrawer,
   saveDrawerAccount,
+  setDrawerProxyMode,
+  refreshDrawerProxyHint,
+  clearDrawerProxyTestResult,
+  testDrawerProxy,
 } from './components/drawer.js';
 import {
   renderCdpSnippetTab,
@@ -225,6 +229,7 @@ function rerenderForLanguage() {
       $('drawerSubtitle').textContent = t('drawer.create_sub');
     }
     refreshDrawerDynamicMeta(acc);
+    refreshDrawerProxyHint();
   }
   if ($('cdpModal').classList.contains('open') && store.cdpData) {
     const acc = (store.state.accounts || []).find((a) => a.id === store.cdpAccountId);
@@ -362,6 +367,9 @@ function bindEvents() {
     if (action === 'open-edit') {
       return withFreshAccount(id, (acc) => openAccountDrawer(acc));
     }
+    if (action === 'open-proxy-edit') {
+      return withFreshAccount(id, (acc) => openAccountDrawer(acc, { tab: 'window' }));
+    }
     if (action === 'open-playbooks') {
       return withFreshAccount(id, (acc) => openAccountDrawer(acc, { expandPlaybooks: true }));
     }
@@ -401,6 +409,23 @@ function bindEvents() {
   document.querySelectorAll('[data-drawer-tab]').forEach((btn) => {
     btn.addEventListener('click', () => switchDrawerTab(btn.dataset.drawerTab));
   });
+  document.querySelectorAll('[data-proxy-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.proxyMode;
+      setDrawerProxyMode(mode, { focusInput: mode === 'custom' });
+    });
+  });
+  const accProxyInput = $('accProxy');
+  if (accProxyInput) {
+    accProxyInput.addEventListener('input', () => {
+      clearDrawerProxyTestResult();
+      refreshDrawerProxyHint();
+    });
+  }
+  const drawerTestProxyBtn = $('drawerTestProxyBtn');
+  if (drawerTestProxyBtn) {
+    drawerTestProxyBtn.addEventListener('click', (e) => testDrawerProxy(e.currentTarget));
+  }
   $('pbNewBtn').addEventListener('click', () => openPlaybookForm(null));
   $('pbCancelBtn').addEventListener('click', closePlaybookForm);
   $('pbSaveBtn').addEventListener('click', saveDrawerPlaybook);

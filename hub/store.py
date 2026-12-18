@@ -19,6 +19,7 @@ from hub.dpapi import (
     dpapi_encrypt,
     encrypt_portable_bundle,
 )
+from hub.proxy import redact_proxy_url, validate_proxy_url
 from hub.totp import generate_totp, normalize_totp_secret
 
 
@@ -455,7 +456,7 @@ class VaultStore:
         acc_id = raw_id if (raw_id and raw_id.isalnum() and len(raw_id) <= 24) else uuid.uuid4().hex[:12]
         tier = "hot" if data.get("tier") == "hot" else "cold"
         browser = "chrome" if data.get("browser") == "chrome" else "edge"
-        proxy_url = (data.get("proxy_url") or "").strip()
+        proxy_url = validate_proxy_url(data.get("proxy_url"))
         app_url = (data.get("app_url") or "https://mail.google.com").strip() or "https://mail.google.com"
         color = (data.get("color") or "#3b82f6").strip()
         notes = (data.get("notes") or "").strip()
@@ -502,7 +503,15 @@ class VaultStore:
             tier = "hot" if tier == "hot" else "cold"
             browser = data.get("browser", row["browser"])
             browser = "chrome" if browser == "chrome" else "edge"
-            proxy_url = (data.get("proxy_url") if "proxy_url" in data else row["proxy_url"]).strip()
+            if "proxy_url" in data:
+                raw_incoming = (data.get("proxy_url") or "").strip()
+                existing_proxy = str(row["proxy_url"] or "")
+                if raw_incoming and "***@" in raw_incoming and raw_incoming == redact_proxy_url(existing_proxy):
+                    proxy_url = existing_proxy
+                else:
+                    proxy_url = validate_proxy_url(raw_incoming)
+            else:
+                proxy_url = str(row["proxy_url"] or "").strip()
             app_url = (data.get("app_url") if "app_url" in data else row["app_url"]).strip() or "https://mail.google.com"
             color = (data.get("color") if "color" in data else row["color"]).strip()
             notes = (data.get("notes") if "notes" in data else row["notes"]).strip()
@@ -677,11 +686,18 @@ class VaultStore:
             elif not email and label.lower() in existing_by_label_no_email:
                 target_id = existing_by_label_no_email[label.lower()]
 
+            safe_item = dict(item)
+            if "proxy_url" in safe_item:
+                try:
+                    safe_item["proxy_url"] = validate_proxy_url(safe_item.get("proxy_url"))
+                except ValueError:
+                    safe_item["proxy_url"] = ""
+
             if target_id:
-                self.update_account(target_id, item)
+                self.update_account(target_id, safe_item)
                 updated += 1
             else:
-                created = self.create_account(item)
+                created = self.create_account(safe_item)
                 imported += 1
                 existing_by_id[created["id"]] = created["id"]
                 if email:

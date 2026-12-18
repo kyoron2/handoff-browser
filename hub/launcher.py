@@ -30,6 +30,7 @@ else:
     winreg = None  # type: ignore[assignment]
 
 import hub.store as _store_mod
+from hub.proxy import format_chromium_proxy_arg, redact_proxy_url, validate_proxy_url
 from hub.store import BASE_DIR, PROFILES_DIR, VaultStore
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -50,10 +51,10 @@ class ProxyUnreachableError(RuntimeError):
     """Raised when a configured local proxy port is not listening before launching a browser."""
 
     def __init__(self, proxy_url: str, host_port: str) -> None:
-        self.proxy_url = proxy_url
-        self.host_port = host_port
+        self.proxy_url = redact_proxy_url(proxy_url)
+        self.host_port = redact_proxy_url(host_port)
         super().__init__(
-            f"本地代理 {host_port} 未运行或无法连接。请先启动代理客户端，或改用直连启动。"
+            f"本地代理 {self.host_port} 未运行或无法连接。请先启动代理客户端，或改用直连启动。"
         )
 
 
@@ -919,9 +920,12 @@ class BrowserLauncher:
                 _apply_edge_memory_prefs(profile_dir)
             args.extend(_EDGE_NO_SIGNIN_FLAGS)
 
+        raw_account_proxy = (account.get("proxy_url") or "").strip().lower()
         proxy = self._resolve_proxy(account) if proxy_override is None else proxy_override
         if proxy:
-            args.append(f"--proxy-server={proxy}")
+            args.append(f"--proxy-server={format_chromium_proxy_arg(proxy)}")
+        elif raw_account_proxy == "direct":
+            args.append("--no-proxy-server")
 
         if mode == "reauth":
             args.append("--new-window")
@@ -954,7 +958,7 @@ class BrowserLauncher:
             # Fail fast (before stopping/reusing any window) on URLs that could inject Chromium switches.
             target_url = validate_browser_url(target_url)
 
-        proxy_str = self._resolve_proxy(account) or "直连"
+        proxy_str = redact_proxy_url(self._resolve_proxy(account)) or "直连"
 
         # ── CDP-enabled launch / reuse path ───────────────────────────────────
         if enable_cdp:
@@ -1012,7 +1016,9 @@ class BrowserLauncher:
             effective_proxy, proxy_fallback = self._prepare_effective_proxy(
                 account, allow_direct_fallback=allow_direct_fallback
             )
-            eff_proxy_str = effective_proxy or ("直连（本地代理不可达已降级）" if proxy_fallback else "直连")
+            eff_proxy_str = redact_proxy_url(effective_proxy) or (
+                "直连（本地代理不可达已降级）" if proxy_fallback else "直连"
+            )
             used_ports = set(self.running_cdp_ports(force=False).values())
             cdp_port = _allocate_cdp_port(account_id, used_ports)
             args = self._build_args(
@@ -1107,7 +1113,9 @@ class BrowserLauncher:
         effective_proxy, proxy_fallback = self._prepare_effective_proxy(
             account, allow_direct_fallback=allow_direct_fallback
         )
-        eff_proxy_str = effective_proxy or ("直连（本地代理不可达已降级）" if proxy_fallback else "直连")
+        eff_proxy_str = redact_proxy_url(effective_proxy) or (
+            "直连（本地代理不可达已降级）" if proxy_fallback else "直连"
+        )
         args = self._build_args(account, mode=mode, target_url=target_url, proxy_override=effective_proxy)
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         proc = subprocess.Popen(
@@ -1355,13 +1363,14 @@ class BrowserLauncher:
     ) -> dict[str, Any]:
         """Create an isolated profile dir and open pure stock Edge/Chrome to the chosen login URL."""
         target = validate_browser_url(start_url, allow_empty=True) or "about:blank"
+        validated_proxy = validate_proxy_url(proxy_url)
         browsers = detect_browsers()
         exe = browsers.get(browser) or browsers.get("edge") or browsers.get("chrome")
         if not exe:
             raise RuntimeError("未在系统中找到 Edge 或 Chrome 浏览器")
 
         profile_id = uuid.uuid4().hex[:12]
-        fake_acc = {"id": profile_id, "browser": browser, "proxy_url": proxy_url}
+        fake_acc = {"id": profile_id, "browser": browser, "proxy_url": validated_proxy}
         proxy, proxy_fallback = self._prepare_effective_proxy(
             fake_acc, allow_direct_fallback=allow_direct_fallback
         )
@@ -1381,7 +1390,9 @@ class BrowserLauncher:
             _seed_edge_no_signin(profile_dir)
             args.extend(_EDGE_NO_SIGNIN_FLAGS)
         if proxy:
-            args.append(f"--proxy-server={proxy}")
+            args.append(f"--proxy-server={format_chromium_proxy_arg(proxy)}")
+        elif validated_proxy == "direct":
+            args.append("--no-proxy-server")
 
         args.extend(["--", target])
 
@@ -1399,7 +1410,7 @@ class BrowserLauncher:
         return {
             "profile_id": profile_id,
             "browser": "chrome" if "chrome" in Path(exe).name.lower() else "edge",
-            "proxy": proxy or ("直连（本地代理不可达已降级）" if proxy_fallback else "直连"),
+            "proxy": redact_proxy_url(proxy) or ("直连（本地代理不可达已降级）" if proxy_fallback else "直连"),
             "proxy_fallback": proxy_fallback,
             "pid": proc.pid,
         }

@@ -385,6 +385,49 @@
   color: var(--text-muted);
 }
 
+.meta-chip-proxy {
+  border: 1px solid transparent;
+  font-family: inherit;
+  cursor: pointer;
+  max-width: 210px;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.meta-chip-proxy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta-chip-proxy:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.meta-chip-proxy.is-custom {
+  background: var(--indigo-soft);
+  border-color: var(--indigo-border);
+  color: var(--indigo);
+}
+
+.meta-chip-proxy.is-custom svg {
+  color: var(--indigo);
+}
+
+.meta-chip-proxy.is-custom:hover {
+  background: rgba(91, 106, 208, 0.18);
+}
+
+.meta-chip-proxy.is-default {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.meta-chip-proxy.is-direct {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
 .card-note {
   font-size: 12px;
   color: var(--text-secondary);

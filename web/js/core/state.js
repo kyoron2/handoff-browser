@@ -72,6 +72,10 @@ export const store = {
   drawerBackdropMouseDown: false,
   drawerPlaybooksCache: [],
   drawerActiveTab: 'creds',
+  drawerProxyMode: 'inherit', // 'inherit' | 'direct' | 'custom'
+  drawerProxyHasAuth: false,
+  drawerOriginalProxyUrl: '',
+  drawerProxyTestSeq: 0,
 
   // Card credential strip: brief "copied" feedback, keyed by `${id}:${field}`
   copiedUntil: {},

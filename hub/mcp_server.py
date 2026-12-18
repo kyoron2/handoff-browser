@@ -21,6 +21,7 @@ import urllib.request
 from hub.launcher import BrowserLauncher
 from hub.mcp_proxy import PlaywrightMCPProxy
 from hub.playbooks import PlaybookStore
+from hub.proxy import redact_proxy_url
 from hub.store import BASE_DIR, RESOURCE_DIR, VaultStore
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -31,7 +32,6 @@ SERVER_INFO = {
 
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-_URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://)[^/\s@]+@")
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?$")
 
 _EDITABLE_ACCOUNT_FIELDS = frozenset(
@@ -69,23 +69,6 @@ def _reject_sensitive_fields(args: dict[str, Any]) -> None:
             "Sensitive credential fields cannot be accessed or modified via MCP: "
             + ", ".join(forbidden)
         )
-
-
-def redact_proxy_url(value: Any) -> str:
-    """Mask `user:pass@` credentials in a proxy URL (or any text embedding URLs) as `***@`.
-
-    Proxy credentials must never reach MCP output (LLM context) or CLI listings.
-    """
-    text = "" if value is None else str(value)
-    if not text or "@" not in text:
-        return text
-    redacted = _URL_USERINFO_RE.sub(r"\1***@", text)
-    if redacted == text and "://" not in text:
-        stripped = text.strip()
-        if stripped and not any(ch.isspace() for ch in stripped):
-            # Scheme-less form such as `user:pass@host:port`
-            return "***@" + stripped.rsplit("@", 1)[1]
-    return redacted
 
 TOOLS_SPEC: list[dict[str, Any]] = [
     {

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import socket
-import urllib.request
 from typing import Any
+
+from hub.proxy import test_proxy_connectivity
 
 GOOGLE_DOMAINS = [
     "accounts.google.com",
@@ -39,33 +40,8 @@ def check_flclash_port(host: str = "127.0.0.1", port: int = 7890, timeout: float
 
 
 def probe_proxy_exit_ip(host: str = "127.0.0.1", port: int = 7890, timeout: float = 5.0) -> dict[str, Any]:
-    """Check current exit IP & region through FlClash proxy."""
-    if not check_flclash_port(host, port, timeout=1.0):
-        return {"ok": False, "error": f"未检测到 FlClash 监听在 {host}:{port}，请先启动 FlClash"}
-
-    proxy_url = f"http://{host}:{port}"
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
-    )
-    req = urllib.request.Request(
-        "http://ip-api.com/json/?fields=status,country,regionName,city,isp,query&lang=zh-CN",
-        headers={"User-Agent": "GoogleAccountHub/1.0"},
-    )
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        if data.get("status") == "success":
-            return {
-                "ok": True,
-                "ip": data.get("query", ""),
-                "country": data.get("country", ""),
-                "region": data.get("regionName", ""),
-                "city": data.get("city", ""),
-                "isp": data.get("isp", ""),
-            }
-        return {"ok": False, "error": "IP 查询返回异常"}
-    except Exception as exc:
-        return {"ok": False, "error": f"通过代理查询出口 IP 失败: {exc}"}
+    """Check current exit IP & region through an HTTP proxy listener."""
+    return test_proxy_connectivity(f"http://{host}:{int(port)}", timeout=timeout, mode="default")
 
 
 def generate_flclash_override_js(group_name: str = "Google-固定节点", preferred_node: str = "美国-01") -> str:

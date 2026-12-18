@@ -13,7 +13,163 @@ import {
   formatTotp,
   toast,
   renderColorSwatches,
+  withButtonBusy,
 } from '../core/utils.js';
+
+export function clearDrawerProxyTestResult() {
+  store.drawerProxyTestSeq += 1;
+  const box = $('drawerProxyTestResult');
+  if (!box) return;
+  box.hidden = true;
+  box.className = 'proxy-test-result';
+  box.innerHTML = '';
+}
+
+export function refreshDrawerProxyHint() {
+  const mode = store.drawerProxyMode || 'inherit';
+  const hintEl = $('drawerProxyModeHint');
+  const authHintEl = $('accProxyAuthHint');
+
+  if (hintEl) {
+    if (mode === 'inherit') {
+      const host = (store.state.settings.flclash_host || '').trim();
+      const port = (store.state.settings.flclash_port || '').trim();
+      hintEl.hidden = false;
+      hintEl.textContent = (host && port)
+        ? t('drawer.proxy_hint_inherit_proxy', { target: `${host}:${port}` })
+        : t('drawer.proxy_hint_inherit_direct');
+    } else if (mode === 'direct') {
+      hintEl.hidden = false;
+      hintEl.textContent = t('drawer.proxy_hint_direct');
+    } else {
+      hintEl.hidden = true;
+      hintEl.textContent = '';
+    }
+  }
+
+  if (authHintEl) {
+    const curVal = ($('accProxy') ? $('accProxy').value : '').trim();
+    const showAuthHint = (
+      mode === 'custom'
+      && store.drawerProxyHasAuth
+      && Boolean(store.drawerOriginalProxyUrl)
+      && curVal === store.drawerOriginalProxyUrl
+    );
+    authHintEl.hidden = !showAuthHint;
+  }
+}
+
+export function setDrawerProxyMode(mode, opts = {}) {
+  const nextMode = ['inherit', 'direct', 'custom'].includes(mode) ? mode : 'inherit';
+  store.drawerProxyMode = nextMode;
+
+  document.querySelectorAll('[data-proxy-mode]').forEach((btn) => {
+    const active = btn.dataset.proxyMode === nextMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', String(active));
+  });
+
+  const customWrap = $('accProxyCustomWrap');
+  if (customWrap) {
+    customWrap.hidden = nextMode !== 'custom';
+  }
+
+  refreshDrawerProxyHint();
+  clearDrawerProxyTestResult();
+
+  if (nextMode === 'custom' && opts.focusInput && $('accProxy')) {
+    $('accProxy').focus();
+  }
+}
+
+export function getEffectiveDrawerProxyPayload() {
+  const mode = store.drawerProxyMode || 'inherit';
+  if (mode === 'direct') return 'direct';
+  if (mode === 'custom') return ($('accProxy') ? $('accProxy').value : '').trim();
+  return '';
+}
+
+function renderProxyTestResult({ ok, latencyMs, ip, location, isp, error }) {
+  const box = $('drawerProxyTestResult');
+  if (!box) return;
+  box.hidden = false;
+  if (ok) {
+    box.className = 'proxy-test-result is-ok';
+    const msHtml = Number.isFinite(latencyMs)
+      ? `<span class="proxy-latency-pill">${esc(latencyMs)} ms</span>`
+      : '';
+    const detailParts = [location, isp].filter(Boolean);
+    const detailHtml = detailParts.length
+      ? `<div class="proxy-test-sub">${esc(detailParts.join(' · '))}</div>`
+      : '';
+    box.innerHTML = `
+      <div class="proxy-test-top">
+        <span class="proxy-test-status">${esc(t('drawer.proxy_test_ok'))}</span>
+        ${msHtml}
+      </div>
+      <div class="proxy-test-ip"><span>${esc(t('drawer.proxy_test_exit_ip'))}</span><code>${esc(ip || '-')}</code></div>
+      ${detailHtml}
+    `;
+  } else {
+    box.className = 'proxy-test-result is-error';
+    const msHtml = Number.isFinite(latencyMs)
+      ? `<span class="proxy-latency-pill">${esc(latencyMs)} ms</span>`
+      : '';
+    box.innerHTML = `
+      <div class="proxy-test-top">
+        <span class="proxy-test-status">${esc(t('drawer.proxy_test_fail'))}</span>
+        ${msHtml}
+      </div>
+      <div class="proxy-test-sub">${esc(error || t('drawer.proxy_test_fail'))}</div>
+    `;
+  }
+}
+
+export async function testDrawerProxy(btn) {
+  const mode = store.drawerProxyMode || 'inherit';
+  const proxyUrl = getEffectiveDrawerProxyPayload();
+  if (mode === 'custom' && !proxyUrl) {
+    renderProxyTestResult({ ok: false, error: t('drawer.proxy_need_url') });
+    if ($('accProxy')) $('accProxy').focus();
+    return;
+  }
+
+  const seq = ++store.drawerProxyTestSeq;
+  return withButtonBusy(btn, t('drawer.proxy_testing'), async () => {
+    try {
+      const res = await api('/api/proxy/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          proxy_url: proxyUrl,
+          account_id: store.drawerAccountId || '',
+        }),
+      });
+      if (seq !== store.drawerProxyTestSeq) return;
+      if (res && res.ok) {
+        const loc = [res.country, res.region, res.city].filter(Boolean).join(' ');
+        renderProxyTestResult({
+          ok: true,
+          latencyMs: typeof res.latency_ms === 'number' ? res.latency_ms : NaN,
+          ip: res.ip,
+          location: loc,
+          isp: res.isp || '',
+        });
+      } else {
+        renderProxyTestResult({
+          ok: false,
+          latencyMs: typeof res?.latency_ms === 'number' ? res.latency_ms : NaN,
+          error: (res && res.error) || t('drawer.proxy_test_fail'),
+        });
+      }
+    } catch (e) {
+      if (seq !== store.drawerProxyTestSeq) return;
+      renderProxyTestResult({
+        ok: false,
+        error: e.message || t('drawer.proxy_test_fail'),
+      });
+    }
+  });
+}
 
 export function populateEditForm(acc) {
   $('accId').value = acc ? acc.id : '';
@@ -21,7 +177,6 @@ export function populateEditForm(acc) {
   $('accEmail').value = acc ? acc.email : '';
   $('accTags').value = acc && Array.isArray(acc.tags) ? acc.tags.join(', ') : '';
   $('accBrowser').value = acc ? acc.browser : (store.state.settings.default_browser || 'edge');
-  $('accProxy').value = acc ? acc.proxy_url : '';
   $('accUrl').value = acc ? acc.app_url : 'https://mail.google.com';
   $('accNotes').value = acc ? acc.notes : '';
   $('accPass').value = '';
@@ -29,6 +184,20 @@ export function populateEditForm(acc) {
   $('accBackup').value = '';
   $('accExtra').value = '';
   renderColorSwatches(acc ? acc.color : '#2563eb');
+
+  const rawProxy = ((acc && acc.proxy_url) || '').trim();
+  store.drawerProxyHasAuth = Boolean(acc && acc.proxy_has_auth);
+  store.drawerOriginalProxyUrl = rawProxy;
+  if (!rawProxy) {
+    $('accProxy').value = '';
+    setDrawerProxyMode('inherit');
+  } else if (rawProxy.toLowerCase() === 'direct') {
+    $('accProxy').value = '';
+    setDrawerProxyMode('direct');
+  } else {
+    $('accProxy').value = rawProxy;
+    setDrawerProxyMode('custom');
+  }
 }
 
 export function resetDrawerRevealState() {
@@ -349,18 +518,29 @@ export function closeDrawer() {
   $('accountDrawer').classList.remove('open');
   store.drawerAccountId = null;
   store.drawerPlaybooksCache = [];
+  store.drawerProxyHasAuth = false;
+  store.drawerOriginalProxyUrl = '';
+  clearDrawerProxyTestResult();
   closePlaybookForm();
   resetDrawerRevealState();
 }
 
 export async function saveDrawerAccount() {
   const id = $('accId').value;
+  const proxyUrl = getEffectiveDrawerProxyPayload();
+  if (store.drawerProxyMode === 'custom' && !proxyUrl) {
+    switchDrawerTab('window');
+    if ($('accProxy')) $('accProxy').focus();
+    toast(t('drawer.proxy_need_url'), 'error');
+    return;
+  }
+
   const payload = {
     label: $('accLabel').value.trim(),
     email: $('accEmail').value.trim(),
     tags: parseTagsInput($('accTags').value),
     browser: $('accBrowser').value,
-    proxy_url: $('accProxy').value.trim(),
+    proxy_url: proxyUrl,
     app_url: $('accUrl').value.trim(),
     color: $('accColor').value,
     notes: $('accNotes').value.trim(),
@@ -392,6 +572,10 @@ export async function saveDrawerAccount() {
     closeDrawer();
     refreshState();
   } catch (e) {
+    if (e.code === 'INVALID_PROXY_URL') {
+      switchDrawerTab('window');
+      if ($('accProxy')) $('accProxy').focus();
+    }
     toast(t('toast.save_fail', { msg: e.message }), 'error');
   }
 }

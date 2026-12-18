@@ -38,6 +38,12 @@ from hub.launcher import (
 )
 from hub.mcp_proxy import get_playwright_runtime_status, warmup_playwright_mcp
 from hub.playbooks import PlaybookStore
+from hub.proxy import (
+    redact_proxy_url,
+    sanitize_account_proxy_fields,
+    test_proxy_connectivity,
+    validate_proxy_url,
+)
 from hub.router import (
     is_router_registered,
     launch_test_picker,
@@ -370,8 +376,10 @@ def make_handler(
                     public_settings = {k: v for k, v in settings.items() if k != "sync_passphrase_enc"}
                     running = set(launcher.running_ids())
                     cdp_ports = launcher.running_cdp_ports()
-                    accounts = store.list_accounts()
-                    for acc in accounts:
+                    raw_accounts = store.list_accounts()
+                    accounts = []
+                    for raw_acc in raw_accounts:
+                        acc = sanitize_account_proxy_fields(raw_acc)
                         acc["running"] = acc["id"] in running
                         acc["size_mb"] = launcher.profile_size_mb(acc["id"])
                         cport = cdp_ports.get(acc["id"])
@@ -380,6 +388,7 @@ def make_handler(
                         acc_pbs = pb_store.list_for_account(acc["id"], account_url=acc.get("app_url", ""))
                         acc["playbooks_count"] = len(acc_pbs)
                         acc["playbook_names"] = [p["name"] for p in acc_pbs]
+                        accounts.append(acc)
                     fl_host = (settings.get("flclash_host") or "").strip()
                     fl_port = (settings.get("flclash_port") or "").strip()
                     proxy_configured = bool(fl_host and fl_port)
@@ -523,7 +532,45 @@ def make_handler(
                     store.maybe_auto_sync_push()
                     if on_accounts_changed:
                         on_accounts_changed()
-                    self._send_json(acc, status=201)
+                    self._send_json(sanitize_account_proxy_fields(acc), status=201)
+                    return
+
+                if path == "/api/proxy/test":
+                    raw_proxy = str(body.get("proxy_url") or "").strip()
+                    account_id = str(body.get("account_id") or "").strip()
+                    mode = "custom"
+                    target_proxy = raw_proxy
+                    if raw_proxy.lower() == "direct":
+                        mode = "direct"
+                        target_proxy = "direct"
+                    elif raw_proxy == "":
+                        settings = store.get_settings()
+                        fl_host = (settings.get("flclash_host") or "").strip()
+                        fl_port = (settings.get("flclash_port") or "").strip()
+                        if fl_host and fl_port:
+                            mode = "default"
+                            target_proxy = f"http://{fl_host}:{fl_port}"
+                        else:
+                            mode = "direct"
+                            target_proxy = "direct"
+                    elif account_id and "***@" in raw_proxy:
+                        saved = store.get_account(account_id)
+                        if saved and raw_proxy == redact_proxy_url(saved.get("proxy_url") or ""):
+                            target_proxy = str(saved.get("proxy_url") or "")
+                    try:
+                        target_proxy = validate_proxy_url(target_proxy)
+                    except ValueError as exc:
+                        self._send_json(
+                            {
+                                "ok": False,
+                                "code": "INVALID_PROXY_URL",
+                                "error": redact_proxy_url(str(exc)),
+                            },
+                            status=400,
+                        )
+                        return
+                    res = test_proxy_connectivity(target_proxy, mode=mode)
+                    self._send_json(res, status=200)
                     return
 
                 if path == "/api/official-login/start":
@@ -549,7 +596,7 @@ def make_handler(
                     detected = launcher.detect_signed_in_account(profile_id)
                     existing = store.get_account(profile_id)
                     if existing:
-                        self._send_json(existing, status=200)
+                        self._send_json(sanitize_account_proxy_fields(existing), status=200)
                         return
                     email = (body.get("email") or detected.get("email") or "").strip()
                     label = (body.get("label") or detected.get("name") or (email.split("@")[0] if email else "Google 账号")).strip()
@@ -572,7 +619,7 @@ def make_handler(
                     store.maybe_auto_sync_push()
                     if on_accounts_changed:
                         on_accounts_changed()
-                    self._send_json(acc, status=201)
+                    self._send_json(sanitize_account_proxy_fields(acc), status=201)
                     return
 
                 if path == "/api/official-login/cancel":
@@ -914,7 +961,7 @@ def make_handler(
                         store.maybe_auto_sync_push()
                         if on_accounts_changed:
                             on_accounts_changed()
-                        self._send_json(acc)
+                        self._send_json(sanitize_account_proxy_fields(acc))
                         return
 
                     if action == "stop":
@@ -1007,17 +1054,17 @@ def make_handler(
             except ProxyUnreachableError as exc:
                 self._send_json(
                     {
-                        "error": str(exc),
+                        "error": redact_proxy_url(str(exc)),
                         "code": "PROXY_UNREACHABLE",
-                        "proxy": exc.proxy_url,
-                        "host_port": exc.host_port,
+                        "proxy": redact_proxy_url(exc.proxy_url),
+                        "host_port": redact_proxy_url(exc.host_port),
                     },
                     status=409,
                 )
             except (ValueError, KeyError) as exc:
-                self._send_json({"error": str(exc)}, status=400)
+                self._send_json({"error": redact_proxy_url(str(exc))}, status=400)
             except Exception as exc:
-                self._send_json({"error": str(exc)}, status=500)
+                self._send_json({"error": redact_proxy_url(str(exc))}, status=500)
 
         def do_PUT(self) -> None:
             if not self._check_host_and_origin():
@@ -1035,23 +1082,23 @@ def make_handler(
                     store.maybe_auto_sync_push()
                     if on_accounts_changed:
                         on_accounts_changed()
-                    self._send_json(acc)
+                    self._send_json(sanitize_account_proxy_fields(acc))
                     return
                 self._send_json({"error": "Not Found"}, status=404)
             except ProxyUnreachableError as exc:
                 self._send_json(
                     {
-                        "error": str(exc),
+                        "error": redact_proxy_url(str(exc)),
                         "code": "PROXY_UNREACHABLE",
-                        "proxy": exc.proxy_url,
-                        "host_port": exc.host_port,
+                        "proxy": redact_proxy_url(exc.proxy_url),
+                        "host_port": redact_proxy_url(exc.host_port),
                     },
                     status=409,
                 )
             except (ValueError, KeyError) as exc:
-                self._send_json({"error": str(exc)}, status=400)
+                self._send_json({"error": redact_proxy_url(str(exc))}, status=400)
             except Exception as exc:
-                self._send_json({"error": str(exc)}, status=500)
+                self._send_json({"error": redact_proxy_url(str(exc))}, status=500)
 
         def do_PATCH(self) -> None:
             if not self._check_host_and_origin():
@@ -1099,17 +1146,17 @@ def make_handler(
             except ProxyUnreachableError as exc:
                 self._send_json(
                     {
-                        "error": str(exc),
+                        "error": redact_proxy_url(str(exc)),
                         "code": "PROXY_UNREACHABLE",
-                        "proxy": exc.proxy_url,
-                        "host_port": exc.host_port,
+                        "proxy": redact_proxy_url(exc.proxy_url),
+                        "host_port": redact_proxy_url(exc.host_port),
                     },
                     status=409,
                 )
             except (ValueError, KeyError) as exc:
-                self._send_json({"error": str(exc)}, status=400)
+                self._send_json({"error": redact_proxy_url(str(exc))}, status=400)
             except Exception as exc:
-                self._send_json({"error": str(exc)}, status=500)
+                self._send_json({"error": redact_proxy_url(str(exc))}, status=500)
 
     return Handler
 
