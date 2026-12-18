@@ -63,7 +63,6 @@ COMMON_EXCLUDES = [
     "PyInstaller",
     "setuptools",
     "pkg_resources",
-    "distutils",
     "altgraph",
     "packaging",
     "pip",
