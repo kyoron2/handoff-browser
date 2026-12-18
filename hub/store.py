@@ -653,18 +653,41 @@ class VaultStore:
             if safe_settings:
                 self.update_settings(safe_settings)
 
-        existing_by_email = {a["email"].lower(): a["id"] for a in self.list_accounts()}
+        existing_accounts = self.list_accounts()
+        existing_by_id = {a["id"]: a["id"] for a in existing_accounts}
+        existing_by_email = {
+            a["email"].lower(): a["id"] for a in existing_accounts if (a.get("email") or "").strip()
+        }
+        existing_by_label_no_email = {
+            a["label"].lower(): a["id"]
+            for a in existing_accounts
+            if not (a.get("email") or "").strip() and (a.get("label") or "").strip()
+        }
         for item in payload.get("accounts", []):
             email = (item.get("email") or "").strip()
-            if not email:
+            label = (item.get("label") or "").strip()
+            if not email and not label:
                 continue
-            key = email.lower()
-            if key in existing_by_email:
-                self.update_account(existing_by_email[key], item)
+            item_id = (item.get("id") or "").strip()
+            target_id = None
+            if item_id and item_id in existing_by_id:
+                target_id = existing_by_id[item_id]
+            elif email and email.lower() in existing_by_email:
+                target_id = existing_by_email[email.lower()]
+            elif not email and label.lower() in existing_by_label_no_email:
+                target_id = existing_by_label_no_email[label.lower()]
+
+            if target_id:
+                self.update_account(target_id, item)
                 updated += 1
             else:
-                self.create_account(item)
+                created = self.create_account(item)
                 imported += 1
+                existing_by_id[created["id"]] = created["id"]
+                if email:
+                    existing_by_email[email.lower()] = created["id"]
+                elif label:
+                    existing_by_label_no_email[label.lower()] = created["id"]
 
         playbooks_restored = 0
         raw_pbs = payload.get("playbooks")

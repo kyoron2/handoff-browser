@@ -1009,6 +1009,34 @@ def test_security_hardening_regressions() -> None:
         assert (tmp_path / "iso_data" / "vault.db").exists()
 
 
+def test_optional_email_and_portable_roundtrip() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        store = VaultStore(db_path=tmp_path / "vault.db")
+        acc1 = store.create_account({"label": "b站", "email": "", "tags": ["娱乐"]})
+        assert acc1["label"] == "b站"
+        assert acc1["email"] == ""
+
+        acc2 = store.create_account({"label": "抖音", "email": "old@gmail.com"})
+        acc2_updated = store.update_account(acc2["id"], {"email": ""})
+        assert acc2_updated["email"] == ""
+        assert acc2_updated["label"] == "抖音"
+
+        blob = store.export_portable("pass123456")
+        store2 = VaultStore(db_path=tmp_path / "vault2.db")
+        res1 = store2.import_portable(blob, "pass123456")
+        assert res1["imported"] == 2
+        labels = sorted(a["label"] for a in store2.list_accounts())
+        assert labels == ["b站", "抖音"]
+        assert all(a["email"] == "" for a in store2.list_accounts())
+
+        # Re-importing the same backup updates instead of duplicating no-email accounts
+        res2 = store2.import_portable(blob, "pass123456")
+        assert res2["imported"] == 0
+        assert res2["updated"] == 2
+        assert len(store2.list_accounts()) == 2
+
+
 _ALL_TESTS = (
     test_dpapi_and_portable,
     test_totp,
@@ -1023,6 +1051,7 @@ _ALL_TESTS = (
     test_multiport_flclash_and_cloud_folder_sync,
     test_pinned_tags_migration_pin_endpoint_and_portable,
     test_security_hardening_regressions,
+    test_optional_email_and_portable_roundtrip,
 )
 
 

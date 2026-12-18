@@ -320,7 +320,10 @@ export function openAccountDrawer(acc, options = {}) {
   const isCreate = !acc;
 
   $('drawerTitle').textContent = isCreate ? t('drawer.create_title') : acc.label;
-  $('drawerSubtitle').textContent = isCreate ? t('drawer.create_sub') : acc.email;
+  const subText = isCreate ? t('drawer.create_sub') : (acc.email || '').trim();
+  const subEl = $('drawerSubtitle');
+  subEl.textContent = subText;
+  subEl.style.display = subText ? '' : 'none';
   $('drawerAvatar').textContent = acc ? initialOf(acc.label, acc.email, 'H') : '+';
   $('drawerAvatar').style.background = acc ? (acc.color || '#2563eb') : '#2563eb';
 
@@ -372,9 +375,9 @@ export async function saveDrawerAccount() {
   if (!id || backup !== '') payload.backup_codes = backup;
   if (!id || extra !== '') payload.extra_keys = extra;
 
-  if (!payload.email) {
+  if (!payload.label && !payload.email) {
     switchDrawerTab('basic');
-    $('accEmail').focus();
+    $('accLabel').focus();
     toast(t('drawer.need_email'), 'error');
     return;
   }

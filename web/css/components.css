@@ -262,6 +262,7 @@
 .card-identity {
   min-width: 0;
   flex: 1;
+  align-self: center;
 }
 
 .card-name-row {

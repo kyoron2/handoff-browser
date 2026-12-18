@@ -578,7 +578,7 @@ def make_handler(
                         {
                             "id": profile_id,
                             "label": label,
-                            "email": email or f"{label} (已通过官方登录)",
+                            "email": email,
                             "tier": body.get("tier") or ("hot" if len(store.list_accounts()) == 0 else "cold"),
                             "browser": body.get("browser") or store.get_settings().get("default_browser", "edge"),
                             "proxy_url": (body.get("proxy_url") or "").strip(),
