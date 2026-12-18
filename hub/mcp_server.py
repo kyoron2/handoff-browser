@@ -566,10 +566,16 @@ def _mcp_client_config_path(client: str, home_dir: Path | None = None, appdata_d
     else:
         appdata = home / ".config"
 
+    agy_config_dir = home / ".gemini" / "config"
+    agy_mcp_path = (
+        agy_config_dir / "mcp_config.json"
+        if (agy_config_dir.is_dir() or (agy_config_dir / "mcp_config.json").is_file())
+        else (home / ".gemini" / "antigravity" / "mcp_config.json")
+    )
     mapping: dict[str, tuple[Path, str]] = {
         "claude_code": (home / ".claude.json", "mcpServers"),
         "cursor_json": (home / ".cursor" / "mcp.json", "mcpServers"),
-        "antigravity_json": (home / ".gemini" / "antigravity" / "mcp_config.json", "mcpServers"),
+        "antigravity_json": (agy_mcp_path, "mcpServers"),
         "codex_toml": (home / ".codex" / "config.toml", "codex_toml"),
         "opencode_json": (home / ".config" / "opencode" / "opencode.json", "opencode"),
         "gemini_cli_json": (home / ".gemini" / "settings.json", "mcpServers"),

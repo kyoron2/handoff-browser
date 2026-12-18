@@ -1799,6 +1799,20 @@ class TestOnboardingAndUsabilityFixes(unittest.TestCase):
             self.assertEqual(cx_parsed["mcp_servers"]["handoff"]["command"], "C:\\Handoff\\handoff-cli.exe")
             self.assertIn("# keep comment", codex_path.read_text(encoding="utf-8"))
 
+            # Verify Antigravity prefers ~/.gemini/config/mcp_config.json when ~/.gemini/config exists
+            agy_cfg_dir = home / ".gemini" / "config"
+            agy_cfg_dir.mkdir(parents=True, exist_ok=True)
+            res_agy = install_mcp_config_for_client(
+                "antigravity_json",
+                ghub_cmd="C:\\Handoff\\handoff-cli.exe",
+                home_dir=home,
+                appdata_dir=appdata,
+            )
+            self.assertTrue(res_agy["ok"])
+            self.assertEqual(Path(res_agy["path"]), (agy_cfg_dir / "mcp_config.json").resolve())
+            agy_data = json.loads((agy_cfg_dir / "mcp_config.json").read_text(encoding="utf-8"))
+            self.assertEqual(agy_data["mcpServers"]["handoff"]["command"], "C:\\Handoff\\handoff-cli.exe")
+
             res_vs = install_mcp_config_for_client(
                 "vscode_json",
                 ghub_cmd="C:\\Handoff\\handoff-cli.exe",
