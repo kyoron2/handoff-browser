@@ -149,84 +149,9 @@
       </div>
       <div class="probe-result" id="flclashProbeResult"></div>
     </div>
-
-    <details class="settings-details" id="flclashRulesDetails">
-      <summary data-i18n="settings.flclash_summary">高级：FlClash / Mihomo 规则（可选）</summary>
-      <div class="settings-details-body">
-        <p style="margin:0 0 14px;font-size:12.5px;color:var(--text-secondary)" data-i18n-html="settings.flclash_desc_html">
-          如果你用 FlClash / Mihomo，可以在这里生成固定节点脚本，或给每个账号分配独立出口端口（详见 <a href="https://github.com/kyoron2/handoff-browser/blob/main/docs/advanced_flclash.md" target="_blank" rel="noopener noreferrer">在线 FlClash 高级配置文档</a>）。
-        </p>
-
-        <div class="mode-switcher" role="tablist">
-          <button class="mode-btn active" data-flclash-mode="single" type="button" data-i18n="settings.flclash_single">所有账号共用一个节点</button>
-          <button class="mode-btn" data-flclash-mode="multi" type="button" data-i18n="settings.flclash_multi">每个账号独立出口</button>
-        </div>
-
-        <div id="flclashSinglePane">
-          <div class="form-grid">
-            <label class="field">
-              <span class="field-label" data-i18n="settings.flclash_group">代理组名称</span>
-              <input class="input" id="setGroup" placeholder="Google-固定节点" />
-            </label>
-            <label class="field">
-              <span class="field-label" data-i18n="settings.flclash_node">首选节点关键词</span>
-              <input class="input" id="setNode" data-i18n-placeholder="settings.flclash_node_ph" placeholder="例如：美国-01 或 新加坡" />
-            </label>
-          </div>
-          <div style="margin-bottom:14px">
-            <button class="btn btn-sm btn-primary" id="saveFlclashRulesBtn" type="button" data-i18n="settings.flclash_save_refresh">保存并刷新规则</button>
-          </div>
-
-          <div class="code-window" style="margin-bottom:12px">
-            <div class="code-toolbar">
-              <span class="code-lang">override.js</span>
-              <button class="code-copy-btn" id="copyJsBtn" type="button" data-i18n-title="settings.copy_js" data-i18n-aria="settings.copy_js" title="复制 JS 脚本" aria-label="复制 JS 脚本"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button>
-            </div>
-            <pre id="flclashJsPre"></pre>
-          </div>
-
-          <div class="code-window">
-            <div class="code-toolbar">
-              <span class="code-lang">rules.yaml</span>
-              <button class="code-copy-btn" id="copyYamlBtn" type="button" data-i18n-title="settings.copy_yaml" data-i18n-aria="settings.copy_yaml" title="复制 YAML" aria-label="复制 YAML"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button>
-            </div>
-            <pre id="flclashYamlPre"></pre>
-          </div>
-        </div>
-
-        <div id="flclashMultiPane" style="display:none">
-          <div class="form-grid" style="max-width:420px;margin-bottom:12px">
-            <label class="field">
-              <span class="field-label" data-i18n-html="settings.multi_base_html">起始端口 <span class="field-hint">（账号从这个端口 +1 开始依次分配）</span></span>
-              <input class="input" id="multiBasePort" type="number" min="1024" max="60000" value="17890" />
-            </label>
-          </div>
-          <div style="margin-bottom:12px">
-            <button class="btn btn-primary btn-sm" id="assignMultiPortsBtn" type="button" data-i18n="settings.multi_assign_btn">为所有账号分配独立端口</button>
-          </div>
-          <div class="assignment-list" id="flclashAssignmentsList" style="margin-bottom:14px"></div>
-
-          <div class="code-window" style="margin-bottom:12px">
-            <div class="code-toolbar">
-              <span class="code-lang">multiport_override.js</span>
-              <button class="code-copy-btn" id="copyMultiJsBtn" type="button" data-i18n-title="settings.copy_multi_js" data-i18n-aria="settings.copy_multi_js" title="复制多口 JS" aria-label="复制多口 JS"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button>
-            </div>
-            <pre id="flclashMultiJsPre"></pre>
-          </div>
-
-          <div class="code-window">
-            <div class="code-toolbar">
-              <span class="code-lang">multiport_rules.yaml</span>
-              <button class="code-copy-btn" id="copyMultiYamlBtn" type="button" data-i18n-title="settings.copy_multi_yaml" data-i18n-aria="settings.copy_multi_yaml" title="复制多口 YAML" aria-label="复制多口 YAML"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button>
-            </div>
-            <pre id="flclashMultiYamlPre"></pre>
-          </div>
-        </div>
-      </div>
-    </details>
   </div>
 
-  <!-- Pane: Backup & Sync -->
+  <!-- Pane: Backup -->
   <div class="settings-pane" data-settings-pane="backup" hidden>
     <div class="panel-card">
       <div class="panel-head">
@@ -252,42 +177,6 @@
           <span data-i18n="settings.import_btn">从备份恢复</span>
         </button>
         <input id="importFile" type="file" accept=".ghub,.json" style="display:none" />
-      </div>
-    </div>
-
-    <div class="panel-card">
-      <div class="panel-head">
-        <div>
-          <h3 data-i18n="settings.cloud_summary">同步到云盘文件夹</h3>
-          <p data-i18n="settings.cloud_desc">选一个 OneDrive / 坚果云 / iCloud 的本地文件夹，Handoff 会把加密备份放在那里，多台电脑都能用。</p>
-        </div>
-        <span class="pill-tag" id="syncCloudPill" data-i18n="settings.cloud_unconfigured">未配置</span>
-      </div>
-      <div class="sync-meta-line" id="syncLastAtText" style="margin-bottom:12px" data-i18n="settings.cloud_last_never">上次备份：尚未同步</div>
-      <div class="form-grid">
-        <label class="field">
-          <span class="field-label" data-i18n="settings.cloud_folder">云盘文件夹路径</span>
-          <div style="display:flex;gap:8px;align-items:center">
-            <input class="input" id="syncFolderInput" style="flex:1" data-i18n-placeholder="settings.cloud_folder_ph" placeholder="例如：C:\Users\你\OneDrive\Handoff" />
-            <button class="btn" id="pickSyncFolderBtn" type="button">选择文件夹</button>
-          </div>
-        </label>
-        <label class="field">
-          <span class="field-label" data-i18n-html="settings.cloud_pass_html">备份密码 <span class="field-hint">（至少 6 位，每台电脑要一致）</span></span>
-          <input class="input" id="syncPassInput" type="password" data-i18n-placeholder="settings.backup_pass_ph" placeholder="输入备份密码" autocomplete="new-password" />
-        </label>
-      </div>
-      <div class="setting-row" style="padding-top:4px">
-        <div class="setting-info">
-          <h4 data-i18n="settings.cloud_auto_title">账号有变动时自动更新备份</h4>
-          <p data-i18n="settings.cloud_auto_desc">新增、修改或删除账号后，自动更新文件夹里的加密备份。</p>
-        </div>
-        <button class="switch" id="syncAutoSwitch" type="button" role="switch" aria-checked="false" data-i18n-aria="settings.cloud_auto_title" aria-label="账号有变动时自动更新备份"></button>
-      </div>
-      <div class="router-actions" style="margin-top:12px">
-        <button class="btn btn-primary btn-sm" id="syncSaveConfigBtn" type="button" data-i18n="settings.cloud_save">保存</button>
-        <button class="btn btn-sm" id="syncPushBtn" type="button" data-i18n="settings.cloud_push">立即备份</button>
-        <button class="btn btn-sm" id="syncPullBtn" type="button" data-i18n="settings.cloud_pull">从文件夹恢复</button>
       </div>
     </div>
   </div>

@@ -18,8 +18,8 @@ export const CACHED_SETTING_FIELDS = ['flclash_host', 'flclash_port', 'default_b
 
 // Form fields the 5s poll must not overwrite while they hold unsaved edits.
 export const DIRTY_TRACKED_FIELDS = [
-  'setHost', 'setPort', 'setGroup', 'setNode', 'setClipSec',
-  'setRouterFallback', 'setRouterPatterns', 'syncFolderInput', 'setDataDirInput',
+  'setHost', 'setPort', 'setClipSec',
+  'setRouterFallback', 'setRouterPatterns', 'setDataDirInput',
 ];
 
 export const store = {

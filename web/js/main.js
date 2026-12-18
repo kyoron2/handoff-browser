@@ -58,10 +58,6 @@ import {
   testRouterPopup,
 } from './views/router.js';
 import {
-  switchFlclashMode,
-  renderFlclashAssignments,
-  loadFlclashRules,
-  assignFlclashMultiPorts,
   saveFlclashSettings,
   probeExitIp,
   saveSetting,
@@ -70,14 +66,10 @@ import {
   openQuickPanel,
   closeQuickPanel,
   isQuickPanelOpen,
-  saveSyncConfig,
-  pushCloudSync,
-  pullCloudSync,
   syncAutostartSwitches,
   toggleAutostart,
   exportVault,
   importVault,
-  pickSyncFolder,
   detectLocalProxyToForm,
   pickDataDir,
   applyDataDir,
@@ -204,27 +196,6 @@ function applyDynamicStateTexts() {
     routerPill.textContent = routerReg ? t('router.status_registered') : t('router.status_unregistered');
     routerPill.className = `pill-tag ${routerReg ? 'running' : ''}`;
   }
-
-  const syncConfigured = Boolean(store.state.sync_configured);
-  const syncPill = $('syncCloudPill');
-  if (syncPill) {
-    syncPill.textContent = syncConfigured ? t('settings.cloud_configured') : t('settings.cloud_unconfigured');
-    syncPill.className = `pill-tag ${syncConfigured ? 'running' : ''}`;
-  }
-  const syncLastEl = $('syncLastAtText');
-  if (syncLastEl) {
-    const ts = Number(store.state.sync_last_at || 0);
-    const locale = I18n.getLang() === 'en' ? 'en-US' : 'zh-CN';
-    syncLastEl.textContent = ts > 0
-      ? t('settings.cloud_last_at', { time: new Date(ts * 1000).toLocaleString(locale) })
-      : t('settings.cloud_last_never');
-  }
-  const syncPassEl = $('syncPassInput');
-  if (syncPassEl) {
-    syncPassEl.placeholder = store.state.sync_has_passphrase
-      ? t('settings.cloud_pass_saved_ph')
-      : t('settings.backup_pass_ph');
-  }
 }
 
 function rerenderForLanguage() {
@@ -243,7 +214,6 @@ function rerenderForLanguage() {
   renderAgentSetupState();
   renderTryPrompt();
   renderAgentActiveCdp();
-  renderFlclashAssignments(store.flclashRules.assignments || []);
 
   // Re-render open drawer / modals if visible
   if ($('accountDrawer').classList.contains('open')) {
@@ -293,9 +263,6 @@ function switchView(name) {
     renderAgentSetupState();
     renderTryPrompt();
     renderAgentActiveCdp();
-  }
-  if (name === 'settings' && !store.flclashRulesLoaded) {
-    loadFlclashRules();
   }
 }
 
@@ -361,7 +328,7 @@ function bindEvents() {
       switchView('settings');
       const tabBtn = document.querySelector('[data-settings-tab="backup"]');
       if (tabBtn) tabBtn.click();
-      const el = $('vaultPass') || $('syncFolderInput');
+      const el = $('vaultPass');
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
@@ -572,30 +539,10 @@ function bindEvents() {
     if (stopBtn) return stopAccount(stopBtn.dataset.agentStop, stopBtn);
   });
 
-  // Network / Proxy (FlClash) controls inside Settings
-  document.querySelectorAll('[data-flclash-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => switchFlclashMode(btn.dataset.flclashMode));
-  });
-  $('flclashRulesDetails').addEventListener('toggle', (e) => {
-    if (e.currentTarget.open && !store.flclashRulesLoaded) loadFlclashRules();
-  });
-  $('assignMultiPortsBtn').addEventListener('click', (e) => assignFlclashMultiPorts(e.currentTarget));
-  $('copyMultiJsBtn').addEventListener('click', (e) => {
-    copyPlainText(store.flclashRules.multiport_js, t('toast.copied_multi_js'), e.currentTarget);
-  });
-  $('copyMultiYamlBtn').addEventListener('click', (e) => {
-    copyPlainText(store.flclashRules.multiport_yaml, t('toast.copied_multi_yaml'), e.currentTarget);
-  });
+  // Network / Proxy controls inside Settings
   $('sidebarProbeBtn').addEventListener('click', probeExitIp);
   $('flclashProbeBtn').addEventListener('click', probeExitIp);
   $('saveFlclashBtn').addEventListener('click', saveFlclashSettings);
-  $('saveFlclashRulesBtn').addEventListener('click', saveFlclashSettings);
-  $('copyJsBtn').addEventListener('click', (e) => {
-    copyPlainText(store.flclashRules.js, t('toast.copied_js'), e.currentTarget);
-  });
-  $('copyYamlBtn').addEventListener('click', (e) => {
-    copyPlainText(store.flclashRules.yaml, t('toast.copied_yaml'), e.currentTarget);
-  });
 
   // Backup & General Settings controls
   $('exportVaultBtn').addEventListener('click', exportVault);
@@ -607,10 +554,6 @@ function bindEvents() {
     $('importFile').click();
   });
   $('importFile').addEventListener('change', importVault);
-  const pickSyncBtn = $('pickSyncFolderBtn');
-  if (pickSyncBtn) {
-    pickSyncBtn.addEventListener('click', (e) => pickSyncFolder(e.currentTarget));
-  }
   const detectProxyBtn = $('detectProxyBtn');
   if (detectProxyBtn) {
     detectProxyBtn.addEventListener('click', (e) => detectLocalProxyToForm(e.currentTarget));
@@ -680,18 +623,6 @@ function bindEvents() {
     if (e.target.closest('#quickSettingsPanel') || e.target.closest('#quickSettingsBtn')) return;
     closeQuickPanel();
   });
-
-  // Cloud Folder Auto-Sync controls
-  $('syncAutoSwitch').addEventListener('click', () => {
-    store.syncAutoLocal = !store.syncAutoLocal;
-    store.syncAutoDirty = true;
-    const sw = $('syncAutoSwitch');
-    sw.classList.toggle('on', store.syncAutoLocal);
-    sw.setAttribute('aria-checked', String(store.syncAutoLocal));
-  });
-  $('syncSaveConfigBtn').addEventListener('click', (e) => saveSyncConfig(e.currentTarget));
-  $('syncPushBtn').addEventListener('click', (e) => pushCloudSync(e.currentTarget));
-  $('syncPullBtn').addEventListener('click', (e) => pullCloudSync(e.currentTarget));
 
   // OAuth Default Browser Router controls
   $('routerRegisterBtn').addEventListener('click', (e) => registerRouter(e.currentTarget));

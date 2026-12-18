@@ -74,19 +74,16 @@ export async function assignFlclashMultiPorts(btn) {
 }
 
 export async function saveFlclashSettings() {
-  const snap = snapshotFields(['setHost', 'setPort', 'setGroup', 'setNode']);
+  const snap = snapshotFields(['setHost', 'setPort']);
   try {
     await api('/api/settings', {
       method: 'POST',
       body: JSON.stringify({
         flclash_host: $('setHost').value.trim(),
         flclash_port: $('setPort').value.trim(),
-        flclash_group_name: $('setGroup').value.trim(),
-        flclash_node_name: $('setNode').value.trim(),
       }),
     });
     clearDirty(snap);
-    await loadFlclashRules();
     await refreshState();
     toast(t('toast.proxy_saved'), 'success');
   } catch (e) {
@@ -162,7 +159,6 @@ export function switchSettingsTab(tab) {
   document.querySelectorAll('[data-settings-pane]').forEach((pane) => {
     pane.hidden = pane.dataset.settingsPane !== tab;
   });
-  if (tab === 'network' && !store.flclashRulesLoaded) loadFlclashRules();
 }
 
 /* Quick settings flyout (sidebar footer) */

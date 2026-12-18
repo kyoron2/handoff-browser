@@ -208,7 +208,7 @@ export function renderAccounts() {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
             <span>${esc(t('topbar.official_login'))}</span>
           </button>
-          <button class="btn" type="button" data-action="goto-restore">从 .ghub 备份恢复 / 云盘同步</button>
+          <button class="btn" type="button" data-action="goto-restore">从 .ghub 备份恢复</button>
           <button class="btn btn-ghost" type="button" data-action="manual-add">${esc(t('topbar.manual_add'))}</button>
         </div>
       </div>`;
