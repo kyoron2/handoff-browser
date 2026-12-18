@@ -1765,6 +1765,40 @@ class TestOnboardingAndUsabilityFixes(unittest.TestCase):
             self.assertEqual(merged["mcp"]["handoff"]["type"], "local")
             self.assertEqual(merged["mcp"]["handoff"]["command"], ["C:\\Handoff\\handoff-cli.exe", "mcp-server"])
 
+            # Verify Claude Code (~/.claude.json) and Codex (~/.codex/config.toml) one-click install + backup
+            claude_path = home / ".claude.json"
+            claude_path.write_text(json.dumps({"numStartups": 3}), encoding="utf-8")
+            res_cc = install_mcp_config_for_client(
+                "claude_code",
+                ghub_cmd="C:\\Handoff\\handoff-cli.exe",
+                home_dir=home,
+                appdata_dir=appdata,
+            )
+            self.assertTrue(res_cc["ok"])
+            self.assertTrue(res_cc["skill_installed"])
+            cc_data = json.loads(claude_path.read_text(encoding="utf-8"))
+            self.assertEqual(cc_data["numStartups"], 3)
+            self.assertEqual(cc_data["mcpServers"]["handoff"]["command"], "C:\\Handoff\\handoff-cli.exe")
+
+            codex_path = home / ".codex" / "config.toml"
+            codex_path.parent.mkdir(parents=True, exist_ok=True)
+            codex_path.write_text('# keep comment\nmodel = "o3"\n\n[mcp_servers.other]\ncommand = "foo"\n', encoding="utf-8")
+            res_cx = install_mcp_config_for_client(
+                "codex_toml",
+                ghub_cmd="C:\\Handoff\\handoff-cli.exe",
+                home_dir=home,
+                appdata_dir=appdata,
+            )
+            self.assertTrue(res_cx["ok"])
+            self.assertTrue(res_cx["skill_installed"])
+            self.assertTrue(Path(res_cx["backup_path"]).is_file())
+            import tomllib
+            cx_parsed = tomllib.loads(codex_path.read_text(encoding="utf-8"))
+            self.assertEqual(cx_parsed["model"], "o3")
+            self.assertEqual(cx_parsed["mcp_servers"]["other"]["command"], "foo")
+            self.assertEqual(cx_parsed["mcp_servers"]["handoff"]["command"], "C:\\Handoff\\handoff-cli.exe")
+            self.assertIn("# keep comment", codex_path.read_text(encoding="utf-8"))
+
             res_vs = install_mcp_config_for_client(
                 "vscode_json",
                 ghub_cmd="C:\\Handoff\\handoff-cli.exe",

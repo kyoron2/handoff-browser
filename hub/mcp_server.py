@@ -543,8 +543,10 @@ def build_unified_mcp_snippets(ghub_cmd: str | None = None) -> dict[str, Any]:
             "local_skill_file": str(local_skill_file),
         },
         "auto_install_clients": [
+            "claude_code",
             "cursor_json",
             "antigravity_json",
+            "codex_toml",
             "opencode_json",
             "gemini_cli_json",
             "vscode_json",
@@ -565,8 +567,10 @@ def _mcp_client_config_path(client: str, home_dir: Path | None = None, appdata_d
         appdata = home / ".config"
 
     mapping: dict[str, tuple[Path, str]] = {
+        "claude_code": (home / ".claude.json", "mcpServers"),
         "cursor_json": (home / ".cursor" / "mcp.json", "mcpServers"),
         "antigravity_json": (home / ".gemini" / "antigravity" / "mcp_config.json", "mcpServers"),
+        "codex_toml": (home / ".codex" / "config.toml", "codex_toml"),
         "opencode_json": (home / ".config" / "opencode" / "opencode.json", "opencode"),
         "gemini_cli_json": (home / ".gemini" / "settings.json", "mcpServers"),
         "vscode_json": (appdata / "Code" / "User" / "mcp.json", "vscode"),
@@ -595,47 +599,81 @@ def install_mcp_config_for_client(
     cmd = _resolve_ghub_command(ghub_cmd)
     args = ["mcp-server"]
 
-    existing: dict[str, Any] = {}
     backup_path = ""
-    if target_path.is_file():
-        raw = target_path.read_text(encoding="utf-8-sig")
-        if raw.strip():
-            try:
-                parsed = json.loads(raw)
-                if not isinstance(parsed, dict):
-                    raise ValueError(f"目标配置文件不是合法 JSON 对象：{target_path}")
-                existing = parsed
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"现有配置文件 JSON 语法有误，已取消自动写入以免覆盖：{exc}") from exc
-        bak = target_path.with_name(f"{target_path.name}.handoff.bak")
-        shutil.copy2(target_path, bak)
-        backup_path = str(bak)
+    if kind == "codex_toml":
+        import tomllib
 
-    if kind == "opencode":
-        if "$schema" not in existing:
-            existing["$schema"] = "https://opencode.ai/config.json"
-        mcp_map = existing.get("mcp")
-        if not isinstance(mcp_map, dict):
-            mcp_map = {}
-        mcp_map["handoff"] = {"type": "local", "command": [cmd, *args], "enabled": True}
-        existing["mcp"] = mcp_map
-    elif kind == "vscode":
-        srv_map = existing.get("servers")
-        if not isinstance(srv_map, dict):
-            srv_map = {}
-        srv_map["handoff"] = {"type": "stdio", "command": cmd, "args": args}
-        existing["servers"] = srv_map
+        raw = ""
+        if target_path.is_file():
+            raw = target_path.read_text(encoding="utf-8-sig")
+            if raw.strip():
+                try:
+                    tomllib.loads(raw)
+                except Exception as exc:
+                    raise ValueError(f"现有 Codex config.toml 语法有误，已取消自动写入以免覆盖：{exc}") from exc
+            bak = target_path.with_name(f"{target_path.name}.handoff.bak")
+            shutil.copy2(target_path, bak)
+            backup_path = str(bak)
+
+        toml_cmd = cmd.replace("\\", "\\\\").replace('"', '\\"')
+        section_block = (
+            "[mcp_servers.handoff]\n"
+            f'command = "{toml_cmd}"\n'
+            'args = ["mcp-server"]\n'
+        )
+        sec_re = re.compile(r"(?ms)^\[mcp_servers\.handoff\]\s*\r?\n.*?(?=^\[|\Z)")
+        if sec_re.search(raw):
+            new_raw = sec_re.sub(section_block + "\n", raw, count=1)
+        else:
+            prefix = raw.rstrip()
+            new_raw = (prefix + "\n\n" + section_block) if prefix else section_block
+        # Verify resulting TOML is strictly valid before writing
+        tomllib.loads(new_raw)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
+        tmp_path.write_text(new_raw, encoding="utf-8")
+        os.replace(tmp_path, target_path)
     else:
-        srv_map = existing.get("mcpServers")
-        if not isinstance(srv_map, dict):
-            srv_map = {}
-        srv_map["handoff"] = {"command": cmd, "args": args}
-        existing["mcpServers"] = srv_map
+        existing: dict[str, Any] = {}
+        if target_path.is_file():
+            raw = target_path.read_text(encoding="utf-8-sig")
+            if raw.strip():
+                try:
+                    parsed = json.loads(raw)
+                    if not isinstance(parsed, dict):
+                        raise ValueError(f"目标配置文件不是合法 JSON 对象：{target_path}")
+                    existing = parsed
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"现有配置文件 JSON 语法有误，已取消自动写入以免覆盖：{exc}") from exc
+            bak = target_path.with_name(f"{target_path.name}.handoff.bak")
+            shutil.copy2(target_path, bak)
+            backup_path = str(bak)
 
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
-    tmp_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp_path, target_path)
+        if kind == "opencode":
+            if "$schema" not in existing:
+                existing["$schema"] = "https://opencode.ai/config.json"
+            mcp_map = existing.get("mcp")
+            if not isinstance(mcp_map, dict):
+                mcp_map = {}
+            mcp_map["handoff"] = {"type": "local", "command": [cmd, *args], "enabled": True}
+            existing["mcp"] = mcp_map
+        elif kind == "vscode":
+            srv_map = existing.get("servers")
+            if not isinstance(srv_map, dict):
+                srv_map = {}
+            srv_map["handoff"] = {"type": "stdio", "command": cmd, "args": args}
+            existing["servers"] = srv_map
+        else:
+            srv_map = existing.get("mcpServers")
+            if not isinstance(srv_map, dict):
+                srv_map = {}
+            srv_map["handoff"] = {"command": cmd, "args": args}
+            existing["mcpServers"] = srv_map
+
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
+        tmp_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, target_path)
 
     skill_installed = False
     skill_paths: list[str] = []
