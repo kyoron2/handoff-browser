@@ -12,7 +12,6 @@ import time
 from typing import Any
 
 from hub.flclash import generate_flclash_override_js, generate_flclash_yaml_rules
-from hub.importer import clone_local_profile, scan_local_browser_profiles
 from hub.launcher import BrowserLauncher, build_agent_snippets
 from hub.mcp_server import redact_proxy_url
 from hub.router import (
@@ -231,62 +230,8 @@ def _cmd_proxy(args: argparse.Namespace, store: VaultStore, _launcher: BrowserLa
     return 0
 
 
-def _cmd_import(args: argparse.Namespace, store: VaultStore, _launcher: BrowserLauncher) -> int:
-    if args.scan or (not args.browser and not args.profile):
-        data = scan_local_browser_profiles()
-        if args.json:
-            print(json.dumps(data, indent=2, ensure_ascii=False))
-            return 0
-        profiles = data["profiles"]
-        if not profiles:
-            print("No local Edge or Chrome profiles detected.")
-            return 0
-        for bkey in ("edge", "chrome"):
-            binfo = data["browsers"][bkey]
-            if binfo["browser_running"]:
-                print(f"[!] Main {bkey.upper()} is currently running (close it for a few seconds before cloning for clean Cookies copy).")
-        headers = ("BROWSER", "PROFILE", "DISPLAY NAME", "GOOGLE EMAIL", "ACCOUNT", "SIZE(MB)")
-        table = [
-            (
-                p["browser"],
-                p["profile_dir"],
-                p["display_name"],
-                p["google_email"] or "-",
-                p["account_name"] or "-",
-                f"{p['size_mb']:.1f}",
-            )
-            for p in profiles
-        ]
-        widths = [max(len(headers[i]), *(len(str(r[i])) for r in table)) for i in range(len(headers))]
-        fmt = "  ".join(f"{{:<{w}}}" for w in widths)
-        print(fmt.format(*headers))
-        print("  ".join("-" * w for w in widths))
-        for row in table:
-            print(fmt.format(*row))
-        return 0
-
-    if not args.browser or not args.profile:
-        raise SystemExit("Error: specify both --browser (edge|chrome) and --profile (e.g. 'Default'), or use --scan.")
-
-    res = clone_local_profile(
-        browser=args.browser,
-        profile_dir=args.profile,
-        store=store,
-        label=args.label,
-        email=args.email,
-        tier=args.tier,
-        proxy_url=args.proxy,
-    )
-    acc = res["account"]
-    print(f"Cloned {args.browser.upper()} '{args.profile}' -> {acc['label']} ({acc['email']}) [id={acc['id']}, {res['size_mb']} MB]")
-    print(f"Cookies copied: {'yes' if res['cookies_copied'] else 'NO'}")
-    if res["warning"]:
-        print(f"Warning: {res['warning']}")
-    return 0
-
-
 CLI_SUBCOMMANDS = frozenset(
-    {"ls", "login", "up", "down", "cdp", "mcp", "mcp-server", "proxy", "import", "ui", "router"}
+    {"ls", "login", "up", "down", "cdp", "mcp", "mcp-server", "proxy", "ui", "router"}
 )
 
 
@@ -478,17 +423,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_flclash = proxy_sub.add_parser("flclash", help="Generate FlClash / Clash Meta override script or YAML rules")
     p_flclash.add_argument("--format", choices=["js", "yaml"], default="js", help="Rule format")
     p_flclash.set_defaults(func=_cmd_proxy)
-
-    p_import = sub.add_parser("import", help="Scan or non-destructively clone local Edge/Chrome profiles")
-    p_import.add_argument("--scan", action="store_true", help="Scan and list local Edge/Chrome profiles")
-    p_import.add_argument("--json", action="store_true", help="Output scan results as JSON")
-    p_import.add_argument("--browser", choices=["edge", "chrome"], default="", help="Source browser to clone from")
-    p_import.add_argument("--profile", default="", help="Source profile folder name (e.g. 'Default', 'Profile 1')")
-    p_import.add_argument("--label", default="", help="Optional friendly alias for the cloned profile")
-    p_import.add_argument("--email", default="", help="Optional email override")
-    p_import.add_argument("--tier", choices=["hot", "cold"], default="cold", help="Profile tier")
-    p_import.add_argument("--proxy", default="", help="Custom proxy URL or 'direct'")
-    p_import.set_defaults(func=_cmd_import)
 
     p_ui = sub.add_parser("ui", help="Launch the local Web UI & system tray dashboard")
     p_ui.add_argument("--port", type=int, default=18420, help="Localhost port (default: 18420)")

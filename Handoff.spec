@@ -16,7 +16,6 @@ hiddenimports = [
     "hub.cli",
     "hub.dpapi",
     "hub.flclash",
-    "hub.importer",
     "hub.launcher",
     "hub.mcp_proxy",
     "hub.mcp_server",

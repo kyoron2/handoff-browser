@@ -103,11 +103,6 @@ import {
   applyCdpReadyView,
   openCdpModal,
   closeCdpModal,
-  renderImportScanContent,
-  scanLocalProfiles,
-  openImportModal,
-  closeImportModal,
-  cloneLocalProfile,
   openOfficialLoginModal,
   launchOfficialLoginWindow,
   finishOfficialLogin,
@@ -266,9 +261,6 @@ function rerenderForLanguage() {
     $('cdpModalTitle').textContent = t('cdp.title_with_label', { label: acc ? acc.label : store.cdpAccountId });
     applyCdpReadyView(store.cdpData);
   }
-  if ($('importModal').classList.contains('open') && store.lastImportScanData) {
-    renderImportScanContent(store.lastImportScanData);
-  }
 }
 
 function initLanguage() {
@@ -319,7 +311,6 @@ function bindEvents() {
 
   // Primary CTAs (topbar)
   $('topbarOfficialLoginBtn').addEventListener('click', openOfficialLoginModal);
-  $('topbarImportLocalBtn').addEventListener('click', openImportModal);
   $('manualAddBtn').addEventListener('click', () => openAccountDrawer(null, 'create'));
 
   // Search & filter bar
@@ -365,7 +356,6 @@ function bindEvents() {
     }
 
     if (action === 'official-login') return openOfficialLoginModal();
-    if (action === 'import-local') return openImportModal();
     if (action === 'manual-add') return openAccountDrawer(null);
     if (action === 'goto-restore') {
       switchView('settings');
@@ -582,19 +572,6 @@ function bindEvents() {
     if (stopBtn) return stopAccount(stopBtn.dataset.agentStop, stopBtn);
   });
 
-  // Local Edge / Chrome Importer Modal controls
-  $('importCloseXBtn').addEventListener('click', closeImportModal);
-  $('importDoneBtn').addEventListener('click', closeImportModal);
-  $('importRescanBtn').addEventListener('click', scanLocalProfiles);
-  $('importRetryBtn').addEventListener('click', scanLocalProfiles);
-  $('importModal').addEventListener('click', (e) => {
-    if (e.target === $('importModal')) closeImportModal();
-  });
-  $('importContent').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-import-clone]');
-    if (btn) cloneLocalProfile(btn);
-  });
-
   // Network / Proxy (FlClash) controls inside Settings
   document.querySelectorAll('[data-flclash-mode]').forEach((btn) => {
     btn.addEventListener('click', () => switchFlclashMode(btn.dataset.flclashMode));
@@ -761,8 +738,6 @@ function bindEvents() {
       renderAccounts();
     } else if ($('accountDrawer').classList.contains('open')) {
       closeDrawer();
-    } else if ($('importModal').classList.contains('open')) {
-      closeImportModal();
     } else if ($('cdpModal').classList.contains('open')) {
       closeCdpModal();
     } else if ($('officialLoginModal').classList.contains('open')) {

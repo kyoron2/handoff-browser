@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import hub.cli as cli_mod
-import hub.importer as importer_mod
 import hub.launcher as launcher_mod
 import hub.router as router_mod
 import hub.server as server_mod
@@ -429,112 +428,6 @@ def test_cdp_snippets_and_endpoint_and_cli() -> None:
                 rc2 = cli_mod.main(["ls", "--json"])
             assert rc2 == 0
             assert json.loads(buf2.getvalue()) == []
-
-
-def test_local_profile_scanner_and_cloner() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_path = Path(tmp)
-        fake_edge = tmp_path / "EdgeUserData"
-        fake_chrome = tmp_path / "ChromeUserData"
-        fake_profiles = tmp_path / "hub_profiles"
-        fake_profiles.mkdir()
-
-        # Build realistic Edge Default + Profile 1
-        edge_def = fake_edge / "Default"
-        (edge_def / "Network").mkdir(parents=True)
-        (edge_def / "Cache").mkdir(parents=True)
-        (edge_def / "GPUCache").mkdir(parents=True)
-        (edge_def / "Service Worker" / "CacheStorage").mkdir(parents=True)
-
-        (fake_edge / "Local State").write_text(
-            json.dumps(
-                {
-                    "os_crypt": {"encrypted_key": "DPAPI_TEST_KEY"},
-                    "profile": {
-                        "info_cache": {
-                            "Default": {"name": "主工作配置", "user_name": "edge_user@outlook.com"},
-                        }
-                    },
-                }
-            ),
-            encoding="utf-8",
-        )
-        (edge_def / "Preferences").write_text(
-            json.dumps({"account_info": [{"email": "main.google@gmail.com"}]}),
-            encoding="utf-8",
-        )
-        (edge_def / "Network" / "Cookies").write_bytes(b"SQLite format 3\x00" + b"A" * 1024)
-        (edge_def / "Cache" / "big_cache.bin").write_bytes(b"X" * 4096)
-        (edge_def / "GPUCache" / "shader.bin").write_bytes(b"Y" * 2048)
-        (edge_def / "Service Worker" / "CacheStorage" / "sw.bin").write_bytes(b"Z" * 1024)
-        (edge_def / "LOCK").write_text("locked", encoding="utf-8")
-        (edge_def / "SingletonLock").write_text("singleton", encoding="utf-8")
-        (edge_def / "Login Data").write_bytes(b"SENSITIVE_PASSWORDS")
-        (edge_def / "Login Data For Account").write_bytes(b"SENSITIVE_ACCOUNT_PW")
-        (edge_def / "Web Data").write_bytes(b"SENSITIVE_CARDS")
-        (edge_def / "Account Web Data").write_bytes(b"SENSITIVE_ACCOUNT_AUTOFILL")
-        (edge_def / "Account Web Data-journal").write_bytes(b"SENSITIVE_ACCOUNT_JOURNAL")
-
-        fake_dirs = {"edge": fake_edge, "chrome": fake_chrome}
-        scanned = importer_mod.scan_local_browser_profiles(user_data_dirs=fake_dirs, check_running=False)
-        assert scanned["browsers"]["edge"]["installed"] is True
-        assert scanned["browsers"]["chrome"]["installed"] is False
-        assert len(scanned["profiles"]) == 1
-        p0 = scanned["profiles"][0]
-        assert p0["browser"] == "edge"
-        assert p0["profile_dir"] == "Default"
-        assert p0["display_name"] == "主工作配置"
-        assert p0["google_email"] == "main.google@gmail.com"
-        assert p0["has_cookies"] is True
-
-        # Clone into isolated Hub profiles dir
-        orig_store_profiles = store_mod.PROFILES_DIR
-        store_mod.PROFILES_DIR = fake_profiles
-        try:
-            store = VaultStore(db_path=tmp_path / "vault.db")
-            res = importer_mod.clone_local_profile(
-                browser="edge",
-                profile_dir="Default",
-                store=store,
-                label="克隆主号",
-                user_data_dirs=fake_dirs,
-            )
-            assert res["ok"] is True
-            assert res["cookies_copied"] is True
-            assert res["warning"] == ""
-            acc = res["account"]
-            assert acc["label"] == "克隆主号"
-            assert acc["email"] == "main.google@gmail.com"
-            assert acc["browser"] == "edge"
-
-            dst_root = fake_profiles / acc["id"]
-            assert (dst_root / "Local State").exists()
-            assert (dst_root / "Default" / "Network" / "Cookies").exists()
-            assert not (dst_root / "Default" / "Cache").exists()
-            assert not (dst_root / "Default" / "GPUCache").exists()
-            assert not (dst_root / "Default" / "Service Worker" / "CacheStorage").exists()
-            assert not (dst_root / "Default" / "LOCK").exists()
-            assert not (dst_root / "Default" / "SingletonLock").exists()
-            assert not (dst_root / "Default" / "Login Data").exists()
-            assert not (dst_root / "Default" / "Login Data For Account").exists()
-            assert not (dst_root / "Default" / "Web Data").exists()
-            assert not (dst_root / "Default" / "Account Web Data").exists()
-            assert not (dst_root / "Default" / "Account Web Data-journal").exists()
-
-            # Path traversal must raise ValueError
-            try:
-                importer_mod.clone_local_profile("edge", "../etc", store, user_data_dirs=fake_dirs)
-                raise AssertionError("Expected ValueError on traversal profile_dir")
-            except ValueError:
-                pass
-        finally:
-            store_mod.PROFILES_DIR = orig_store_profiles
-
-    # CLI import parser check
-    parser = cli_mod.build_parser()
-    assert parser.parse_args(["import", "--scan"]).scan is True
-    p_args = parser.parse_args(["import", "--browser", "edge", "--profile", "Default", "--label", "Work"])
-    assert p_args.browser == "edge" and p_args.profile == "Default" and p_args.label == "Work"
 
 
 def test_oauth_router_matching_state_and_cli() -> None:
@@ -1045,7 +938,6 @@ _ALL_TESTS = (
     test_static_asset_serving_and_traversal,
     test_official_login_detect_finish_and_cancel,
     test_cdp_snippets_and_endpoint_and_cli,
-    test_local_profile_scanner_and_cloner,
     test_oauth_router_matching_state_and_cli,
     test_native_webview_and_window_show_endpoint,
     test_multiport_flclash_and_cloud_folder_sync,

@@ -87,9 +87,6 @@ export const store = {
   cdpActiveTab: 'claude_code',
   cdpModalCache: {},
 
-  // Last local scan data (for live re-render on language switch)
-  lastImportScanData: null,
-
   // TOTP live countdown tracking & DOM diff guard
   lastStateFetchMs: Date.now(),
   lastAccountsHtml: null,

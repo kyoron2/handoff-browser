@@ -28,7 +28,6 @@ from hub.flclash import (
     generate_flclash_yaml_rules,
     probe_proxy_exit_ip,
 )
-from hub.importer import clone_local_profile, scan_local_browser_profiles
 from hub.launcher import (
     BrowserLauncher,
     ProxyUnreachableError,
@@ -433,10 +432,6 @@ def make_handler(
                     self._send_json({"ok": True, **snippets})
                     return
 
-                if path == "/api/import/scan":
-                    self._send_json(scan_local_browser_profiles())
-                    return
-
                 if path == "/api/flclash/rules":
                     settings = store.get_settings()
                     group = settings.get("flclash_group_name", "Google-固定节点")
@@ -522,22 +517,6 @@ def make_handler(
 
             try:
                 body = self._read_json()
-
-                if path == "/api/import/clone":
-                    res = clone_local_profile(
-                        browser=str(body.get("browser") or ""),
-                        profile_dir=str(body.get("profile_dir") or ""),
-                        store=store,
-                        label=str(body.get("label") or ""),
-                        email=str(body.get("email") or ""),
-                        tier=str(body.get("tier") or "cold"),
-                        proxy_url=str(body.get("proxy_url") or ""),
-                    )
-                    store.maybe_auto_sync_push()
-                    if on_accounts_changed:
-                        on_accounts_changed()
-                    self._send_json(res, status=201)
-                    return
 
                 if path == "/api/accounts":
                     acc = store.create_account(body)
