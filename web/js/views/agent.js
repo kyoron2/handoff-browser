@@ -79,12 +79,12 @@ export function renderUnifiedMcpTab(tab) {
 export async function installUnifiedMcpToClient(btn) {
   const client = store.unifiedMcpTab || '';
   if (!client) return;
-  await withButtonBusy(btn, '写入中...', async () => {
+  await withButtonBusy(btn, '接入中...', async () => {
     const res = await api('/api/mcp/install', {
       method: 'POST',
-      body: JSON.stringify({ client }),
+      body: JSON.stringify({ client, include_skill: true }),
     });
-    toast(res.message || 'MCP 配置已写入');
+    toast(res.message || 'MCP 与 Skill 已接入', 'success');
   });
 }
 

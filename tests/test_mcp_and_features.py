@@ -1745,10 +1745,10 @@ class TestOnboardingAndUsabilityFixes(unittest.TestCase):
             home = root / "home"
             appdata = root / "appdata"
 
-            # Pre-seed an existing opencode.json to verify backup + non-destructive merge
+            # Pre-seed an existing opencode.json with UTF-8 BOM to verify BOM handling, backup + non-destructive merge + Skill auto-install
             oc_path = home / ".config" / "opencode" / "opencode.json"
             oc_path.parent.mkdir(parents=True, exist_ok=True)
-            oc_path.write_text(json.dumps({"theme": "dark"}), encoding="utf-8")
+            oc_path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"theme": "dark"}).encode("utf-8"))
 
             res_oc = install_mcp_config_for_client(
                 "opencode_json",
@@ -1757,6 +1757,8 @@ class TestOnboardingAndUsabilityFixes(unittest.TestCase):
                 appdata_dir=appdata,
             )
             self.assertTrue(res_oc["ok"])
+            self.assertTrue(res_oc["skill_installed"])
+            self.assertTrue((home / ".gemini" / "antigravity" / "skills" / "handoff" / "SKILL.md").is_file())
             self.assertTrue(Path(res_oc["backup_path"]).is_file())
             merged = json.loads(oc_path.read_text(encoding="utf-8"))
             self.assertEqual(merged["theme"], "dark")

@@ -586,8 +586,11 @@ def install_mcp_config_for_client(
     ghub_cmd: str | None = None,
     home_dir: Path | None = None,
     appdata_dir: Path | None = None,
+    include_skill: bool = True,
+    source_skill_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Non-destructively merge Handoff MCP server entry into a client's JSON config (with .bak backup)."""
+    """Non-destructively merge Handoff MCP server entry into a client's JSON config (with .bak backup)
+    and optionally install Handoff's SKILL.md into standard local Agent skill directories."""
     target_path, kind = _mcp_client_config_path(client, home_dir=home_dir, appdata_dir=appdata_dir)
     cmd = _resolve_ghub_command(ghub_cmd)
     args = ["mcp-server"]
@@ -595,7 +598,7 @@ def install_mcp_config_for_client(
     existing: dict[str, Any] = {}
     backup_path = ""
     if target_path.is_file():
-        raw = target_path.read_text(encoding="utf-8")
+        raw = target_path.read_text(encoding="utf-8-sig")
         if raw.strip():
             try:
                 parsed = json.loads(raw)
@@ -634,13 +637,29 @@ def install_mcp_config_for_client(
     tmp_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp_path, target_path)
 
+    skill_installed = False
+    skill_paths: list[str] = []
+    if include_skill:
+        try:
+            sk_res = install_skill_locally(home_dir=home_dir, source_skill_dir=source_skill_dir)
+            skill_installed = bool(sk_res.get("ok"))
+            skill_paths = list(sk_res.get("installed_paths") or [])
+        except Exception:
+            skill_installed = False
+
+    msg = f"已写入 {target_path}" + ("（原文件已自动备份）" if backup_path else "")
+    if skill_installed:
+        msg += "，并已同步安装 Skill"
+
     return {
         "ok": True,
         "client": client,
         "path": str(target_path),
         "backup_path": backup_path,
         "command": cmd,
-        "message": f"已写入 {target_path}" + ("（原文件已自动备份）" if backup_path else ""),
+        "skill_installed": skill_installed,
+        "skill_paths": skill_paths,
+        "message": msg,
     }
 
 
@@ -663,6 +682,7 @@ def install_skill_locally(
         home / ".agents" / "skills" / "handoff",
         home / ".claude" / "skills" / "handoff",
         home / ".cursor" / "skills" / "handoff",
+        home / ".gemini" / "skills" / "handoff",
         home / ".gemini" / "antigravity" / "skills" / "handoff",
     ]
     installed: list[str] = []

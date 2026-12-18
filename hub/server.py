@@ -768,7 +768,8 @@ def make_handler(
                     from hub.mcp_server import install_mcp_config_for_client
 
                     client = str(body.get("client") or "").strip()
-                    res = install_mcp_config_for_client(client)
+                    include_skill = bool(body.get("include_skill", True))
+                    res = install_mcp_config_for_client(client, include_skill=include_skill)
                     self._send_json(res)
                     return
 
