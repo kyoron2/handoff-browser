@@ -40,6 +40,10 @@ _USER_DATA_DIR_RE = re.compile(r'--user-data-dir=(?:"([^"]+)"|([^\s]+))', re.IGN
 _CDP_PORT_RE = re.compile(r"--remote-debugging-port=(\d+)", re.IGNORECASE)
 _CDP_PORT_START = 19222
 _CDP_PORT_END = 19322
+_CDP_PORT_ALLOC_LOCK = threading.Lock()
+_RESERVED_CDP_PORTS: dict[int, float] = {}
+_CDP_PORT_RESERVE_TTL = 15.0
+_PROXY_SERVER_CRED_RE = re.compile(r"(?i)(--proxy-server=[a-z][a-z0-9+.\-]*://)[^/\s@\"']+@")
 _DWMWA_CLOAKED = 14
 _SW_SHOWNORMAL = 1
 _SW_SHOWMINNOACTIVE = 7
@@ -134,17 +138,45 @@ def _is_port_free(port: int, host: str = "127.0.0.1") -> bool:
             return False
 
 
-def _allocate_cdp_port(account_id: str, used_ports: set[int]) -> int:
-    """Allocate a free localhost CDP port, preferring a deterministic slot in 19222-19322."""
-    span = _CDP_PORT_END - _CDP_PORT_START + 1
-    preferred = _CDP_PORT_START + (zlib.crc32(account_id.encode("utf-8")) % span)
-    for offset in range(span):
-        cand = _CDP_PORT_START + ((preferred - _CDP_PORT_START + offset) % span)
-        if cand not in used_ports and _is_port_free(cand):
-            return cand
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
+def _release_cdp_port_reservation(port: int | None) -> None:
+    if port is None:
+        return
+    with _CDP_PORT_ALLOC_LOCK:
+        _RESERVED_CDP_PORTS.pop(int(port), None)
+
+
+def _allocate_cdp_port(account_id: str, used_ports: set[int] | None = None) -> int:
+    """Allocate a free localhost CDP port, preferring a deterministic slot in 19222-19322.
+
+    Thread-safe: serialized with `_CDP_PORT_ALLOC_LOCK` and tracks recently reserved ports
+    to prevent TOCTOU port collisions during concurrent browser launches.
+    """
+    now = time.monotonic()
+    with _CDP_PORT_ALLOC_LOCK:
+        expired = [p for p, ts in _RESERVED_CDP_PORTS.items() if (now - ts) > _CDP_PORT_RESERVE_TTL]
+        for p in expired:
+            _RESERVED_CDP_PORTS.pop(p, None)
+
+        blocked = set(used_ports or ()) | set(_RESERVED_CDP_PORTS.keys())
+        span = _CDP_PORT_END - _CDP_PORT_START + 1
+        preferred = _CDP_PORT_START + (zlib.crc32(account_id.encode("utf-8")) % span)
+        for offset in range(span):
+            cand = _CDP_PORT_START + ((preferred - _CDP_PORT_START + offset) % span)
+            if cand not in blocked and _is_port_free(cand):
+                _RESERVED_CDP_PORTS[cand] = now
+                return cand
+        for _ in range(32):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                s.bind(("127.0.0.1", 0))
+                port = int(s.getsockname()[1])
+            if port not in blocked:
+                _RESERVED_CDP_PORTS[port] = now
+                return port
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = int(s.getsockname()[1])
+            _RESERVED_CDP_PORTS[port] = now
+            return port
 
 
 def _query_cdp_version(port: int, timeout: float = 0.8) -> dict[str, Any] | None:
@@ -427,6 +459,19 @@ def ps_quote(value: Any) -> str:
     return "'" + "".join(out) + "'"
 
 
+def _strip_proxy_credentials(proxy_url: str) -> str:
+    """Remove `user:pass@` from a proxy URL so plaintext passwords are never written to shortcuts."""
+    raw = (proxy_url or "").strip()
+    if not raw or raw.lower() == "direct" or "@" not in raw:
+        return raw
+    if "://" in raw:
+        scheme, rest = raw.split("://", 1)
+        if "@" in rest:
+            return f"{scheme}://{rest.rsplit('@', 1)[1]}"
+        return raw
+    return raw.rsplit("@", 1)[1]
+
+
 def build_shortcut_ps_script(
     lnk_path: str,
     target_path: str,
@@ -435,19 +480,25 @@ def build_shortcut_ps_script(
     icon_location: str = "",
     description: str = "",
 ) -> str:
-    """Build a PowerShell script that creates a Windows .lnk with every field safely quoted."""
+    """Build a PowerShell script that creates a Windows .lnk with every field safely quoted.
+
+    Any proxy credentials embedded in ``--proxy-server=scheme://user:pass@host:port`` are stripped
+    so plaintext proxy passwords are never persisted into Desktop ``.lnk`` files.
+    """
+    safe_arguments = _PROXY_SERVER_CRED_RE.sub(r"\1", arguments or "")
+    safe_description = redact_proxy_url(description) if description else ""
     lines = [
         "$ws = New-Object -ComObject WScript.Shell",
         f"$s = $ws.CreateShortcut({ps_quote(lnk_path)})",
         f"$s.TargetPath = {ps_quote(target_path)}",
-        f"$s.Arguments = {ps_quote(arguments)}",
+        f"$s.Arguments = {ps_quote(safe_arguments)}",
     ]
     if working_directory:
         lines.append(f"$s.WorkingDirectory = {ps_quote(working_directory)}")
     if icon_location:
         lines.append(f"$s.IconLocation = {ps_quote(icon_location)}")
-    if description:
-        lines.append(f"$s.Description = {ps_quote(description)}")
+    if safe_description:
+        lines.append(f"$s.Description = {ps_quote(safe_description)}")
     lines.append("$s.Save()")
     return "; ".join(lines)
 
@@ -653,6 +704,7 @@ class BrowserLauncher:
     def __init__(self, store: VaultStore) -> None:
         self.store = store
         self._lock = threading.Lock()
+        self._account_locks: dict[str, threading.RLock] = {}
         self._procs: dict[str, subprocess.Popen[Any]] = {}
         self._cdp_ports: dict[str, int] = {}
         self._last_active: dict[str, float] = {}
@@ -660,6 +712,14 @@ class BrowserLauncher:
         self._os_cdp_cache: dict[str, int] = {}
         self._os_scan_ts: float = 0.0
         self._size_cache: dict[str, tuple[float, float]] = {}
+
+    def _get_account_lock(self, account_id: str) -> threading.RLock:
+        with self._lock:
+            lock = self._account_locks.get(account_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._account_locks[account_id] = lock
+            return lock
 
     def enforce_max_active_windows(
         self,
@@ -962,6 +1022,23 @@ class BrowserLauncher:
         enable_cdp: bool = False,
         allow_direct_fallback: bool = False,
     ) -> dict[str, Any]:
+        with self._get_account_lock(account_id):
+            return self._launch_serialized(
+                account_id,
+                mode=mode,
+                target_url=target_url,
+                enable_cdp=enable_cdp,
+                allow_direct_fallback=allow_direct_fallback,
+            )
+
+    def _launch_serialized(
+        self,
+        account_id: str,
+        mode: str = "normal",
+        target_url: str | None = None,
+        enable_cdp: bool = False,
+        allow_direct_fallback: bool = False,
+    ) -> dict[str, Any]:
         account = self.store.get_account(account_id)
         if not account:
             raise KeyError("账号不存在")
@@ -1032,20 +1109,24 @@ class BrowserLauncher:
             )
             used_ports = set(self.running_cdp_ports(force=False).values())
             cdp_port = _allocate_cdp_port(account_id, used_ports)
-            args = self._build_args(
-                account,
-                mode=mode,
-                target_url=target_url,
-                cdp_port=cdp_port,
-                proxy_override=effective_proxy,
-            )
-            creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            proc = subprocess.Popen(
-                args,
-                creationflags=creationflags,
-                startupinfo=_make_minimized_startupinfo(),
-                close_fds=True,
-            )
+            try:
+                args = self._build_args(
+                    account,
+                    mode=mode,
+                    target_url=target_url,
+                    cdp_port=cdp_port,
+                    proxy_override=effective_proxy,
+                )
+                creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                proc = subprocess.Popen(
+                    args,
+                    creationflags=creationflags,
+                    startupinfo=_make_minimized_startupinfo(),
+                    close_fds=True,
+                )
+            except Exception:
+                _release_cdp_port_reservation(cdp_port)
+                raise
             with self._lock:
                 self._procs[account_id] = proc
                 self._cdp_ports[account_id] = cdp_port
@@ -1187,7 +1268,8 @@ class BrowserLauncher:
             if not self._find_profile_pids(pid_str, force=True):
                 with self._lock:
                     self._procs.pop(pid_str, None)
-                    self._cdp_ports.pop(pid_str, None)
+                    released_port = self._cdp_ports.pop(pid_str, None)
+                _release_cdp_port_reservation(released_port)
                 self._invalidate_scan_cache()
                 return True
         return False
@@ -1213,7 +1295,8 @@ class BrowserLauncher:
         target_pids: set[int] = set()
         with self._lock:
             proc = self._procs.pop(pid_str, None)
-            self._cdp_ports.pop(pid_str, None)
+            released_port = self._cdp_ports.pop(pid_str, None)
+        _release_cdp_port_reservation(released_port)
         if proc is not None and proc.poll() is None:
             target_pids.add(proc.pid)
 
@@ -1289,7 +1372,13 @@ class BrowserLauncher:
         if not account:
             raise KeyError("账号不存在")
 
-        args = self._build_args(account, mode="app" if app_mode else "normal")
+        resolved_proxy = self._resolve_proxy(account)
+        safe_proxy = _strip_proxy_credentials(resolved_proxy) if resolved_proxy else ""
+        args = self._build_args(
+            account,
+            mode="app" if app_mode else "normal",
+            proxy_override=safe_proxy,
+        )
         exe = args[0]
         arg_str = subprocess.list2cmdline(args[1:])
 
@@ -1312,7 +1401,7 @@ class BrowserLauncher:
             creationflags=_CREATE_NO_WINDOW,
         )
         if res.returncode != 0:
-            raise RuntimeError(f"创建桌面快捷方式失败: {res.stderr.strip()}")
+            raise RuntimeError(f"创建桌面快捷方式失败: {redact_proxy_url(res.stderr.strip())}")
         return str(lnk_path)
 
     def clear_profile_cache(self, account_id: str) -> dict[str, Any]:

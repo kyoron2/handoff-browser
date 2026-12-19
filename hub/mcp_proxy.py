@@ -915,23 +915,23 @@ class PlaywrightMCPProxy:
         acc_id = str(acc["id"])
         forwarded_args = {k: v for k, v in arguments.items() if k != "account"}
 
-        launch_res = await asyncio.to_thread(launcher.launch, acc_id, mode="normal", enable_cdp=True)
-        now = time.monotonic()
-        if not launch_res.get("reused"):
-            self._mcp_owned_browsers[acc_id] = (launcher, now)
-        elif acc_id in self._mcp_owned_browsers:
-            self._mcp_owned_browsers[acc_id] = (launcher, now)
-        cdp_port = int(launch_res.get("cdp_port") or 0)
-        cdp_http = str(launch_res.get("cdp_http") or (f"http://127.0.0.1:{cdp_port}" if cdp_port else ""))
-        if not cdp_http:
-            raise RuntimeError(f"Failed to obtain CDP endpoint for account '{acc['label']}'.")
-
         pooled = self._pool.get(acc_id)
         if pooled is None:
             pooled = _PooledSession(acc_id)
             self._pool[acc_id] = pooled
 
         async with pooled.lock:
+            launch_res = await asyncio.to_thread(launcher.launch, acc_id, mode="normal", enable_cdp=True)
+            now = time.monotonic()
+            if not launch_res.get("reused"):
+                self._mcp_owned_browsers[acc_id] = (launcher, now)
+            elif acc_id in self._mcp_owned_browsers:
+                self._mcp_owned_browsers[acc_id] = (launcher, now)
+            cdp_port = int(launch_res.get("cdp_port") or 0)
+            cdp_http = str(launch_res.get("cdp_http") or (f"http://127.0.0.1:{cdp_port}" if cdp_port else ""))
+            if not cdp_http:
+                raise RuntimeError(f"Failed to obtain CDP endpoint for account '{acc['label']}'.")
+
             for attempt in range(2):
                 need_spawn = (
                     pooled.session is None

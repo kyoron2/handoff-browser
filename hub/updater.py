@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import subprocess
@@ -18,6 +18,7 @@ import tempfile
 import threading
 from typing import Any, Callable
 import urllib.error
+from urllib.parse import unquote, urlparse
 import urllib.request
 import zipfile
 
@@ -25,6 +26,15 @@ from hub import __version__
 from hub.store import BASE_DIR
 
 DEFAULT_GITHUB_REPO = "kyoron2/handoff-browser"
+_ALLOWED_REDIRECT_HOSTS = frozenset(
+    {
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+    }
+)
+_SAFE_ASSET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ +-]{0,127}$")
 _VERSION_RE = re.compile(r"(\d+)")
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -93,13 +103,111 @@ def select_windows_asset(
     return None, ""
 
 
-def _build_opener(proxy_url: str = "") -> urllib.request.OpenerDirector:
+def validate_update_asset_url(
+    url: str,
+    *,
+    repo: str = DEFAULT_GITHUB_REPO,
+    allow_redirect_hosts: bool = False,
+) -> str:
+    """Strictly validate an update asset URL against the GitHub Releases HTTPS allowlist."""
+    raw = (url or "").strip()
+    if not raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError("更新下载地址无效或包含非法字符")
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("仅允许使用 HTTPS 更新下载地址")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("更新下载地址不允许包含认证信息")
+    if parsed.port not in (None, 443):
+        raise ValueError("更新下载地址不允许使用非标准端口")
+
+    host = (parsed.hostname or "").strip().lower()
+    decoded_path = unquote(parsed.path or "")
+    if "\x00" in decoded_path or "\\" in decoded_path:
+        raise ValueError("更新下载地址路径包含非法字符")
+    raw_segments = (parsed.path or "").split("/")
+    decoded_segments = decoded_path.split("/")
+    if ".." in raw_segments or ".." in decoded_segments:
+        raise ValueError("更新下载地址路径不允许包含路径穿越片段")
+
+    expected_prefix = f"/{repo.strip('/')}/releases/download/"
+    if host == "github.com":
+        if not decoded_path.lower().startswith(expected_prefix.lower()):
+            raise ValueError(f"不允许的更新下载地址（仅允许 {repo} 的 GitHub Releases 链接）")
+        rel = decoded_path[len(expected_prefix) :]
+        parts = [p for p in rel.split("/") if p]
+        if len(parts) < 2:
+            raise ValueError("更新下载地址缺少 Release 标签或文件名")
+        return raw
+
+    if allow_redirect_hosts and host in _ALLOWED_REDIRECT_HOSTS:
+        return raw
+
+    raise ValueError(f"不允许的更新下载域名：{host or '(空)'}")
+
+
+def sanitize_asset_name(name: str) -> str:
+    """Validate and return a safe basename-only update asset filename."""
+    raw = (name or "").strip()
+    if not raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError("无效的更新包文件名")
+    if "/" in raw or "\\" in raw or ".." in raw or ":" in raw:
+        raise ValueError("更新包文件名不允许包含路径分隔符、盘符或 '..'")
+    if raw in (".", ".."):
+        raise ValueError("无效的更新包文件名")
+    if PurePosixPath(raw).name != raw or PureWindowsPath(raw).name != raw:
+        raise ValueError("更新包文件名必须为纯文件名")
+    if not _SAFE_ASSET_NAME_RE.fullmatch(raw):
+        raise ValueError("更新包文件名包含非法字符")
+    return raw
+
+
+def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+    """Extract a zip archive into dest_dir while blocking Zip Slip path traversal and symlinks."""
+    dest_root = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = zf.infolist()
+        for info in infos:
+            member_name = info.filename
+            if not member_name or "\x00" in member_name:
+                raise ValueError("更新包包含无效条目名")
+            # Reject Unix symlinks stored in zip archives
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                raise ValueError(f"更新包包含不支持的符号链接条目：{member_name}")
+            if (
+                member_name.startswith(("/", "\\"))
+                or ":" in member_name
+                or PurePosixPath(member_name).is_absolute()
+                or PureWindowsPath(member_name).is_absolute()
+            ):
+                raise ValueError(f"更新包包含非法绝对路径（Zip Slip）：{member_name}")
+            target = (dest_root / member_name).resolve()
+            if not target.is_relative_to(dest_root):
+                raise ValueError(f"更新包包含非法越界路径（Zip Slip）：{member_name}")
+        for info in infos:
+            zf.extract(info, dest_root)
+
+
+class _SafeUpdateRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Restrict HTTP redirects during update downloads to GitHub Release asset hosts over HTTPS."""
+
+    def __init__(self, repo: str = DEFAULT_GITHUB_REPO) -> None:
+        super().__init__()
+        self._repo = repo
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        validate_update_asset_url(newurl, repo=self._repo, allow_redirect_hosts=True)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_opener(proxy_url: str = "", *, restrict_update_redirects: bool = False) -> urllib.request.OpenerDirector:
+    handlers: list[Any] = []
+    if restrict_update_redirects:
+        handlers.append(_SafeUpdateRedirectHandler())
     cleaned = (proxy_url or "").strip()
     if cleaned and cleaned.lower() != "direct":
-        return urllib.request.build_opener(
-            urllib.request.ProxyHandler({"http": cleaned, "https": cleaned})
-        )
-    return urllib.request.build_opener()
+        handlers.append(urllib.request.ProxyHandler({"http": cleaned, "https": cleaned}))
+    return urllib.request.build_opener(*handlers)
 
 
 def _open_url_with_fallback(
@@ -107,13 +215,14 @@ def _open_url_with_fallback(
     *,
     proxy_url: str = "",
     timeout: float = 15.0,
+    restrict_update_redirects: bool = False,
 ) -> Any:
     """Try system/direct first, then fall back to configured proxy (or vice versa)."""
     candidates = [proxy_url, ""] if (proxy_url and proxy_url.lower() != "direct") else [""]
     last_exc: Exception | None = None
     for p in candidates:
         try:
-            opener = _build_opener(p)
+            opener = _build_opener(p, restrict_update_redirects=restrict_update_redirects)
             return opener.open(req, timeout=timeout)
         except Exception as exc:
             last_exc = exc
@@ -293,6 +402,8 @@ class UpdateManager:
             kind = (install_kind or str(cached.get("install_kind") or "")).strip()
             if not url or not name:
                 raise ValueError("缺少更新包下载地址，请先点击「检查更新」")
+            url = validate_update_asset_url(url)
+            name = sanitize_asset_name(name)
             if not kind:
                 kind = "installer" if name.lower().endswith(".exe") else "zip"
             self._status.update(
@@ -322,13 +433,22 @@ class UpdateManager:
         proxy_url: str,
     ) -> None:
         try:
-            work_dir = Path(tempfile.gettempdir()) / "handoff_update"
+            url = validate_update_asset_url(url)
+            name = sanitize_asset_name(name)
+            work_dir = (Path(tempfile.gettempdir()) / "handoff_update").resolve()
             work_dir.mkdir(parents=True, exist_ok=True)
-            download_path = work_dir / name
+            download_path = (work_dir / name).resolve()
+            if not download_path.is_relative_to(work_dir):
+                raise ValueError("更新包保存路径非法")
             tmp_path = download_path.with_suffix(download_path.suffix + ".part")
 
             req = urllib.request.Request(url, headers={"User-Agent": f"Handoff/{__version__}"})
-            with _open_url_with_fallback(req, proxy_url=proxy_url, timeout=60.0) as resp:
+            with _open_url_with_fallback(
+                req,
+                proxy_url=proxy_url,
+                timeout=60.0,
+                restrict_update_redirects=True,
+            ) as resp:
                 total = int(resp.headers.get("Content-Length") or "0")
                 downloaded = 0
                 with tmp_path.open("wb") as fp:
@@ -368,8 +488,7 @@ class UpdateManager:
                 if stage_parent.exists():
                     shutil.rmtree(stage_parent, ignore_errors=True)
                 stage_parent.mkdir(parents=True, exist_ok=True)
-                with zipfile.ZipFile(download_path, "r") as zf:
-                    zf.extractall(stage_parent)
+                safe_extract_zip(download_path, stage_parent)
                 bundle_root = _locate_extracted_bundle_root(stage_parent)
                 ps_script = build_zip_update_ps_script(
                     current_pid=os.getpid(),

@@ -480,7 +480,13 @@ def test_oauth_router_matching_state_and_cli() -> None:
 
 
 def test_native_webview_and_window_show_endpoint() -> None:
-    import webview  # noqa: F401
+    try:
+        import webview  # noqa: F401
+    except ImportError:
+        webview = None
+    if webview is not None:
+        assert hasattr(webview, "create_window")
+        assert hasattr(webview, "start")
 
     ico_path = server_mod.WEB_DIR / "app.ico"
     assert ico_path.exists() and ico_path.stat().st_size > 1000
@@ -1419,6 +1425,26 @@ def test_reauth_prefers_account_app_url() -> None:
             launcher_mod.detect_browsers = orig_detect
 
 
+def test_default_data_dir_redirects_site_packages() -> None:
+    expected_user_dir = store_mod.default_user_data_dir()
+
+    # 1. Dev checkout / repo root preserves <base_dir>/data
+    dev_root = Path(store_mod.BASE_DIR)
+    assert store_mod.default_data_dir_for_base(dev_root, frozen=False) == dev_root / "data"
+
+    # 2. Wheel / uv tool installs inside site-packages or dist-packages redirect to OS user data dir
+    for pkg_base in (
+        Path("/home/alice/.local/share/uv/tools/handoff-browser/lib/python3.12/site-packages"),
+        Path(r"C:\Users\alice\AppData\Roaming\uv\tools\handoff-browser\Lib\site-packages"),
+        Path("/usr/lib/python3/dist-packages"),
+    ):
+        resolved = store_mod.default_data_dir_for_base(pkg_base, frozen=False)
+        assert resolved == expected_user_dir, f"Expected {expected_user_dir}, got {resolved}"
+        lowered_parts = [p.lower() for p in resolved.parts]
+        assert "site-packages" not in lowered_parts
+        assert "dist-packages" not in lowered_parts
+
+
 _ALL_TESTS = (
     test_dpapi_and_portable,
     test_totp,
@@ -1437,6 +1463,7 @@ _ALL_TESTS = (
     test_proxy_crud_credential_preservation_and_http_redaction,
     test_proxy_connectivity_and_api_endpoint,
     test_reauth_prefers_account_app_url,
+    test_default_data_dir_redirects_site_packages,
 )
 
 

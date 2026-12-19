@@ -1872,5 +1872,268 @@ class TestOnboardingAndUsabilityFixes(unittest.TestCase):
                 server.server_close()
 
 
+class TestP0SecurityAndConcurrency(unittest.TestCase):
+    def test_updater_url_allowlist_asset_name_and_zip_slip(self) -> None:
+        from hub.updater import (
+            DEFAULT_GITHUB_REPO,
+            safe_extract_zip,
+            sanitize_asset_name,
+            validate_update_asset_url,
+        )
+
+        # 1. Valid GitHub Release HTTPS URL passes
+        valid_url = f"https://github.com/{DEFAULT_GITHUB_REPO}/releases/download/v1.0.1/Handoff-Setup-x64.exe"
+        self.assertEqual(validate_update_asset_url(valid_url), valid_url)
+        # Redirect host allowed only when allow_redirect_hosts=True
+        cdn_url = "https://objects.githubusercontent.com/github-production-release-asset-2e65be/12345"
+        with self.assertRaises(ValueError):
+            validate_update_asset_url(cdn_url)
+        self.assertEqual(validate_update_asset_url(cdn_url, allow_redirect_hosts=True), cdn_url)
+
+        # 2. Malicious / non-allowlisted URLs rejected
+        bad_urls = [
+            "",
+            f"http://github.com/{DEFAULT_GITHUB_REPO}/releases/download/v1.0.1/Handoff-Setup-x64.exe",
+            "file:///C:/Windows/System32/calc.exe",
+            "https://evil.example.com/Handoff-Setup-x64.exe",
+            "https://github.com/attacker/evil-repo/releases/download/v1.0.0/evil.exe",
+            f"https://github.com/{DEFAULT_GITHUB_REPO}/releases/download/../../../attacker/evil/releases/download/v1/a.exe",
+            f"https://user:pass@github.com/{DEFAULT_GITHUB_REPO}/releases/download/v1.0.1/Handoff-Setup-x64.exe",
+            f"https://github.com:8443/{DEFAULT_GITHUB_REPO}/releases/download/v1.0.1/Handoff-Setup-x64.exe",
+            f"https://github.com/{DEFAULT_GITHUB_REPO}/releases/download/v1.0.1/",
+        ]
+        for bad in bad_urls:
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for URL: {bad!r}"):
+                validate_update_asset_url(bad)
+
+        # 3. asset_name sanitization
+        self.assertEqual(sanitize_asset_name("Handoff-Setup-x64.exe"), "Handoff-Setup-x64.exe")
+        self.assertEqual(sanitize_asset_name("Handoff-windows-x64.zip"), "Handoff-windows-x64.zip")
+        for bad_name in (
+            "",
+            ".",
+            "..",
+            "../evil.exe",
+            r"..\evil.exe",
+            "sub/evil.exe",
+            r"sub\evil.exe",
+            "C:evil.exe",
+            r"C:\Temp\evil.exe",
+            "bad\x00name.exe",
+        ):
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for asset_name: {bad_name!r}"):
+                sanitize_asset_name(bad_name)
+
+        # 4. Zip Slip protection
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good_zip = root / "good.zip"
+            with zipfile.ZipFile(good_zip, "w") as zf:
+                zf.writestr("Handoff/Handoff.exe", b"MZ")
+                zf.writestr("Handoff/web/index.html", b"<html></html>")
+            good_dest = root / "good_out"
+            good_dest.mkdir()
+            safe_extract_zip(good_zip, good_dest)
+            self.assertTrue((good_dest / "Handoff" / "Handoff.exe").is_file())
+
+            # Traversal member (`../../escaped.txt`) must be rejected before writing anything
+            slip_zip = root / "slip.zip"
+            with zipfile.ZipFile(slip_zip, "w") as zf:
+                zf.writestr("Handoff/ok.txt", b"ok")
+                zf.writestr("../../escaped.txt", b"pwned")
+            slip_dest = root / "nested" / "stage"
+            slip_dest.mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                safe_extract_zip(slip_zip, slip_dest)
+            self.assertFalse((root / "escaped.txt").exists())
+            self.assertFalse((slip_dest / "Handoff" / "ok.txt").exists())
+
+            # Drive-letter / absolute member must also be rejected
+            abs_zip = root / "abs.zip"
+            with zipfile.ZipFile(abs_zip, "w") as zf:
+                zf.writestr("C:/Windows/Temp/evil.exe", b"evil")
+            with self.assertRaises(ValueError):
+                safe_extract_zip(abs_zip, slip_dest)
+
+    def test_server_413_oversized_json_body_and_security_headers(self) -> None:
+        import http.client
+        from hub.server import MAX_JSON_BODY_BYTES, create_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            acc = store.create_account({"label": "SecTest", "email": "sec@example.com"})
+            launcher = _FakeLauncher(store)
+            server = create_server(store, launcher, host="127.0.0.1", port=0)
+            port = server.server_address[1]
+            token = server.api_token
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                # 1. Security headers on /api/health, /, and static CSS/JS
+                for req_path in ("/api/health", "/", "/styles.css"):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    conn.request("GET", req_path, headers={"Host": f"127.0.0.1:{port}"})
+                    resp = conn.getresponse()
+                    resp.read()
+                    self.assertEqual(resp.status, 200, msg=f"GET {req_path} failed")
+                    self.assertEqual(resp.getheader("X-Content-Type-Options"), "nosniff")
+                    self.assertEqual(resp.getheader("X-Frame-Options"), "DENY")
+                    self.assertEqual(resp.getheader("Content-Security-Policy"), "frame-ancestors 'none'")
+                    conn.close()
+
+                # 2. Oversized POST body -> HTTP 413 cleanly (without reading huge body into memory)
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.putrequest("POST", "/api/accounts")
+                conn.putheader("Host", f"127.0.0.1:{port}")
+                conn.putheader("X-Handoff-Token", token)
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Content-Length", str(MAX_JSON_BODY_BYTES + 1024))
+                conn.endheaders()
+                resp = conn.getresponse()
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(resp.status, 413)
+                self.assertIn("Payload Too Large", body.get("error", ""))
+                self.assertEqual(resp.getheader("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(resp.getheader("X-Frame-Options"), "DENY")
+                conn.close()
+
+                # 3. Oversized PUT body -> HTTP 413 cleanly
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.putrequest("PUT", f"/api/accounts/{acc['id']}")
+                conn.putheader("Host", f"127.0.0.1:{port}")
+                conn.putheader("X-Handoff-Token", token)
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Content-Length", str(MAX_JSON_BODY_BYTES + 1))
+                conn.endheaders()
+                resp = conn.getresponse()
+                resp.read()
+                self.assertEqual(resp.status, 413)
+                conn.close()
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_concurrent_cdp_port_allocation_and_shortcut_proxy_redaction(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from hub.launcher import (
+            _allocate_cdp_port,
+            _release_cdp_port_reservation,
+            build_shortcut_ps_script,
+        )
+
+        # 1. Concurrent _allocate_cdp_port calls for the exact same account_id must return unique ports
+        def _alloc(i: int) -> int:
+            return _allocate_cdp_port("same-account-race", set())
+
+        allocated: list[int] = []
+        try:
+            with ThreadPoolExecutor(max_workers=12) as pool:
+                allocated = list(pool.map(_alloc, range(12)))
+            self.assertEqual(len(allocated), 12)
+            self.assertEqual(len(set(allocated)), 12, f"Duplicate CDP ports allocated: {allocated}")
+        finally:
+            for p in allocated:
+                _release_cdp_port_reservation(p)
+
+        # 2. build_shortcut_ps_script strips plaintext proxy credentials from --proxy-server
+        ps_script = build_shortcut_ps_script(
+            lnk_path=r"C:\Users\Test\Desktop\Handoff - Work.lnk",
+            target_path=r"C:\Program Files\Edge\msedge.exe",
+            arguments='--user-data-dir="C:\\data\\p1" --proxy-server=http://alice:SuperSecretPass!@10.0.0.5:8080 -- https://mail.google.com',
+            description="Proxy http://alice:SuperSecretPass!@10.0.0.5:8080",
+        )
+        self.assertNotIn("SuperSecretPass!", ps_script)
+        self.assertNotIn("alice:", ps_script)
+        self.assertIn("--proxy-server=http://10.0.0.5:8080", ps_script)
+
+    def test_concurrent_mcp_proxy_call_tool_serializes_launch(self) -> None:
+        import asyncio
+        import time
+
+        mock_server_code = '''
+import json, sys
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8", newline="\\n")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", newline="\\n")
+TOOLS = [{"name": "browser_snapshot", "description": "Snapshot", "inputSchema": {"type": "object", "properties": {}}}]
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    req_id = msg.get("id")
+    method = msg.get("method")
+    if method == "notifications/initialized":
+        continue
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock", "version": "1.0"}}}
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+    elif method == "tools/call":
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {"content": [{"type": "text", "text": "ok"}], "isError": False}}
+    else:
+        resp = {"jsonrpc": "2.0", "id": req_id, "result": {}}
+    sys.stdout.write(json.dumps(resp) + "\\n")
+    sys.stdout.flush()
+'''
+
+        class _SlowConcurrentLauncher(_FakeLauncher):
+            def __init__(self, store: VaultStore) -> None:
+                super().__init__(store, cdp_port=19311)
+                self.active_launches = 0
+                self.max_concurrent_launches = 0
+                self.fresh_launches = 0
+                self._count_lock = threading.Lock()
+
+            def launch(
+                self,
+                account_id: str,
+                mode: str = "normal",
+                target_url: str | None = None,
+                enable_cdp: bool = False,
+            ) -> dict[str, Any]:
+                with self._count_lock:
+                    self.active_launches += 1
+                    self.max_concurrent_launches = max(self.max_concurrent_launches, self.active_launches)
+                try:
+                    time.sleep(0.08)
+                    res = super().launch(account_id, mode=mode, target_url=target_url, enable_cdp=enable_cdp)
+                    if not res["reused"]:
+                        with self._count_lock:
+                            self.fresh_launches += 1
+                    return res
+                finally:
+                    with self._count_lock:
+                        self.active_launches -= 1
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                mock_script = tmp_path / "mock_pw.py"
+                mock_script.write_text(mock_server_code, encoding="utf-8")
+                store = VaultStore(db_path=tmp_path / "vault.db")
+                acc = store.create_account({"label": "ParallelAcc", "email": "par@example.com"})
+                launcher = _SlowConcurrentLauncher(store)
+                proxy = PlaywrightMCPProxy(
+                    command_override=[sys.executable, str(mock_script)],
+                    cache_path=tmp_path / "cache.json",
+                    discovery_timeout=10.0,
+                )
+                try:
+                    results = await asyncio.gather(
+                        proxy.call_tool("browser_snapshot", {"account": "ParallelAcc"}, lambda _: acc, launcher),
+                        proxy.call_tool("browser_snapshot", {"account": "ParallelAcc"}, lambda _: acc, launcher),
+                        proxy.call_tool("browser_snapshot", {"account": "ParallelAcc"}, lambda _: acc, launcher),
+                    )
+                    self.assertEqual(len(results), 3)
+                    self.assertEqual(launcher.max_concurrent_launches, 1)
+                    self.assertEqual(launcher.fresh_launches, 1)
+                finally:
+                    await proxy.close_all()
+
+        asyncio.run(_run())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

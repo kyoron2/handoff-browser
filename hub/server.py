@@ -67,8 +67,13 @@ from hub.updater import UpdateManager
 WEB_DIR = RESOURCE_DIR / "web"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 18420
+MAX_JSON_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB cap for JSON POST/PUT request bodies
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _HEAD_TAG_RE = re.compile(r"<head(?:\s[^>]*)?>", re.IGNORECASE)
+
+
+class PayloadTooLargeError(ValueError):
+    """Raised when an HTTP JSON request body exceeds MAX_JSON_BODY_BYTES."""
 
 
 def _inject_handoff_token(html_text: str, token: str) -> str:
@@ -253,12 +258,18 @@ def make_handler(
         def log_message(self, format: str, *args: Any) -> None:
             return
 
+        def _send_security_headers(self) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+
         def _send_json(self, data: Any, status: int = 200) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
             self.end_headers()
             self.wfile.write(raw)
 
@@ -271,6 +282,7 @@ def make_handler(
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-cache")
+            self._send_security_headers()
             self.end_headers()
             self.wfile.write(raw)
 
@@ -284,6 +296,7 @@ def make_handler(
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
             self.end_headers()
             self.wfile.write(raw)
 
@@ -328,6 +341,15 @@ def make_handler(
             except ValueError:
                 self._send_json({"error": "Invalid Content-Length"}, status=400)
                 return False
+            if length < 0:
+                self._send_json({"error": "Invalid Content-Length"}, status=400)
+                return False
+            if length > MAX_JSON_BODY_BYTES:
+                self._send_json(
+                    {"error": f"Payload Too Large: JSON body exceeds {MAX_JSON_BODY_BYTES} bytes"},
+                    status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                )
+                return False
             has_body = length > 0 or bool(self.headers.get("Transfer-Encoding"))
             if has_body:
                 ctype = (self.headers.get("Content-Type") or "").strip().lower()
@@ -340,10 +362,24 @@ def make_handler(
             return True
 
         def _read_json(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length <= 0:
+            raw_len = (self.headers.get("Content-Length") or "0").strip()
+            try:
+                length = int(raw_len or "0")
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length") from exc
+            if length < 0:
+                raise ValueError("Invalid Content-Length")
+            if length > MAX_JSON_BODY_BYTES:
+                raise PayloadTooLargeError(
+                    f"Payload Too Large: JSON body exceeds {MAX_JSON_BODY_BYTES} bytes"
+                )
+            if length == 0:
                 return {}
             body = self.rfile.read(length)
+            if len(body) > MAX_JSON_BODY_BYTES:
+                raise PayloadTooLargeError(
+                    f"Payload Too Large: JSON body exceeds {MAX_JSON_BODY_BYTES} bytes"
+                )
             parsed = json.loads(body.decode("utf-8"))
             if not isinstance(parsed, dict):
                 raise ValueError("请求体必须是 JSON 对象")
@@ -1051,6 +1087,8 @@ def make_handler(
                     return
 
                 self._send_json({"error": "Not Found"}, status=404)
+            except PayloadTooLargeError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             except ProxyUnreachableError as exc:
                 self._send_json(
                     {
@@ -1085,6 +1123,8 @@ def make_handler(
                     self._send_json(sanitize_account_proxy_fields(acc))
                     return
                 self._send_json({"error": "Not Found"}, status=404)
+            except PayloadTooLargeError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             except ProxyUnreachableError as exc:
                 self._send_json(
                     {
@@ -1143,6 +1183,8 @@ def make_handler(
                     return
 
                 self._send_json({"error": "Not Found"}, status=404)
+            except PayloadTooLargeError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             except ProxyUnreachableError as exc:
                 self._send_json(
                     {

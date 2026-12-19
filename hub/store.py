@@ -94,6 +94,11 @@ def default_user_data_dir() -> Path:
     return Path.home() / ".local" / "share" / "handoff" / "data"
 
 
+def _is_installed_package_dir(base_dir: Path) -> bool:
+    """Return True when ``base_dir`` points into Python ``site-packages`` or ``dist-packages``."""
+    return any(part.lower() in ("site-packages", "dist-packages") for part in base_dir.parts)
+
+
 def default_data_dir_for_base(base_dir: Path, frozen: bool | None = None) -> Path:
     """Return the default data directory when no env var or custom config is set.
 
@@ -101,11 +106,15 @@ def default_data_dir_for_base(base_dir: Path, frozen: bool | None = None) -> Pat
       ``<base_dir>/data/vault.db`` is present (seamless legacy portable compatibility);
       otherwise defaults to OS-standard ``%LOCALAPPDATA%\\Handoff\\data`` so upgrades
       always inherit user data automatically.
+    - In wheel / ``uv tool`` installs (``site-packages`` / ``dist-packages``): always
+      uses OS-standard per-user data directory so tool upgrades never wipe user vaults.
     - In source runs: uses ``<base_dir>/data``.
     """
     is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
     local_data = base_dir / "data"
     if not is_frozen:
+        if _is_installed_package_dir(base_dir):
+            return default_user_data_dir()
         return local_data
     if (base_dir / "portable.flag").exists() or (local_data / "vault.db").is_file():
         return local_data

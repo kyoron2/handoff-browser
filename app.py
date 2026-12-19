@@ -56,7 +56,7 @@ def _reconcile_windows_integrations() -> None:
     if sys.platform != "win32" or not getattr(sys, "frozen", False):
         return
     try:
-        from hub.launcher import is_autostart_enabled, set_autostart
+        from hub.server import is_autostart_enabled, set_autostart
 
         if is_autostart_enabled():
             set_autostart(True)
@@ -299,12 +299,14 @@ def main() -> None:
         storage_dir.mkdir(parents=True, exist_ok=True)
         webview_failed = False
         try:
-            webview.start(
-                gui="edgechromium",
-                icon=str(ico_path) if ico_path.exists() else None,
-                private_mode=False,
-                storage_path=str(storage_dir),
-            )
+            start_kwargs: dict[str, Any] = {
+                "icon": str(ico_path) if ico_path.exists() else None,
+                "private_mode": False,
+                "storage_path": str(storage_dir),
+            }
+            if sys.platform == "win32":
+                start_kwargs["gui"] = "edgechromium"
+            webview.start(**start_kwargs)
         except Exception as exc:
             webview_failed = True
             state["window"] = None
