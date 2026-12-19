@@ -66,6 +66,7 @@ import {
   setCockpitToolFilter,
   setCockpitStatusFilter,
   setCockpitQuery,
+  setCockpitSinceHours,
   setCockpitAutoRefresh,
   exportCockpitAudit,
   clearCockpitFeed,
@@ -562,6 +563,13 @@ function bindEvents() {
   const cockpitExportJsonBtn = $('cockpitExportJsonBtn');
   if (cockpitExportJsonBtn) {
     cockpitExportJsonBtn.addEventListener('click', () => exportCockpitAudit('json'));
+  }
+  const cockpitTimeRangeGroup = $('cockpitTimeRangeGroup');
+  if (cockpitTimeRangeGroup) {
+    cockpitTimeRangeGroup.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-since-hours]');
+      if (btn) setCockpitSinceHours(btn.dataset.sinceHours || '');
+    });
   }
   const cockpitRefreshBtn = $('cockpitRefreshBtn');
   if (cockpitRefreshBtn) {

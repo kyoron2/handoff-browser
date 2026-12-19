@@ -470,7 +470,14 @@
         <input class="input cockpit-filter-search" id="cockpitQueryInput" type="text" placeholder="搜索工具或详情关键词..." autocomplete="off" />
       </div>
       <div class="cockpit-toolbar-sub">
-        <span class="pill-tag" id="cockpitTotalBadge">0 条</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="pill-tag" id="cockpitTotalBadge">0 条</span>
+          <div class="cockpit-time-pills" id="cockpitTimeRangeGroup" role="group" aria-label="时间段筛选">
+            <button class="cockpit-time-btn" type="button" data-since-hours="1">最近 1 小时</button>
+            <button class="cockpit-time-btn" type="button" data-since-hours="24">近 24 小时</button>
+            <button class="cockpit-time-btn active" type="button" data-since-hours="">全部</button>
+          </div>
+        </div>
         <div class="cockpit-toolbar-actions">
           <label class="cockpit-autorefresh-toggle" title="每 5 秒自动拉取最新 AI 操作记录">
             <input type="checkbox" id="cockpitAutoRefreshChk" />

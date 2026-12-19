@@ -1048,6 +1048,7 @@ class VaultStore:
         tool: str | None = None,
         status: str | None = None,
         q: str | None = None,
+        since_hours: float | None = None,
         max_limit: int = 500,
     ) -> list[dict[str, Any]]:
         """Return most recent MCP operation audit entries (newest first) with optional multi-field filters."""
@@ -1060,6 +1061,15 @@ class VaultStore:
 
         clauses: list[str] = []
         params: list[Any] = []
+
+        if since_hours is not None:
+            try:
+                hours_val = float(since_hours)
+            except (TypeError, ValueError):
+                hours_val = 0.0
+            if 0 < hours_val < 876000:
+                clauses.append("ts >= ?")
+                params.append(time.time() - hours_val * 3600.0)
 
         if acc_filter:
             clauses.append("(account_id = ? OR LOWER(account_label) = LOWER(?))")

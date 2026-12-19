@@ -3795,5 +3795,132 @@ class TestV214DoctorCLI(unittest.TestCase):
                 srv.server_close()
 
 
+class TestV216AuditSinceHours(unittest.TestCase):
+    def test_v216_audit_feed_and_export_since_hours_filter(self) -> None:
+        """VaultStore.list_audit_events, GET /api/audit-feed & /export support since_hours time-window filtering."""
+        import csv
+        import io
+        import time
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.launcher import BrowserLauncher
+        from hub.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            acc = store.create_account({"label": "AuditWin", "email": "audit@example.com"})
+
+            e_recent = store.append_audit_event(
+                account_id=acc["id"],
+                account_label="AuditWin",
+                tool_name="browser_snapshot",
+                action_type="read",
+                status="ok",
+                detail="recent-10m",
+            )
+            e_today = store.append_audit_event(
+                account_id=acc["id"],
+                account_label="AuditWin",
+                tool_name="browser_click",
+                action_type="write",
+                status="ok",
+                detail="today-5h",
+            )
+            e_old = store.append_audit_event(
+                account_id=acc["id"],
+                account_label="AuditWin",
+                tool_name="browser_navigate",
+                action_type="write",
+                status="blocked_domain",
+                detail="old-48h",
+            )
+
+            now = time.time()
+            with store._connect() as conn:
+                conn.execute("UPDATE audit_log SET ts = ? WHERE id = ?", (now - 600, e_recent["id"]))
+                conn.execute("UPDATE audit_log SET ts = ? WHERE id = ?", (now - 5 * 3600, e_today["id"]))
+                conn.execute("UPDATE audit_log SET ts = ? WHERE id = ?", (now - 48 * 3600, e_old["id"]))
+                conn.commit()
+
+            # 1. Direct VaultStore filtering
+            self.assertEqual([e["detail"] for e in store.list_audit_events(since_hours=1)], ["recent-10m"])
+            self.assertEqual(
+                [e["detail"] for e in store.list_audit_events(since_hours=24)],
+                ["recent-10m", "today-5h"],
+            )
+            self.assertEqual(len(store.list_audit_events(since_hours=None)), 3)
+            self.assertEqual(len(store.list_audit_events(since_hours=0)), 3)
+            self.assertEqual(len(store.list_audit_events(since_hours=-2)), 3)
+
+            # 2. HTTP /api/audit-feed & /api/audit-feed/export
+            launcher = BrowserLauncher(store)
+            launcher.running_ids = lambda: []  # type: ignore[method-assign]
+            handler_cls = make_handler(store, launcher, api_token="v216-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                # since_hours=1 -> only recent-10m
+                req1 = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/audit-feed?since_hours=1",
+                    headers={"X-Handoff-Token": "v216-tok"},
+                    method="GET",
+                )
+                with opener.open(req1, timeout=5) as resp:
+                    d1 = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(d1["total"], 1)
+                self.assertEqual(d1["events"][0]["detail"], "recent-10m")
+
+                # since_hours=24 -> recent-10m + today-5h
+                req24 = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/audit-feed?since_hours=24",
+                    headers={"X-Handoff-Token": "v216-tok"},
+                    method="GET",
+                )
+                with opener.open(req24, timeout=5) as resp:
+                    d24 = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(d24["total"], 2)
+                self.assertEqual([e["detail"] for e in d24["events"]], ["recent-10m", "today-5h"])
+
+                # Invalid since_hours gracefully falls back to all
+                req_bad = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/audit-feed?since_hours=notanumber",
+                    headers={"X-Handoff-Token": "v216-tok"},
+                    method="GET",
+                )
+                with opener.open(req_bad, timeout=5) as resp:
+                    d_bad = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(d_bad["total"], 3)
+
+                # Export JSON with since_hours=1
+                req_exp_json = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/audit-feed/export?format=json&since_hours=1",
+                    headers={"X-Handoff-Token": "v216-tok"},
+                    method="GET",
+                )
+                with opener.open(req_exp_json, timeout=5) as resp:
+                    exp_json = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(exp_json["total"], 1)
+                self.assertEqual(exp_json["filters"]["since_hours"], 1.0)
+                self.assertEqual(exp_json["events"][0]["detail"], "recent-10m")
+
+                # Export CSV with since_hours=24
+                req_exp_csv = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/audit-feed/export?format=csv&since_hours=24",
+                    headers={"X-Handoff-Token": "v216-tok"},
+                    method="GET",
+                )
+                with opener.open(req_exp_csv, timeout=5) as resp:
+                    csv_text = resp.read().decode("utf-8-sig")
+                rows = list(csv.DictReader(io.StringIO(csv_text)))
+                self.assertEqual(len(rows), 2)
+                self.assertEqual([r["detail"] for r in rows], ["recent-10m", "today-5h"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

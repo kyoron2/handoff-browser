@@ -29,7 +29,7 @@ import { closeDrawer } from '../components/drawer.js';
 const loginHealthCache = new Map();
 const proxyLatencyCache = new Map();
 
-export function renderFilterBar(all) {
+export function renderFilterBar(all, filteredCount = all.length) {
   const bar = $('accountFilterBar');
   if (!all.length) {
     bar.style.display = 'none';
@@ -104,10 +104,14 @@ export function renderFilterBar(all) {
       </button>
     </div>`;
 
+  const isFiltered = store.activeFilter !== 'all' || Boolean(store.searchQuery.trim());
+  const matchCountHtml = isFiltered
+    ? `<span class="filter-match-count">显示 ${filteredCount} / ${all.length} 个独立窗口</span>`
+    : '';
   const manageTagsHtml = tagCounts.size > 0
     ? `<button type="button" class="filter-chip filter-chip-manage" data-bar-action="manage-tags" title="重命名、合并或清理标签">管理标签</button>`
     : '';
-  const html = `<div class="filter-chips-group">${chipsHtml}${manageTagsHtml}</div><div class="filter-right-group">${bundleActionsHtml}${launchRecentHtml}${runningActionHtml}${sortSelectHtml}${multiSelectBtnHtml}${viewSwitchHtml}</div>`;
+  const html = `<div class="filter-chips-group">${chipsHtml}${manageTagsHtml}${matchCountHtml}</div><div class="filter-right-group">${bundleActionsHtml}${launchRecentHtml}${runningActionHtml}${sortSelectHtml}${multiSelectBtnHtml}${viewSwitchHtml}</div>`;
 
   if (html !== store.lastFilterBarHtml) {
     bar.innerHTML = html;
@@ -230,13 +234,9 @@ export function renderAccounts() {
     cdpBadge.style.display = activeCdpCount > 0 ? '' : 'none';
   }
 
-  renderFilterBar(all);
-  renderWorkspaceSetsBar();
-  if (all.length > 0 && !store.workspaceSetsLoaded) {
-    loadWorkspaceSets();
-  }
-
   if (all.length === 0) {
+    renderFilterBar(all, 0);
+    renderWorkspaceSetsBar();
     const legacyList = Array.isArray(store.state.legacy_candidates) ? store.state.legacy_candidates : [];
     const legacyBanner = legacyList.length > 0
       ? `<div class="cdp-banner warn" style="margin-bottom:16px;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
@@ -280,15 +280,31 @@ export function renderAccounts() {
     }
     if (q) {
       const tagText = (Array.isArray(a.tags) ? a.tags.join(' ') : '').toLowerCase();
+      const quickUrlText = (Array.isArray(a.quick_urls)
+        ? a.quick_urls.map((u) => `${u.label || ''} ${u.url || ''}`).join(' ')
+        : ''
+      ).toLowerCase();
+      const domainsText = (Array.isArray(a.ai_allowed_domains_list)
+        ? a.ai_allowed_domains_list.join(' ')
+        : String(a.ai_allowed_domains || '')
+      ).toLowerCase();
       return (
         (a.label || '').toLowerCase().includes(q) ||
         (a.email || '').toLowerCase().includes(q) ||
         (a.notes || '').toLowerCase().includes(q) ||
-        tagText.includes(q)
+        tagText.includes(q) ||
+        quickUrlText.includes(q) ||
+        domainsText.includes(q)
       );
     }
     return true;
   });
+
+  renderFilterBar(all, filtered.length);
+  renderWorkspaceSetsBar();
+  if (!store.workspaceSetsLoaded) {
+    loadWorkspaceSets();
+  }
 
   if (filtered.length === 0) {
     const noMatchHtml = `

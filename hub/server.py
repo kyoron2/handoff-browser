@@ -808,12 +808,22 @@ def make_handler(
                     tool_filter = (qs.get("tool") or [""])[0].strip() or None
                     status_filter = (qs.get("status") or [""])[0].strip() or None
                     q_filter = (qs.get("q") or [""])[0].strip() or None
+                    raw_since = (qs.get("since_hours") or [""])[0].strip()
+                    since_hours: float | None = None
+                    if raw_since:
+                        try:
+                            val = float(raw_since)
+                            if 0 < val < 876000:
+                                since_hours = val
+                        except ValueError:
+                            since_hours = None
                     events = store.list_audit_events(
                         limit=lim,
                         account_id=acc_filter,
                         tool=tool_filter,
                         status=status_filter,
                         q=q_filter,
+                        since_hours=since_hours,
                     )
                     self._send_json({"events": events, "total": len(events)})
                     return
@@ -832,12 +842,22 @@ def make_handler(
                     tool_filter = (qs.get("tool") or [""])[0].strip() or None
                     status_filter = (qs.get("status") or [""])[0].strip() or None
                     q_filter = (qs.get("q") or [""])[0].strip() or None
+                    raw_since = (qs.get("since_hours") or [""])[0].strip()
+                    since_hours_exp: float | None = None
+                    if raw_since:
+                        try:
+                            val = float(raw_since)
+                            if 0 < val < 876000:
+                                since_hours_exp = val
+                        except ValueError:
+                            since_hours_exp = None
                     events = store.list_audit_events(
                         limit=lim,
                         account_id=acc_filter,
                         tool=tool_filter,
                         status=status_filter,
                         q=q_filter,
+                        since_hours=since_hours_exp,
                         max_limit=2000,
                     )
                     safe_events = [
@@ -859,6 +879,7 @@ def make_handler(
                                     "tool": tool_filter or "",
                                     "status": status_filter or "",
                                     "q": q_filter or "",
+                                    "since_hours": since_hours_exp,
                                 },
                                 "events": safe_events,
                             },

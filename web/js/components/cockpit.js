@@ -10,6 +10,7 @@ let cockpitAccountFilter = '';
 let cockpitToolFilter = '';
 let cockpitStatusFilter = '';
 let cockpitQuery = '';
+let cockpitSinceHours = '';
 let cockpitLoading = false;
 let cockpitAutoRefreshTimer = null;
 
@@ -19,6 +20,7 @@ function buildCockpitFilterParams(extra = {}) {
   if (cockpitToolFilter) qs.set('tool', cockpitToolFilter);
   if (cockpitStatusFilter) qs.set('status', cockpitStatusFilter);
   if (cockpitQuery.trim()) qs.set('q', cockpitQuery.trim());
+  if (cockpitSinceHours) qs.set('since_hours', cockpitSinceHours);
   return qs;
 }
 
@@ -248,6 +250,17 @@ export function setCockpitStatusFilter(status) {
 
 export function setCockpitQuery(q) {
   cockpitQuery = q || '';
+  refreshCockpitFeed();
+}
+
+export function setCockpitSinceHours(hours) {
+  cockpitSinceHours = String(hours || '').trim();
+  const group = $('cockpitTimeRangeGroup');
+  if (group) {
+    group.querySelectorAll('[data-since-hours]').forEach((btn) => {
+      btn.classList.toggle('active', (btn.dataset.sinceHours || '') === cockpitSinceHours);
+    });
+  }
   refreshCockpitFeed();
 }
 
