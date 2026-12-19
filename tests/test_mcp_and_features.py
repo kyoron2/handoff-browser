@@ -3507,5 +3507,84 @@ class TestV210WorkspaceSetsAndInventoryImport(unittest.TestCase):
                 srv.server_close()
 
 
+class TestV211SafeCacheClear(unittest.TestCase):
+    def test_v211_clear_cache_preserves_login_state_and_blocks_while_running(self) -> None:
+        """POST /api/accounts/{id}/clear-cache returns 409 while running, deletes only cache dirs when stopped."""
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.launcher import BrowserLauncher
+        from hub.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            acc = store.create_account({"label": "CacheWin", "email": "cache@example.com"})
+            pdir = Path(acc["profile_dir"])
+
+            # Seed whitelisted cache files
+            for rel in ("Default/Cache", "Default/Code Cache", "Default/GPUCache", "ShaderCache"):
+                d = pdir / rel
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "blob.bin").write_bytes(b"X" * 4096)
+
+            # Seed simulated login state & user data that MUST NEVER be touched
+            cookies_f = pdir / "Default" / "Network" / "Cookies"
+            ls_f = pdir / "Default" / "Local Storage" / "leveldb" / "001.ldb"
+            prefs_f = pdir / "Default" / "Preferences"
+            for f, payload in ((cookies_f, b"cookie-session"), (ls_f, b"ls-session"), (prefs_f, b'{"ok":true}')):
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(payload)
+
+            launcher = BrowserLauncher(store)
+            running_flag = {"on": True}
+            launcher.is_running = lambda aid: running_flag["on"] and aid == acc["id"]  # type: ignore[method-assign]
+
+            handler_cls = make_handler(store, launcher, api_token="v211-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                # 1. While running -> 409 Conflict
+                req1 = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/accounts/{acc['id']}/clear-cache",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", "X-Handoff-Token": "v211-tok"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    opener.open(req1, timeout=5)
+                self.assertEqual(ctx.exception.code, 409)
+
+                # 2. Stopped -> 200 OK, cache dirs removed, login state untouched
+                running_flag["on"] = False
+                req2 = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/accounts/{acc['id']}/clear-cache",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", "X-Handoff-Token": "v211-tok"},
+                    method="POST",
+                )
+                with opener.open(req2, timeout=5) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+
+                self.assertTrue(res["ok"])
+                self.assertGreaterEqual(res["freed_bytes"], 4 * 4096)
+                self.assertEqual(
+                    set(res["removed_dirs"]),
+                    {"Default/Cache", "Default/Code Cache", "Default/GPUCache", "ShaderCache"},
+                )
+                # Cache dirs removed
+                self.assertFalse((pdir / "Default/Cache").exists())
+                self.assertFalse((pdir / "ShaderCache").exists())
+                # Login state files 100% preserved
+                self.assertEqual(cookies_f.read_bytes(), b"cookie-session")
+                self.assertEqual(ls_f.read_bytes(), b"ls-session")
+                self.assertEqual(prefs_f.read_bytes(), b'{"ok":true}')
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

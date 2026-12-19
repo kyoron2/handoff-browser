@@ -1734,6 +1734,17 @@ def make_handler(
                         self._send_json({"ok": True, "account_id": acc_id, **res})
                         return
 
+                    if action == "clear-cache":
+                        acc = store.get_account(acc_id)
+                        if not acc:
+                            raise KeyError("账号不存在")
+                        if launcher.is_running(acc_id):
+                            self._send_json({"error": "请先关闭该独立窗口再清理缓存"}, status=409)
+                            return
+                        res = launcher.clear_profile_cache(acc_id)
+                        self._send_json(res)
+                        return
+
                     if action == "test-proxy":
                         acc = store.get_account(acc_id)
                         if not acc:
@@ -1819,11 +1830,6 @@ def make_handler(
                     if action == "shortcut":
                         lnk = launcher.create_desktop_shortcut(acc_id, app_mode=bool(body.get("app_mode")))
                         self._send_json({"ok": True, "path": lnk})
-                        return
-
-                    if action == "clear-cache":
-                        res = launcher.clear_profile_cache(acc_id)
-                        self._send_json(res)
                         return
 
                     if action == "playbooks":

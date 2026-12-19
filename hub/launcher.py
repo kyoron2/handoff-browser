@@ -1053,6 +1053,62 @@ class BrowserLauncher:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             return list(pool.map(_check_one, clean_ids))
 
+    SAFE_CACHE_SUBDIRS: tuple[str, ...] = (
+        "Default/Cache",
+        "Default/Code Cache",
+        "Default/GPUCache",
+        "Default/GrShaderCache",
+        "ShaderCache",
+        "GraphiteDawnCache",
+    )
+
+    def clear_profile_cache(self, account_id: str) -> dict[str, Any]:
+        """Safely delete strictly whitelisted temporary cache subdirectories without touching login state."""
+        pid_str = _validate_profile_id(account_id)
+        acc = self.store.get_account(pid_str)
+        if not acc:
+            raise KeyError("账号不存在")
+        if self.is_running(pid_str):
+            raise RuntimeError("请先关闭该独立窗口再清理缓存")
+
+        profile_dir = Path(str(acc["profile_dir"])).resolve()
+        freed_bytes = 0
+        removed_dirs: list[str] = []
+
+        if profile_dir.is_dir():
+            for rel in self.SAFE_CACHE_SUBDIRS:
+                candidate = (profile_dir / rel).resolve()
+                try:
+                    candidate.relative_to(profile_dir)
+                except ValueError:
+                    continue
+                if candidate == profile_dir or candidate.is_symlink() or not candidate.is_dir():
+                    continue
+                dir_bytes = 0
+                for p in candidate.rglob("*"):
+                    if p.is_file() and not p.is_symlink():
+                        try:
+                            dir_bytes += p.stat().st_size
+                        except OSError:
+                            pass
+                try:
+                    shutil.rmtree(candidate)
+                    freed_bytes += dir_bytes
+                    removed_dirs.append(rel)
+                except OSError:
+                    pass
+
+        after = _dir_size_mb(profile_dir)
+        self._size_cache[account_id] = (time.monotonic(), after)
+        return {
+            "ok": True,
+            "account_id": account_id,
+            "freed_bytes": freed_bytes,
+            "freed_mb": round(freed_bytes / (1024 * 1024), 2),
+            "size_mb": after,
+            "removed_dirs": removed_dirs,
+        }
+
     def running_ids(self) -> list[str]:
         candidates: dict[str, set[int]] = {}
         with self._lock:
@@ -1541,36 +1597,6 @@ class BrowserLauncher:
         if res.returncode != 0:
             raise RuntimeError(f"创建桌面快捷方式失败: {redact_proxy_url(res.stderr.strip())}")
         return str(lnk_path)
-
-    def clear_profile_cache(self, account_id: str) -> dict[str, Any]:
-        """Clear browser Cache/Code Cache/GPUCache while preserving Cookies & Login Data."""
-        pid_str = _validate_profile_id(account_id)
-        profile_dir = PROFILES_DIR / pid_str
-        if not profile_dir.exists():
-            return {"freed_mb": 0.0, "size_mb": 0.0}
-
-        running_pids = self._find_profile_pids(pid_str, force=True)
-        if running_pids:
-            if pid_str in self.running_cdp_ports(force=False) or _find_visible_windows(running_pids):
-                raise ValueError("该账号的独立窗口正在运行，请先关闭窗口再清理缓存")
-            # Only a window-less background process holds the profile: stop it before deleting files.
-            self.stop(pid_str)
-
-        before = _dir_size_mb(profile_dir)
-        cache_targets = [
-            profile_dir / "Default" / "Cache",
-            profile_dir / "Default" / "Code Cache",
-            profile_dir / "Default" / "GPUCache",
-            profile_dir / "GrShaderCache",
-            profile_dir / "ShaderCache",
-            profile_dir / "Default" / "Service Worker" / "CacheStorage",
-        ]
-        for target in cache_targets:
-            if target.exists():
-                shutil.rmtree(target, ignore_errors=True)
-        after = _dir_size_mb(profile_dir)
-        self._size_cache[pid_str] = (time.monotonic(), after)
-        return {"freed_mb": round(max(0.0, before - after), 1), "size_mb": after}
 
     def profile_size_mb(self, account_id: str, force: bool = False) -> float:
         now = time.monotonic()

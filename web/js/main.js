@@ -362,6 +362,62 @@ function bindEvents() {
   if (openPaletteBtn) {
     openPaletteBtn.addEventListener('click', openPalette);
   }
+  const shortcutsModal = $('shortcutsModal');
+  const toggleShortcutsModal = (forceState) => {
+    if (!shortcutsModal) return;
+    const next = typeof forceState === 'boolean' ? forceState : !shortcutsModal.classList.contains('open');
+    shortcutsModal.classList.toggle('open', next);
+  };
+  const openShortcutsBtn = $('openShortcutsBtn');
+  if (openShortcutsBtn) {
+    openShortcutsBtn.addEventListener('click', () => toggleShortcutsModal(true));
+  }
+  const shortcutsCloseBtn = $('shortcutsCloseBtn');
+  if (shortcutsCloseBtn) {
+    shortcutsCloseBtn.addEventListener('click', () => toggleShortcutsModal(false));
+  }
+  if (shortcutsModal) {
+    shortcutsModal.addEventListener('click', (e) => {
+      if (e.target === shortcutsModal) toggleShortcutsModal(false);
+    });
+  }
+
+  // Global power-user hotkeys: Alt+1..9 launch top windows, ? opens cheatsheet, Esc closes modals
+  document.addEventListener('keydown', (e) => {
+    const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
+    const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || (document.activeElement && document.activeElement.isContentEditable);
+
+    if (e.key === 'Escape') {
+      if (shortcutsModal && shortcutsModal.classList.contains('open')) {
+        e.preventDefault();
+        toggleShortcutsModal(false);
+        return;
+      }
+      const wsM = $('workspaceSetModal');
+      if (wsM && wsM.classList.contains('open')) {
+        e.preventDefault();
+        closeWorkspaceSetModal();
+        return;
+      }
+    }
+
+    if (isTyping) return;
+
+    if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      toggleShortcutsModal();
+      return;
+    }
+
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+      const idx = Number(e.key) - 1;
+      const targetId = Array.isArray(store.renderedAccountIds) ? store.renderedAccountIds[idx] : null;
+      if (targetId) {
+        e.preventDefault();
+        launchAccount(targetId, 'normal');
+      }
+    }
+  });
 
   // Register Ctrl/Cmd+K Palette handlers
   registerPaletteHandlers({

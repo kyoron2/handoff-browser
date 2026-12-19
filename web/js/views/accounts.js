@@ -336,6 +336,7 @@ export function renderAccounts() {
     if (rx !== ry) return ry - rx;
     return x.idx - y.idx;
   });
+  store.renderedAccountIds = indexed.map((item) => item.a.id);
 
   const defaultProxyPort = (store.state.settings.flclash_port || '').trim();
   const defaultProxyHost = (store.state.settings.flclash_host || '').trim();
@@ -525,6 +526,10 @@ export function renderAccounts() {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
           <span>${esc(t('card.menu_cdp'))}</span>
         </button>
+        <button class="menu-item" type="button" data-action="clear-cache" data-id="${esc(a.id)}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+          <span>清理缓存（不掉登录）</span>
+        </button>
         ${a.running ? `
         <button class="menu-item" type="button" data-action="stop" data-id="${esc(a.id)}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
@@ -570,7 +575,7 @@ export function renderAccounts() {
     return label ? `<div class="card-usage-line">${esc(label)}</div>` : '';
   };
 
-  const renderCard = (a) => {
+  const renderCard = (a, displayIdx) => {
     const initial = esc(initialOf(a.label, a.email, 'H'));
     const avatarColor = resolveAccountAvatarColor(a, avatarColorMap);
     const proxyChip = resolveProxyChip(a);
@@ -581,6 +586,9 @@ export function renderAccounts() {
     const showNote = !isDefaultAutoNote(a.notes);
     const domains = parseDomains(a);
     const quickUrls = parseQuickUrls(a);
+    const hotkeyBadge = a.pinned && displayIdx < 9
+      ? `<kbd class="kbd-hotkey-hint" title="按 Alt+${displayIdx + 1} 秒开此独立窗口">Alt+${displayIdx + 1}</kbd>`
+      : '';
 
     const isSelected = store.selectedAccountIds.has(a.id);
     const isEditingNote = store.editingNoteAccId === a.id;
@@ -616,6 +624,7 @@ export function renderAccounts() {
           </div>
 
           <div class="card-top-actions">
+            ${hotkeyBadge}
             ${renderGuardPopover(a, domains)}
             <button class="btn btn-ghost btn-icon" type="button" title="${esc(t('card.menu_edit'))}" aria-label="${esc(t('card.menu_edit'))}" data-action="open-edit" data-id="${esc(a.id)}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
@@ -781,7 +790,7 @@ export function renderAccounts() {
     : '';
   const bodyHtml = store.accountsViewMode === 'list'
     ? `<div class="account-list">${indexed.map((item) => renderListRow(item.a)).join('')}</div>`
-    : `<div class="account-grid">${indexed.map((item) => renderCard(item.a)).join('')}</div>`;
+    : `<div class="account-grid">${indexed.map((item, displayIdx) => renderCard(item.a, displayIdx)).join('')}</div>`;
   const selectedCount = store.selectedAccountIds.size;
   const batchBarHtml = (store.multiSelectMode && selectedCount > 0)
     ? `<div class="accounts-batch-bar" id="accountsBatchBar">
@@ -940,7 +949,8 @@ export async function createShortcut(id) {
 export async function clearCache(id) {
   try {
     const res = await api(`/api/accounts/${id}/clear-cache`, { method: 'POST', body: JSON.stringify({}) });
-    toast(t('toast.cache_cleared', { mb: res.freed_mb }), 'success');
+    const mb = Number(res.freed_mb || 0).toFixed(1);
+    toast(`已释放 ${mb} MB 临时缓存，登录态不受影响`, 'success');
     refreshState();
   } catch (e) {
     toast(e.message, 'error');
