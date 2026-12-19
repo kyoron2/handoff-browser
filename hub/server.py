@@ -15,7 +15,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from hub import __version__
 from hub.dpapi import copy_secret_to_clipboard
@@ -504,6 +504,39 @@ def make_handler(
                     self._send_json(res)
                     return
 
+                if path == "/api/audit-feed":
+                    qs = parse_qs(parsed.query)
+                    raw_limit = (qs.get("limit") or ["50"])[0]
+                    try:
+                        lim = int(raw_limit)
+                    except ValueError:
+                        lim = 50
+                    acc_filter = (qs.get("account_id") or [""])[0].strip() or None
+                    events = store.list_audit_events(limit=lim, account_id=acc_filter)
+                    self._send_json({"events": events, "total": len(events)})
+                    return
+
+                if path == "/api/bundles":
+                    running_set = set(launcher.running_ids())
+                    tag_map: dict[str, list[str]] = {}
+                    for acc in store.list_accounts():
+                        for t in acc.get("tags") or []:
+                            clean_t = str(t).strip()
+                            if not clean_t:
+                                continue
+                            tag_map.setdefault(clean_t, []).append(acc["id"])
+                    bundles = [
+                        {
+                            "tag": tag_name,
+                            "account_ids": ids,
+                            "total": len(ids),
+                            "running": sum(1 for aid in ids if aid in running_set),
+                        }
+                        for tag_name, ids in sorted(tag_map.items(), key=lambda kv: (-len(kv[1]), kv[0].lower()))
+                    ]
+                    self._send_json({"bundles": bundles})
+                    return
+
                 if path == "/api/proxy/detect":
                     self._send_json({"ok": True, **detect_local_proxy()})
                     return
@@ -930,6 +963,78 @@ def make_handler(
                     self._send_json(bundle)
                     return
 
+                if path == "/api/bundles/launch":
+                    tag = str(body.get("tag") or "").strip()
+                    if not tag:
+                        raise ValueError("请指定要启动的标签名称 tag")
+                    enable_cdp = bool(body.get("enable_cdp", True))
+                    mode = str(body.get("mode") or "normal").strip()
+                    if mode not in ("normal", "incognito"):
+                        mode = "normal"
+                    matching = [a for a in store.list_accounts() if tag in (a.get("tags") or [])]
+                    launched: list[dict[str, Any]] = []
+                    reused: list[dict[str, Any]] = []
+                    failed: list[dict[str, Any]] = []
+                    for acc in matching:
+                        try:
+                            res = launcher.launch(acc["id"], mode=mode, enable_cdp=enable_cdp)
+                            item = {
+                                "id": acc["id"],
+                                "label": acc["label"],
+                                "cdp_port": res.get("cdp_port"),
+                                "cdp_http": res.get("cdp_http"),
+                                "reused": bool(res.get("reused")),
+                            }
+                            if res.get("reused"):
+                                reused.append(item)
+                            else:
+                                launched.append(item)
+                        except Exception as exc:
+                            failed.append(
+                                {
+                                    "id": acc["id"],
+                                    "label": acc["label"],
+                                    "error": redact_proxy_url(str(exc)),
+                                }
+                            )
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "tag": tag,
+                            "launched": launched,
+                            "reused": reused,
+                            "failed": failed,
+                        }
+                    )
+                    return
+
+                if path == "/api/bundles/stop":
+                    tag = str(body.get("tag") or "").strip()
+                    if not tag:
+                        raise ValueError("请指定要关闭的标签名称 tag")
+                    running_set = set(launcher.running_ids())
+                    matching = [a for a in store.list_accounts() if tag in (a.get("tags") or [])]
+                    stopped: list[dict[str, Any]] = []
+                    already_stopped: list[dict[str, Any]] = []
+                    for acc in matching:
+                        if acc["id"] not in running_set:
+                            already_stopped.append({"id": acc["id"], "label": acc["label"]})
+                            continue
+                        try:
+                            launcher.stop(acc["id"])
+                            stopped.append({"id": acc["id"], "label": acc["label"]})
+                        except Exception:
+                            already_stopped.append({"id": acc["id"], "label": acc["label"]})
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "tag": tag,
+                            "stopped": stopped,
+                            "already_stopped": already_stopped,
+                        }
+                    )
+                    return
+
                 if path == "/api/vault/import":
                     res = store.import_portable(body.get("bundle", {}), body.get("passphrase", ""))
                     if on_accounts_changed:
@@ -998,6 +1103,15 @@ def make_handler(
                         if on_accounts_changed:
                             on_accounts_changed()
                         self._send_json(sanitize_account_proxy_fields(acc))
+                        return
+
+                    if action == "ai-guard":
+                        ai_ro = bool(body["ai_readonly"]) if "ai_readonly" in body and body["ai_readonly"] is not None else None
+                        ai_pa = bool(body["ai_paused"]) if "ai_paused" in body and body["ai_paused"] is not None else None
+                        acc = store.set_ai_guard(acc_id, ai_readonly=ai_ro, ai_paused=ai_pa)
+                        if on_accounts_changed:
+                            on_accounts_changed()
+                        self._send_json({"ok": True, "account": sanitize_account_proxy_fields(acc)})
                         return
 
                     if action == "stop":
@@ -1115,6 +1229,10 @@ def make_handler(
                     return
             parts = parsed.path.strip("/").split("/")
             try:
+                if parsed.path == "/api/audit-feed":
+                    deleted = store.clear_audit_events()
+                    self._send_json({"ok": True, "deleted": deleted})
+                    return
                 if len(parts) == 3 and parts[0] == "api" and parts[1] == "accounts":
                     acc = store.update_account(parts[2], self._read_json())
                     store.maybe_auto_sync_push()
@@ -1162,6 +1280,10 @@ def make_handler(
                     return
             parts = parsed.path.strip("/").split("/")
             try:
+                if parsed.path == "/api/audit-feed":
+                    deleted = store.clear_audit_events()
+                    self._send_json({"ok": True, "deleted": deleted})
+                    return
                 if len(parts) == 3 and parts[0] == "api" and parts[1] == "accounts":
                     acc_id = parts[2]
                     store.delete_account(acc_id)

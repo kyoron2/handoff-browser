@@ -1544,6 +1544,7 @@ class MCPServer:
                             tool_args,
                             resolve_account_fn=lambda q: _resolve_account(self.store, q),
                             launcher=self.launcher,
+                            audit_log_fn=self.store.append_audit_event,
                         )
                         return {
                             "jsonrpc": "2.0",

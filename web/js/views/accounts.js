@@ -56,11 +56,24 @@ export function renderFilterBar(all) {
     chips.push({ key: `tag:${tag}`, label: tag, count });
   }
 
-  const html = chips
+  const chipsHtml = chips
     .map(
       (c) => `<button type="button" class="filter-chip ${store.activeFilter === c.key ? 'active' : ''}" data-filter="${esc(c.key)}">${esc(c.label)} <span class="filter-chip-count">${c.count}</span></button>`
     )
     .join('');
+
+  let bundleActionsHtml = '';
+  if (store.activeFilter.startsWith('tag:')) {
+    const activeTag = store.activeFilter.slice(4);
+    const tagTotal = tagCounts.get(activeTag) || 0;
+    bundleActionsHtml = `
+      <div class="bundle-actions">
+        <button type="button" class="btn btn-sm btn-primary" data-bundle-action="launch" data-tag="${esc(activeTag)}">一键打开整组独立窗口 (${tagTotal})</button>
+        <button type="button" class="btn btn-sm" data-bundle-action="stop" data-tag="${esc(activeTag)}">一键关闭整组</button>
+      </div>`;
+  }
+
+  const html = `<div class="filter-chips-group">${chipsHtml}</div>${bundleActionsHtml}`;
 
   if (html !== store.lastFilterBarHtml) {
     bar.innerHTML = html;
@@ -444,6 +457,31 @@ export function renderAccounts() {
 
         ${showNote ? `<div class="card-note" title="${esc(a.notes)}">${esc(a.notes)}</div>` : ''}
 
+        <div class="card-guard-row">
+          <button
+            class="guard-pill ${a.ai_readonly ? 'is-readonly' : ''}"
+            type="button"
+            data-action="toggle-ai-readonly"
+            data-id="${esc(a.id)}"
+            data-current="${a.ai_readonly ? '1' : '0'}"
+            title="只读护栏：允许 AI 查看与截图，自动拦截点击和输入等写操作"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span>${a.ai_readonly ? '只读护栏已开' : '只读护栏'}</span>
+          </button>
+          <button
+            class="guard-pill ${a.ai_paused ? 'is-paused' : ''}"
+            type="button"
+            data-action="toggle-ai-paused"
+            data-id="${esc(a.id)}"
+            data-current="${a.ai_paused ? '1' : '0'}"
+            title="一键急停：暂停 AI 接管此独立窗口，不影响你手动浏览"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+            <span>${a.ai_paused ? '已暂停 AI' : '暂停 AI'}</span>
+          </button>
+        </div>
+
         <div class="card-actions">
           <button class="${launchBtnCls}" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
@@ -631,4 +669,77 @@ export async function deleteAccount(id, label) {
   } catch (e) {
     toast(e.message, 'error');
   }
+}
+
+export async function toggleAiGuard(id, field, currentVal, btn = null) {
+  const nextVal = !currentVal;
+  const payload = field === 'ai_readonly' ? { ai_readonly: nextVal } : { ai_paused: nextVal };
+  const run = async () => {
+    try {
+      const res = await api(`/api/accounts/${id}/ai-guard`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const label = (res.account && res.account.label) || id;
+      if (field === 'ai_readonly') {
+        toast(
+          nextVal
+            ? `独立窗口「${label}」已开启只读护栏（将拦截 AI 写操作）`
+            : `独立窗口「${label}」已关闭只读护栏`,
+          nextVal ? 'info' : 'success'
+        );
+      } else {
+        toast(
+          nextVal
+            ? `已暂停 AI 接管独立窗口「${label}」`
+            : `已恢复 AI 接管独立窗口「${label}」`,
+          nextVal ? 'info' : 'success'
+        );
+      }
+      refreshState();
+    } catch (e) {
+      toast(`护栏设置失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, null, run);
+  return run();
+}
+
+export async function runBundleAction(action, tag, btn = null) {
+  const isLaunch = action === 'launch';
+  const endpoint = isLaunch ? '/api/bundles/launch' : '/api/bundles/stop';
+  const busyText = isLaunch ? '启动整组中...' : '关闭整组中...';
+  return withButtonBusy(btn, busyText, async () => {
+    try {
+      const res = await api(endpoint, {
+        method: 'POST',
+        body: JSON.stringify({ tag }),
+      });
+      if (isLaunch) {
+        const launched = (res.launched || []).length;
+        const reused = (res.reused || []).length;
+        const failed = (res.failed || []).length;
+        const parts = [];
+        if (launched > 0) parts.push(`新启动 ${launched} 个`);
+        if (reused > 0) parts.push(`已复用 ${reused} 个`);
+        if (failed > 0) parts.push(`失败 ${failed} 个`);
+        toast(
+          `分组「${tag}」独立窗口：${parts.join('，') || '操作完成'}`,
+          failed > 0 ? 'info' : 'success'
+        );
+      } else {
+        const stopped = (res.stopped || []).length;
+        const already = (res.already_stopped || []).length;
+        toast(
+          stopped > 0
+            ? `已关闭分组「${tag}」的 ${stopped} 个独立窗口`
+            : `分组「${tag}」当前没有运行中的独立窗口（${already} 个已关闭）`,
+          'info'
+        );
+      }
+      refreshState();
+    } catch (e) {
+      toast(`批量操作失败：${e.message}`, 'error');
+    }
+  });
 }

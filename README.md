@@ -112,6 +112,24 @@ handoff router --register
 handoff ui
 ```
 
+### Python SDK (3-Line Agent Integration)
+
+Connect any Python automation framework directly to an already-logged-in isolated browser window over localhost CDP (zero external dependencies):
+
+```python
+from hub import HandoffClient
+
+# 1. Playwright (Python)
+with HandoffClient().connect("work") as sess:
+    browser = playwright.chromium.connect_over_cdp(sess.cdp_http)
+    page = browser.contexts[0].pages[0]
+
+# 2. Browser-Use / Stagehand (pass sess.cdp_http or sess.cdp_ws)
+sess = HandoffClient().connect("work")
+# Browser-Use: Browser(config=BrowserConfig(cdp_url=sess.cdp_http))
+# Stagehand:   Stagehand(env="LOCAL", local_browser_launch_options={"cdp_url": sess.cdp_ws})
+```
+
 ---
 
 ## Security & Advanced Docs

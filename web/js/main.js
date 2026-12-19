@@ -33,7 +33,16 @@ import {
   createShortcut,
   clearCache,
   deleteAccount,
+  toggleAiGuard,
+  runBundleAction,
 } from './views/accounts.js';
+import {
+  openCockpitDrawer,
+  closeCockpitDrawer,
+  refreshCockpitFeed,
+  setCockpitAccountFilter,
+  clearCockpitFeed,
+} from './components/cockpit.js';
 import {
   renderUnifiedMcpCapabilities,
   renderUnifiedMcpTab,
@@ -284,13 +293,43 @@ function bindEvents() {
   // Primary CTAs (topbar)
   $('topbarOfficialLoginBtn').addEventListener('click', openOfficialLoginModal);
   $('manualAddBtn').addEventListener('click', () => openAccountDrawer(null, 'create'));
+  const openCockpitBtn = $('openCockpitBtn');
+  if (openCockpitBtn) {
+    openCockpitBtn.addEventListener('click', openCockpitDrawer);
+  }
 
-  // Search & filter bar
+  // AI Cockpit Drawer controls
+  const cockpitCloseBtn = $('cockpitCloseBtn');
+  if (cockpitCloseBtn) cockpitCloseBtn.addEventListener('click', closeCockpitDrawer);
+  const cockpitDrawer = $('cockpitDrawer');
+  if (cockpitDrawer) {
+    cockpitDrawer.addEventListener('click', (e) => {
+      if (e.target === cockpitDrawer) closeCockpitDrawer();
+    });
+  }
+  const cockpitFilter = $('cockpitAccountFilter');
+  if (cockpitFilter) {
+    cockpitFilter.addEventListener('change', (e) => setCockpitAccountFilter(e.target.value));
+  }
+  const cockpitRefreshBtn = $('cockpitRefreshBtn');
+  if (cockpitRefreshBtn) {
+    cockpitRefreshBtn.addEventListener('click', (e) => refreshCockpitFeed(e.currentTarget));
+  }
+  const cockpitClearBtn = $('cockpitClearBtn');
+  if (cockpitClearBtn) {
+    cockpitClearBtn.addEventListener('click', (e) => clearCockpitFeed(e.currentTarget));
+  }
+
+  // Search & filter bar (+ Workspace Bundles actions)
   $('accountSearchInput').addEventListener('input', (e) => {
     store.searchQuery = e.target.value;
     renderAccounts();
   });
   $('accountFilterBar').addEventListener('click', (e) => {
+    const bundleBtn = e.target.closest('[data-bundle-action]');
+    if (bundleBtn) {
+      return runBundleAction(bundleBtn.dataset.bundleAction, bundleBtn.dataset.tag || '', bundleBtn);
+    }
     const chip = e.target.closest('[data-filter]');
     if (!chip) return;
     store.activeFilter = chip.dataset.filter || 'all';
@@ -351,6 +390,8 @@ function bindEvents() {
       return;
     }
     if (action === 'toggle-pin') return togglePinAccount(id);
+    if (action === 'toggle-ai-readonly') return toggleAiGuard(id, 'ai_readonly', btn.dataset.current === '1', btn);
+    if (action === 'toggle-ai-paused') return toggleAiGuard(id, 'ai_paused', btn.dataset.current === '1', btn);
     if (action === 'launch') return launchAccount(id, btn.dataset.mode || 'normal', btn);
     if (action === 'reauth') return reauthAccount(id, btn);
     if (action === 'stop') return stopAccount(id, btn);
@@ -692,6 +733,8 @@ function bindEvents() {
     } else if (store.openMenuAccId) {
       store.openMenuAccId = null;
       renderAccounts();
+    } else if ($('cockpitDrawer') && $('cockpitDrawer').classList.contains('open')) {
+      closeCockpitDrawer();
     } else if ($('accountDrawer').classList.contains('open')) {
       closeDrawer();
     } else if ($('cdpModal').classList.contains('open')) {

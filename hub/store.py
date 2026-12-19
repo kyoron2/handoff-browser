@@ -302,6 +302,8 @@ class VaultStore:
         conn = sqlite3.connect(str(self.db_path), timeout=15)
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=15000")
             yield conn
             conn.commit()
         except Exception:
@@ -330,18 +332,45 @@ class VaultStore:
                     extra_keys_enc TEXT NOT NULL DEFAULT '',
                     pinned INTEGER NOT NULL DEFAULT 0,
                     tags TEXT NOT NULL DEFAULT '[]',
+                    ai_readonly INTEGER NOT NULL DEFAULT 0,
+                    ai_paused INTEGER NOT NULL DEFAULT 0,
                     last_launched_at REAL DEFAULT 0,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 )
                 """
             )
-            # Safe schema migration for existing vault.db files lacking pinned / tags
+            # Safe schema migration for existing vault.db files lacking pinned / tags / ai_guard columns
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(accounts)").fetchall()}
             if "pinned" not in cols:
                 conn.execute("ALTER TABLE accounts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             if "tags" not in cols:
                 conn.execute("ALTER TABLE accounts ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
+            if "ai_readonly" not in cols:
+                conn.execute("ALTER TABLE accounts ADD COLUMN ai_readonly INTEGER NOT NULL DEFAULT 0")
+            if "ai_paused" not in cols:
+                conn.execute("ALTER TABLE accounts ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    account_id TEXT NOT NULL,
+                    account_label TEXT NOT NULL DEFAULT '',
+                    tool_name TEXT NOT NULL,
+                    action_type TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    detail TEXT NOT NULL DEFAULT '',
+                    duration_ms REAL NOT NULL DEFAULT 0
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(ts DESC, id DESC)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_audit_log_account ON audit_log(account_id, id DESC)"
+            )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS settings (
@@ -412,6 +441,8 @@ class VaultStore:
             "notes": row["notes"],
             "pinned": bool(row["pinned"]) if "pinned" in row.keys() else False,
             "tags": _parse_tags_json(row["tags"]) if "tags" in row.keys() else [],
+            "ai_readonly": bool(row["ai_readonly"]) if "ai_readonly" in row.keys() else False,
+            "ai_paused": bool(row["ai_paused"]) if "ai_paused" in row.keys() else False,
             "has_password": bool(row["password_enc"]),
             "has_totp": has_totp,
             "totp": totp_preview,
@@ -577,6 +608,147 @@ class VaultStore:
             )
             conn.commit()
         return self.get_account(account_id)  # type: ignore[return-value]
+
+    # ── AI Guard & Local Operation Audit Feed (v2.0) ─────────────────────────
+
+    def set_ai_guard(
+        self,
+        account_id: str,
+        *,
+        ai_readonly: bool | None = None,
+        ai_paused: bool | None = None,
+    ) -> dict[str, Any]:
+        """Toggle or explicitly set per-account AI read-only guard / pause state."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT ai_readonly, ai_paused FROM accounts WHERE id = ?",
+                (account_id,),
+            ).fetchone()
+            if not row:
+                raise KeyError("账号不存在")
+            new_readonly = int(row["ai_readonly"] or 0) if ai_readonly is None else (1 if ai_readonly else 0)
+            new_paused = int(row["ai_paused"] or 0) if ai_paused is None else (1 if ai_paused else 0)
+            conn.execute(
+                "UPDATE accounts SET ai_readonly = ?, ai_paused = ?, updated_at = ? WHERE id = ?",
+                (new_readonly, new_paused, time.time(), account_id),
+            )
+            conn.commit()
+        return self.get_account(account_id)  # type: ignore[return-value]
+
+    def append_audit_event(
+        self,
+        account_id: str,
+        account_label: str,
+        tool_name: str,
+        action_type: str,
+        status: str,
+        detail: str = "",
+        duration_ms: float = 0.0,
+    ) -> dict[str, Any]:
+        """Persist a redacted MCP operation audit entry and trim audit_log to latest 500 rows."""
+        now = time.time()
+        safe_action = action_type if action_type in ("read", "write", "system") else "system"
+        safe_status = (
+            status
+            if status in ("ok", "blocked_readonly", "blocked_paused", "error")
+            else "error"
+        )
+        safe_detail = redact_proxy_url(str(detail or "").strip())[:240]
+        dur = round(max(0.0, float(duration_ms or 0.0)), 2)
+
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO audit_log (
+                    ts, account_id, account_label, tool_name, action_type, status, detail, duration_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now,
+                    str(account_id or ""),
+                    str(account_label or ""),
+                    str(tool_name or ""),
+                    safe_action,
+                    safe_status,
+                    safe_detail,
+                    dur,
+                ),
+            )
+            row_id = int(cur.lastrowid or 0)
+            # Keep only the latest 500 runtime audit entries
+            conn.execute(
+                """
+                DELETE FROM audit_log
+                WHERE id NOT IN (
+                    SELECT id FROM audit_log ORDER BY id DESC LIMIT 500
+                )
+                """
+            )
+            conn.commit()
+
+        return {
+            "id": row_id,
+            "ts": now,
+            "account_id": str(account_id or ""),
+            "account_label": str(account_label or ""),
+            "tool_name": str(tool_name or ""),
+            "action_type": safe_action,
+            "status": safe_status,
+            "detail": safe_detail,
+            "duration_ms": dur,
+        }
+
+    def list_audit_events(
+        self,
+        limit: int = 50,
+        account_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return most recent MCP operation audit entries (newest first)."""
+        lim = max(1, min(int(limit or 50), 500))
+        acc_filter = (account_id or "").strip()
+        with self._lock, self._connect() as conn:
+            if acc_filter:
+                rows = conn.execute(
+                    """
+                    SELECT id, ts, account_id, account_label, tool_name, action_type, status, detail, duration_ms
+                    FROM audit_log
+                    WHERE account_id = ?
+                    ORDER BY ts DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (acc_filter, lim),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, ts, account_id, account_label, tool_name, action_type, status, detail, duration_ms
+                    FROM audit_log
+                    ORDER BY ts DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (lim,),
+                ).fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "ts": float(r["ts"]),
+                "account_id": r["account_id"],
+                "account_label": r["account_label"],
+                "tool_name": r["tool_name"],
+                "action_type": r["action_type"],
+                "status": r["status"],
+                "detail": r["detail"],
+                "duration_ms": float(r["duration_ms"] or 0.0),
+            }
+            for r in rows
+        ]
+
+    def clear_audit_events(self) -> int:
+        """Delete all local runtime audit entries and return the number of rows deleted."""
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM audit_log")
+            conn.commit()
+            return int(cur.rowcount or 0)
 
     def touch_launched(self, account_id: str) -> None:
         with self._lock, self._connect() as conn:

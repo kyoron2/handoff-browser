@@ -397,3 +397,33 @@
     </div>
   </div>
 </div>
+
+<!-- AI Cockpit Drawer (Audit Feed & Guardrails) -->
+<div class="drawer-backdrop" id="cockpitDrawer" role="dialog" aria-modal="true" aria-labelledby="cockpitDrawerTitle">
+  <div class="drawer-panel">
+    <div class="drawer-header">
+      <div>
+        <h3 id="cockpitDrawerTitle">AI 驾驶舱</h3>
+        <p class="drawer-sub">独立窗口实时操作审计流（自动脱敏密码与输入明文）</p>
+      </div>
+      <button class="btn btn-ghost btn-icon" id="cockpitCloseBtn" type="button" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="cockpit-toolbar">
+      <select class="input cockpit-filter-select" id="cockpitAccountFilter" aria-label="按独立窗口筛选">
+        <option value="">全部独立窗口</option>
+      </select>
+      <span class="pill-tag" id="cockpitTotalBadge">0 条</span>
+      <div class="cockpit-toolbar-actions">
+        <button class="btn btn-sm" id="cockpitRefreshBtn" type="button">刷新</button>
+        <button class="btn btn-sm btn-ghost" id="cockpitClearBtn" type="button">清空记录</button>
+      </div>
+    </div>
+
+    <div class="drawer-body cockpit-body">
+      <div id="cockpitEventList" class="cockpit-event-list"></div>
+    </div>
+  </div>
+</div>

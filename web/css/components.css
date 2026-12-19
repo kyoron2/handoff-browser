@@ -1255,3 +1255,218 @@
 .menu-item {
   border-radius: 9px;
 }
+
+
+/* ==========================================================================
+   v2.0: Workspace Bundles, Per-Window AI Guardrails & AI Cockpit Drawer
+   ========================================================================== */
+
+.filter-bar {
+  justify-content: space-between;
+}
+
+.filter-chips-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.bundle-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.card-guard-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.guard-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.guard-pill svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.guard-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.guard-pill.is-readonly {
+  border-color: rgba(217, 119, 6, 0.35);
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.guard-pill.is-paused {
+  border-color: rgba(225, 29, 72, 0.35);
+  background: var(--rose-soft);
+  color: var(--rose);
+}
+
+/* AI Cockpit Drawer */
+.cockpit-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+
+.cockpit-filter-select {
+  flex: 1;
+  min-width: 150px;
+  height: 36px;
+  line-height: 1.4;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.cockpit-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.cockpit-body {
+  padding: 14px 20px;
+}
+
+.cockpit-event-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cockpit-event {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cockpit-event-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.cockpit-event-time {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.cockpit-event-acc {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cockpit-event-dur {
+  margin-left: auto;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.cockpit-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.cockpit-status-badge.is-ok {
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--emerald);
+}
+
+.cockpit-status-badge.is-warn {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.cockpit-status-badge.is-danger {
+  background: var(--rose-soft);
+  color: var(--rose);
+}
+
+.cockpit-event-body {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.cockpit-tool-name {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.cockpit-event-detail {
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.cockpit-empty {
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  padding: 36px 20px;
+  text-align: center;
+}
+
+.cockpit-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 6px;
+}
+
+.cockpit-empty-desc {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  max-width: 360px;
+  margin: 0 auto;
+}

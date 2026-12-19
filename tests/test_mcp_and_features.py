@@ -2135,5 +2135,230 @@ for raw in sys.stdin:
         asyncio.run(_run())
 
 
+class TestV2AICockpitBundlesAndSDK(unittest.TestCase):
+    def test_legacy_vault_migration_and_ghub_compat(self) -> None:
+        """Legacy vault.db without ai_readonly/ai_paused migrates cleanly; legacy .ghub imports losslessly."""
+        import sqlite3
+        from hub.dpapi import encrypt_portable_bundle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "vault.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE accounts (
+                        id TEXT PRIMARY KEY,
+                        label TEXT NOT NULL,
+                        email TEXT NOT NULL,
+                        tier TEXT NOT NULL DEFAULT 'cold',
+                        browser TEXT NOT NULL DEFAULT 'edge',
+                        proxy_url TEXT NOT NULL DEFAULT '',
+                        app_url TEXT NOT NULL DEFAULT 'https://mail.google.com',
+                        color TEXT NOT NULL DEFAULT '#3b82f6',
+                        notes TEXT NOT NULL DEFAULT '',
+                        password_enc TEXT NOT NULL DEFAULT '',
+                        totp_secret_enc TEXT NOT NULL DEFAULT '',
+                        backup_codes_enc TEXT NOT NULL DEFAULT '',
+                        extra_keys_enc TEXT NOT NULL DEFAULT '',
+                        last_launched_at REAL DEFAULT 0,
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO accounts (id, label, email, created_at, updated_at)
+                    VALUES ('legacy01', 'LegacyWork', 'legacy@example.com', 100.0, 100.0)
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            store = VaultStore(db_path=db_path)
+            acc = store.get_account("legacy01")
+            self.assertIsNotNone(acc)
+            assert acc is not None
+            self.assertFalse(acc["ai_readonly"])
+            self.assertFalse(acc["ai_paused"])
+
+            updated = store.set_ai_guard("legacy01", ai_readonly=True, ai_paused=False)
+            self.assertTrue(updated["ai_readonly"])
+            self.assertFalse(updated["ai_paused"])
+
+            # Legacy .ghub backup without ai_readonly / ai_paused / audit_log still imports cleanly
+            legacy_bundle = encrypt_portable_bundle(
+                {
+                    "exported_at": 1.0,
+                    "settings": {},
+                    "accounts": [{"label": "FromBackup", "email": "bk@example.com"}],
+                },
+                "OldPass2026!",
+            )
+            res = store.import_portable(legacy_bundle, "OldPass2026!")
+            self.assertEqual(res["imported"], 1)
+
+    def test_mcp_proxy_ai_guard_readonly_paused_and_audit_redaction(self) -> None:
+        """Verify ai_paused blocks all tools, ai_readonly allows read & blocks write, and secrets are redacted."""
+        import asyncio
+
+        mock_server_code = (
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    line = line.strip()\n"
+            "    if not line: continue\n"
+            "    msg = json.loads(line)\n"
+            "    mid = msg.get('id')\n"
+            "    if mid is None: continue\n"
+            "    m = msg.get('method')\n"
+            "    if m == 'initialize':\n"
+            "        res = {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'mock'}}\n"
+            "    elif m == 'tools/list':\n"
+            "        res = {'tools': [\n"
+            "            {'name': 'browser_snapshot', 'inputSchema': {'type': 'object', 'properties': {}}},\n"
+            "            {'name': 'browser_type', 'inputSchema': {'type': 'object', 'properties': {'ref': {'type': 'string'}, 'text': {'type': 'string'}}}},\n"
+            "            {'name': 'browser_click', 'inputSchema': {'type': 'object', 'properties': {'ref': {'type': 'string'}}}},\n"
+            "        ]}\n"
+            "    elif m == 'tools/call':\n"
+            "        res = {'content': [{'type': 'text', 'text': 'ok:' + msg['params']['name']}], 'isError': False}\n"
+            "    else:\n"
+            "        res = {}\n"
+            "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': res}) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                mock_script = tmp_path / "mock_pw_guard.py"
+                mock_script.write_text(mock_server_code, encoding="utf-8")
+
+                store = VaultStore(db_path=tmp_path / "vault.db")
+                acc = store.create_account({"label": "GuardAcc", "email": "guard@example.com"})
+                launcher = _FakeLauncher(store)
+                proxy = PlaywrightMCPProxy(
+                    command_override=[sys.executable, str(mock_script)],
+                    cache_path=tmp_path / "cache.json",
+                    discovery_timeout=10.0,
+                    use_builtin_fallback=False,
+                )
+                try:
+                    resolve = lambda _q: store.get_account(acc["id"])  # type: ignore[return-value]
+
+                    # 1. Read-only guard enabled: browser_snapshot succeeds, browser_type is blocked & redacted
+                    store.set_ai_guard(acc["id"], ai_readonly=True, ai_paused=False)
+                    snap_res = await proxy.call_tool(
+                        "browser_snapshot",
+                        {"account": "GuardAcc"},
+                        resolve,
+                        launcher,
+                        audit_log_fn=store.append_audit_event,
+                    )
+                    self.assertIn("ok:browser_snapshot", snap_res["content"][0]["text"])
+
+                    with self.assertRaises(PermissionError) as ro_ctx:
+                        await proxy.call_tool(
+                            "browser_type",
+                            {"account": "GuardAcc", "ref": "e12", "text": "SuperSecretPassword999!"},
+                            resolve,
+                            launcher,
+                            audit_log_fn=store.append_audit_event,
+                        )
+                    self.assertIn("只读护栏", str(ro_ctx.exception))
+
+                    # 2. Paused guard enabled: even read-only browser_snapshot is blocked immediately
+                    store.set_ai_guard(acc["id"], ai_readonly=False, ai_paused=True)
+                    with self.assertRaises(PermissionError) as pa_ctx:
+                        await proxy.call_tool(
+                            "browser_snapshot",
+                            {"account": "GuardAcc"},
+                            resolve,
+                            launcher,
+                            audit_log_fn=store.append_audit_event,
+                        )
+                    self.assertIn("已暂停 AI 接管", str(pa_ctx.exception))
+
+                    # 3. Verify audit_log entries & zero plaintext password leak
+                    events = store.list_audit_events(limit=10, account_id=acc["id"])
+                    statuses = [e["status"] for e in events]
+                    self.assertEqual(statuses, ["blocked_paused", "blocked_readonly", "ok"])
+                    all_details = " ".join(e["detail"] for e in events)
+                    self.assertNotIn("SuperSecretPassword999!", all_details)
+                    self.assertIn("text=***", events[1]["detail"])
+                finally:
+                    await proxy.close_all()
+
+        asyncio.run(_run())
+
+    def test_bundles_and_handoff_client_sdk_on_temp_port_18429(self) -> None:
+        """End-to-end test of /api/bundles, /api/audit-feed, /api/accounts/{id}/ai-guard & HandoffClient on 18429."""
+        from hub import HandoffClient
+        from hub.server import create_server
+
+        # Non-loopback URL must be rejected
+        with self.assertRaises(ValueError):
+            HandoffClient(base_url="https://evil.example:18429")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            a1 = store.create_account({"label": "Work1", "email": "w1@example.com", "tags": ["work", "daily"]})
+            a2 = store.create_account({"label": "Work2", "email": "w2@example.com", "tags": ["work"]})
+            store.create_account({"label": "Personal1", "email": "p1@example.com", "tags": ["personal"]})
+            store.append_audit_event(a1["id"], "Work1", "browser_snapshot", "read", "ok", "url=https://example.com", 12.5)
+
+            class _ServerFakeLauncher(_FakeLauncher):
+                def profile_size_mb(self, account_id: str) -> float:
+                    return 1.2
+
+                def running_cdp_ports(self) -> dict[str, int]:
+                    return {aid: 19222 + i for i, aid in enumerate(self.running_ids())}
+
+            launcher = _ServerFakeLauncher(store)
+            srv = create_server(store, launcher, host="127.0.0.1", port=18429, api_token="test-v2-token")
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                client = HandoffClient(base_url="http://127.0.0.1:18429", token="test-v2-token")
+                accounts = client.list_accounts()
+                self.assertEqual(len(accounts), 3)
+
+                # Connect via context manager
+                with client.connect("Work1", auto_close=False) as sess:
+                    self.assertEqual(sess.account_id, a1["id"])
+                    self.assertTrue(sess.cdp_http.startswith("http://127.0.0.1:"))
+
+                # Set AI guard via SDK
+                guard_res = client.set_ai_guard("Work1", ai_readonly=True, ai_paused=False)
+                self.assertTrue(guard_res["ok"])
+                self.assertTrue(guard_res["account"]["ai_readonly"])
+
+                # Bundles list / launch / stop
+                bundles = client.list_bundles()
+                work_bundle = next(b for b in bundles if b["tag"] == "work")
+                self.assertEqual(work_bundle["total"], 2)
+
+                launch_res = client.launch_bundle("work")
+                self.assertEqual(launch_res["tag"], "work")
+                # Work1 was already running (reused), Work2 launched fresh
+                self.assertEqual(len(launch_res["reused"]), 1)
+                self.assertEqual(len(launch_res["launched"]), 1)
+                self.assertEqual(launch_res["failed"], [])
+
+                stop_res = client.stop_bundle("work")
+                self.assertEqual(len(stop_res["stopped"]), 2)
+                self.assertEqual(launcher.running_ids(), [])
+
+                # Audit feed query
+                feed = client.get_audit_feed(limit=10, account_id=a1["id"])
+                self.assertEqual(len(feed), 1)
+                self.assertEqual(feed[0]["tool_name"], "browser_snapshot")
+                self.assertEqual(a2["label"], "Work2")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

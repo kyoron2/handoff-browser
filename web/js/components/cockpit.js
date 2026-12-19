@@ -1,0 +1,139 @@
+/* ==========================================================================
+   AI Cockpit Drawer — Live MCP Audit Feed & Per-Window Guardrail Overview
+   ========================================================================== */
+
+import { api } from '../core/api.js';
+import { store } from '../core/state.js';
+import { $, esc, toast, withButtonBusy } from '../core/utils.js';
+
+let cockpitAccountFilter = '';
+let cockpitLoading = false;
+
+function formatEventTime(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return '--:--:--';
+  const d = new Date(n > 1e12 ? n : n * 1000);
+  if (Number.isNaN(d.getTime())) return '--:--:--';
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function statusMeta(status) {
+  switch (status) {
+    case 'ok':
+      return { label: '已放行', cls: 'is-ok' };
+    case 'blocked_readonly':
+      return { label: '只读已拦截', cls: 'is-warn' };
+    case 'blocked_paused':
+      return { label: '暂停已拦截', cls: 'is-danger' };
+    case 'error':
+      return { label: '失败', cls: 'is-danger' };
+    default:
+      return { label: status || '未知', cls: '' };
+  }
+}
+
+function renderAccountFilterOptions() {
+  const sel = $('cockpitAccountFilter');
+  if (!sel) return;
+  const accounts = store.state.accounts || [];
+  const opts = ['<option value="">全部独立窗口</option>'];
+  for (const a of accounts) {
+    const selected = a.id === cockpitAccountFilter ? ' selected' : '';
+    opts.push(`<option value="${esc(a.id)}"${selected}>${esc(a.label || a.email || a.id)}</option>`);
+  }
+  sel.innerHTML = opts.join('');
+}
+
+function renderAuditEvents(events) {
+  const listEl = $('cockpitEventList');
+  if (!listEl) return;
+
+  if (!Array.isArray(events) || events.length === 0) {
+    listEl.innerHTML = `
+      <div class="cockpit-empty">
+        <div class="cockpit-empty-title">暂无 AI 操作记录</div>
+        <div class="cockpit-empty-desc">当 Claude Code、Cursor 等工具通过 MCP 操控独立窗口时，每次放行或护栏拦截都会实时记录在这里（输入密码与表单明文已自动脱敏）。</div>
+      </div>`;
+    return;
+  }
+
+  listEl.innerHTML = events
+    .map((ev) => {
+      const st = statusMeta(ev.status);
+      const dur = Number(ev.duration_ms) > 0 ? `${Math.round(Number(ev.duration_ms))} ms` : '';
+      const label = ev.account_label || ev.account_id || '独立窗口';
+      const detail = (ev.detail || '').trim();
+      return `
+        <div class="cockpit-event">
+          <div class="cockpit-event-top">
+            <span class="cockpit-event-time">${esc(formatEventTime(ev.ts))}</span>
+            <span class="cockpit-event-acc">${esc(label)}</span>
+            <span class="cockpit-status-badge ${st.cls}">${esc(st.label)}</span>
+            ${dur ? `<span class="cockpit-event-dur">${esc(dur)}</span>` : ''}
+          </div>
+          <div class="cockpit-event-body">
+            <code class="cockpit-tool-name">${esc(ev.tool_name || '')}</code>
+            ${detail ? `<span class="cockpit-event-detail" title="${esc(detail)}">${esc(detail)}</span>` : ''}
+          </div>
+        </div>`;
+    })
+    .join('');
+}
+
+export async function refreshCockpitFeed(btn = null) {
+  if (cockpitLoading) return;
+  cockpitLoading = true;
+  const run = async () => {
+    try {
+      const qs = new URLSearchParams({ limit: '50' });
+      if (cockpitAccountFilter) qs.set('account_id', cockpitAccountFilter);
+      const res = await api(`/api/audit-feed?${qs.toString()}`);
+      renderAuditEvents(res.events || []);
+      const countEl = $('cockpitTotalBadge');
+      if (countEl) countEl.textContent = `${Number(res.total || (res.events || []).length)} 条`;
+    } catch (e) {
+      toast(`读取 AI 操作审计流失败：${e.message}`, 'error');
+    } finally {
+      cockpitLoading = false;
+    }
+  };
+  if (btn) return withButtonBusy(btn, '刷新中...', run);
+  return run();
+}
+
+export function openCockpitDrawer() {
+  const drawer = $('cockpitDrawer');
+  if (!drawer) return;
+  renderAccountFilterOptions();
+  drawer.classList.add('open');
+  refreshCockpitFeed();
+}
+
+export function closeCockpitDrawer() {
+  const drawer = $('cockpitDrawer');
+  if (drawer) drawer.classList.remove('open');
+}
+
+export function setCockpitAccountFilter(accountId) {
+  cockpitAccountFilter = accountId || '';
+  refreshCockpitFeed();
+}
+
+export async function clearCockpitFeed(btn = null) {
+  const run = async () => {
+    try {
+      await api('/api/audit-feed', { method: 'DELETE' });
+      toast('已清空 AI 操作审计记录', 'success');
+      renderAuditEvents([]);
+      const countEl = $('cockpitTotalBadge');
+      if (countEl) countEl.textContent = '0 条';
+    } catch (e) {
+      toast(`清空失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '清空中...', run);
+  return run();
+}
