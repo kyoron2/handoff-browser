@@ -2797,3 +2797,248 @@
   text-align: right;
   line-height: 1.3;
 }
+
+/* ==========================================================================
+   v2.7 Final Polish — Single-Row Toolbar Alignment, Zero Select Clipping,
+   List Usage Hint & Comprehensive Dark Mode Contrast
+   ========================================================================== */
+
+#accountFilterBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.filter-chips-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.filter-right-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.filter-right-group .btn {
+  height: 32px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.filter-sort-select {
+  width: auto;
+  min-width: 116px;
+  height: 32px;
+  padding: 0 28px 0 10px;
+  line-height: 30px;
+  font-size: 12px;
+  border-radius: 7px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+.view-mode-switch {
+  height: 32px;
+  flex-shrink: 0;
+}
+
+.view-mode-btn {
+  height: 26px;
+  white-space: nowrap;
+}
+
+.list-sub-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin-top: 1px;
+}
+
+.list-usage-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0.78;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Comprehensive Dark Mode Overrides for v2.0–v2.7 Components */
+[data-theme="dark"] .bento-strip.bento-strip-slim {
+  background: var(--bg-surface);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .status-strip-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+[data-theme="dark"] .strip-sep {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+[data-theme="dark"] .account-card.account-card-slim {
+  background: var(--bg-surface);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .account-card.is-selected,
+[data-theme="dark"] .account-list-row.is-selected {
+  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(59, 130, 246, 0.12);
+}
+
+[data-theme="dark"] .btn-card-launch-clean {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+}
+
+[data-theme="dark"] .btn-card-launch-clean:hover {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(96, 165, 250, 0.5);
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .running-cta-group {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.28);
+}
+
+[data-theme="dark"] .running-status-pill {
+  color: #6ee7b7;
+}
+
+[data-theme="dark"] .btn-card-focus-ghost {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+}
+
+[data-theme="dark"] .btn-card-stop-ghost:hover {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.16);
+}
+
+[data-theme="dark"] .guard-popover {
+  background: #181c24;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="dark"] .guard-pop-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+[data-theme="dark"] .guard-pop-state {
+  background: rgba(255, 255, 255, 0.07);
+  color: #9ca3af;
+}
+
+[data-theme="dark"] .guard-pop-item.is-on .guard-pop-state {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .guard-pop-item.is-on.is-danger .guard-pop-state {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
+[data-theme="dark"] .active-guard-badge.is-readonly {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+
+[data-theme="dark"] .active-guard-badge.is-paused {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+[data-theme="dark"] .active-guard-badge.is-domain {
+  background: rgba(59, 130, 246, 0.18);
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .proxy-latency-badge.is-ok {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+}
+
+[data-theme="dark"] .proxy-latency-badge.is-fail {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+[data-theme="dark"] .quick-launch-chip,
+[data-theme="dark"] .pb-template-chip {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .quick-launch-chip:hover,
+[data-theme="dark"] .pb-template-chip:hover {
+  border-color: rgba(96, 165, 250, 0.5);
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .account-list,
+[data-theme="dark"] .accounts-batch-bar {
+  background: var(--bg-surface);
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+[data-theme="dark"] .accounts-batch-bar {
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+
+[data-theme="dark"] .account-list-row {
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+}
+
+[data-theme="dark"] .account-list-row:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+[data-theme="dark"] .cockpit-stats-strip,
+[data-theme="dark"] .pb-template-bar,
+[data-theme="dark"] .pp-row {
+  background: rgba(255, 255, 255, 0.03);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .cockpit-stat-cell {
+  background: var(--bg-surface);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .cockpit-stat-val.is-warn {
+  color: #fbbf24;
+}
+
+[data-theme="dark"] .cockpit-filter-row .input,
+[data-theme="dark"] .filter-sort-select {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+}
+
+[data-theme="dark"] .palette-card {
+  background: #161a22;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+}

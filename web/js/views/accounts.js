@@ -540,7 +540,7 @@ export function renderAccounts() {
     return `${badgeHtml}<button class="meta-speed-btn" type="button" data-action="test-proxy-speed" data-id="${esc(a.id)}" title="测试当前独立窗口代理的 TCP 连通延迟">测速</button>`;
   };
 
-  const formatUsageSummary = (a) => {
+  const formatUsageText = (a) => {
     const count = Number(a.open_count || 0);
     if (count <= 0) return '';
     const rawTs = Number(a.last_opened_at || 0);
@@ -553,8 +553,12 @@ export function renderAccounts() {
       else if (diffSec < 86400) timeText = `${Math.floor(diffSec / 3600)}小时前打开`;
       else timeText = `${Math.floor(diffSec / 86400)}天前打开`;
     }
-    const label = timeText ? `${timeText} · 已用 ${count} 次` : `已用 ${count} 次`;
-    return `<div class="card-usage-line">${esc(label)}</div>`;
+    return timeText ? `${timeText} · 已用 ${count} 次` : `已用 ${count} 次`;
+  };
+
+  const formatUsageSummary = (a) => {
+    const label = formatUsageText(a);
+    return label ? `<div class="card-usage-line">${esc(label)}</div>` : '';
   };
 
   const renderCard = (a) => {
@@ -713,7 +717,16 @@ export function renderAccounts() {
               <span class="card-name">${esc(a.label)}</span>
               ${tags.slice(0, 2).map((tg) => `<span class="tag-pill">${esc(tg)}</span>`).join('')}
             </div>
-            ${(a.email || '').trim() ? `<span class="list-email" title="${esc(a.email)}">${esc(a.email)}</span>` : ''}
+            ${(() => {
+              const emailStr = (a.email || '').trim();
+              const usageStr = formatUsageText(a);
+              if (!emailStr && !usageStr) return '';
+              return `<div class="list-sub-line">
+                ${emailStr ? `<span class="list-email" title="${esc(emailStr)}">${esc(emailStr)}</span>` : ''}
+                ${emailStr && usageStr ? '<span class="meta-dot">·</span>' : ''}
+                ${usageStr ? `<span class="list-usage-hint">${esc(usageStr)}</span>` : ''}
+              </div>`;
+            })()}
           </div>
         </div>
 
