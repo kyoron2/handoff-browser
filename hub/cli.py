@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
+import os
+import platform
+import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
+from hub import __version__
 from hub.flclash import generate_flclash_override_js, generate_flclash_yaml_rules
-from hub.launcher import BrowserLauncher, build_agent_snippets
+from hub.launcher import BrowserLauncher, build_agent_snippets, detect_browsers
 from hub.mcp_server import redact_proxy_url
 from hub.router import (
     is_router_registered,
@@ -46,6 +51,114 @@ def _resolve_account(store: VaultStore, query: str) -> dict[str, Any]:
         names = ", ".join(f"{m['label']} ({m['id']})" for m in matches)
         raise SystemExit(f"Error: ambiguous account '{q}'. Matches: {names}")
     raise SystemExit(f"Error: account '{q}' not found. Run `handoff ls` to list accounts.")
+
+
+def _probe_local_port(port: int, timeout: float = 0.25) -> bool:
+    """Strictly read-only TCP check for whether a local port is listening (never mutates/starts)."""
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _detect_brave_executable() -> str | None:
+    if os.name == "nt":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        candidates = [
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe",
+            os.path.join(local_app, r"BraveSoftware\Brave-Browser\Application\brave.exe") if local_app else "",
+        ]
+        for c in candidates:
+            if c and Path(c).is_file():
+                return str(Path(c))
+    return shutil.which("brave") or shutil.which("brave-browser")
+
+
+def _cmd_doctor(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
+    del launcher
+    settings = store.get_settings()
+    try:
+        port = int(getattr(args, "port", 0) or settings.get("port", 18420) or 18420)
+    except (TypeError, ValueError):
+        port = 18420
+
+    detected = detect_browsers()
+    edge_exe = detected.get("edge")
+    chrome_exe = detected.get("chrome")
+    brave_exe = _detect_brave_executable()
+    browsers = {
+        "edge": str(edge_exe) if edge_exe else None,
+        "chrome": str(chrome_exe) if chrome_exe else None,
+        "brave": str(brave_exe) if brave_exe else None,
+    }
+    has_any_browser = any(browsers.values())
+
+    node_exe = shutil.which("node")
+    npx_exe = shutil.which("npx")
+    pw_mcp_exe = shutil.which("playwright-mcp")
+    playwright_mcp_ready = bool(pw_mcp_exe or (node_exe and npx_exe))
+
+    data_dir = store.db_path.parent.resolve()
+    accounts = store.list_accounts()
+    proxy_profiles = store.list_proxy_profiles(include_raw_url=False)
+    workspace_sets = store.list_workspace_sets()
+    port_listening = _probe_local_port(port)
+
+    report: dict[str, Any] = {
+        "ok": has_any_browser and data_dir.is_dir(),
+        "version": __version__,
+        "python": {
+            "version": platform.python_version(),
+            "executable": sys.executable,
+            "platform": platform.platform(),
+        },
+        "browsers": browsers,
+        "playwright_mcp": {
+            "available": playwright_mcp_ready,
+            "node": node_exe,
+            "npx": npx_exe,
+            "playwright_mcp_bin": pw_mcp_exe,
+        },
+        "data_dir": {
+            "path": str(data_dir),
+            "exists": data_dir.is_dir(),
+            "vault_db_exists": store.db_path.is_file(),
+        },
+        "inventory": {
+            "accounts_count": len(accounts),
+            "proxy_profiles_count": len(proxy_profiles),
+            "workspace_sets_count": len(workspace_sets),
+        },
+        "service": {
+            "port": port,
+            "listening": port_listening,
+            "url": f"http://127.0.0.1:{port}/",
+        },
+    }
+
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+
+    print(f"Handoff Doctor (v{__version__})")
+    print("-" * 48)
+    print(f"[Python]         {report['python']['version']} ({platform.system()})")
+    print(f"[Edge]           {browsers['edge'] or '未检测到'}")
+    print(f"[Chrome]         {browsers['chrome'] or '未检测到'}")
+    print(f"[Brave]          {browsers['brave'] or '未检测到'}")
+    print(f"[Playwright MCP] {'可用' if playwright_mcp_ready else '未检测到 Node/npx（MCP 网页操控需要 Node.js）'}")
+    print(f"[数据目录]       {data_dir} ({'正常' if store.db_path.is_file() else '待初始化'})")
+    print(
+        f"[本地资产]       {len(accounts)} 个独立窗口 · "
+        f"{len(proxy_profiles)} 个代理预设 · {len(workspace_sets)} 个情景组"
+    )
+    print(
+        f"[桌面服务端口]   127.0.0.1:{port} "
+        f"({'运行中' if port_listening else '未监听（可运行 handoff ui 启动）'})"
+    )
+    return 0
 
 
 def _cmd_ls(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
@@ -235,7 +348,7 @@ def _cmd_proxy(args: argparse.Namespace, store: VaultStore, _launcher: BrowserLa
 
 
 CLI_SUBCOMMANDS = frozenset(
-    {"ls", "login", "up", "down", "cdp", "mcp", "mcp-server", "proxy", "ui", "router"}
+    {"ls", "login", "up", "down", "cdp", "mcp", "mcp-server", "proxy", "ui", "router", "doctor"}
 )
 
 
@@ -473,6 +586,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_router.add_argument("--open-settings", action="store_true", help="Open Windows Default Apps after --register")
     p_router.add_argument("--json", action="store_true", help="Output result as JSON")
     p_router.set_defaults(func=_cmd_router)
+
+    p_doctor = sub.add_parser("doctor", help="Run read-only environment & setup diagnostics")
+    p_doctor.add_argument("--port", type=int, default=0, help="Port to check read-only listening state (default: 18420)")
+    p_doctor.add_argument("--json", action="store_true", help="Output diagnostics as JSON")
+    p_doctor.set_defaults(func=_cmd_doctor)
 
     return parser
 

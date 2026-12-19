@@ -3698,5 +3698,51 @@ class TestV213GlobalTagManagement(unittest.TestCase):
                 srv.server_close()
 
 
+class TestV214DoctorCLI(unittest.TestCase):
+    def test_v214_handoff_doctor_cli_json_and_text_readonly(self) -> None:
+        """`handoff doctor --json` and text mode report environment diagnostics cleanly without mutating ports."""
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import hub.cli as cli_mod
+        import hub.store as store_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            store = VaultStore(db_path=tmp_path / "vault.db")
+            store.create_account({"label": "DocWin", "email": "doc@example.com"})
+            store.save_proxy_profile({"name": "LocalClash", "proxy_url": "http://127.0.0.1:7890"})
+
+            orig_vault_cls = cli_mod.VaultStore
+            cli_mod.VaultStore = lambda *a, **kw: store  # type: ignore[assignment]
+            try:
+                # 1. JSON mode on guaranteed-closed port 1
+                buf_json = StringIO()
+                with redirect_stdout(buf_json):
+                    rc = cli_mod.main(["doctor", "--port", "1", "--json"])
+                self.assertEqual(rc, 0)
+                data = json.loads(buf_json.getvalue())
+                self.assertIn("python", data)
+                self.assertIn("browsers", data)
+                self.assertIn("playwright_mcp", data)
+                self.assertTrue(data["data_dir"]["exists"])
+                self.assertEqual(data["inventory"]["accounts_count"], 1)
+                self.assertEqual(data["inventory"]["proxy_profiles_count"], 1)
+                self.assertEqual(data["service"]["port"], 1)
+                self.assertFalse(data["service"]["listening"])
+
+                # 2. Human-readable text mode
+                buf_txt = StringIO()
+                with redirect_stdout(buf_txt):
+                    rc2 = cli_mod.main(["doctor", "--port", "1"])
+                self.assertEqual(rc2, 0)
+                txt = buf_txt.getvalue()
+                self.assertIn("Handoff Doctor", txt)
+                self.assertIn("1 个独立窗口", txt)
+                self.assertNotIn("沙盒", txt)
+            finally:
+                cli_mod.VaultStore = orig_vault_cls  # type: ignore[assignment]
+                del store_mod
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

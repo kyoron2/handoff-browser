@@ -41,6 +41,20 @@ Zero CDP flags during login        Zero main-browser overlap       Localhost onl
 
 ---
 
+## Interface Preview (v2)
+
+Clean, calm local desktop UI (light & dark themes) built for managing isolated browser windows and supervising AI agents:
+
+| Slim Isolated Windows & Workspace Sets (Light) | Aligned Cards & 8-Color Badges (Dark) |
+| :---: | :---: |
+| ![Isolated Windows Light](docs/screenshots/hf_v213_01_clean_cards_alt1.png) | ![Isolated Windows Dark](docs/screenshots/hf_v29_02_dark_aligned.png) |
+
+| AI Cockpit, Live Audit Feed & Global Pause | Tag Manager & Batch Governance (Dark) |
+| :---: | :---: |
+| ![AI Cockpit Global Pause](docs/screenshots/hf_v28_03_cockpit_global_pause.png) | ![Tag Manager Dark](docs/screenshots/hf_v213_02_manage_tags_dark.png) |
+
+---
+
 ## Comparison
 
 | Capability | **Handoff** (`handoff-browser`) | Ephemeral `playwright-mcp` | Attaching Main Chrome | Cloud Browser SaaS |
@@ -110,7 +124,11 @@ handoff down work
 handoff router --status
 handoff router --register
 
-# 7. Open the Native Desktop App
+# 7. Run read-only environment diagnostics (Python, browsers, MCP, data dir, port)
+handoff doctor
+handoff doctor --json
+
+# 8. Open the Native Desktop App
 handoff ui
 ```
 
