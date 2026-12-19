@@ -624,7 +624,6 @@ export function renderAccounts() {
           </div>
 
           <div class="card-top-actions">
-            ${hotkeyBadge}
             ${renderGuardPopover(a, domains)}
             <button class="btn btn-ghost btn-icon" type="button" title="${esc(t('card.menu_edit'))}" aria-label="${esc(t('card.menu_edit'))}" data-action="open-edit" data-id="${esc(a.id)}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
@@ -692,6 +691,7 @@ export function renderAccounts() {
               <button class="btn btn-card-launch-clean" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
                 <span>打开窗口</span>
+                ${hotkeyBadge}
               </button>
             `}
           </div>
@@ -955,6 +955,22 @@ export async function clearCache(id) {
   } catch (e) {
     toast(e.message, 'error');
   }
+}
+
+export async function clearAllIdleCaches(btn = null) {
+  const run = async () => {
+    try {
+      const res = await api('/api/accounts/clear-cache/batch', { method: 'POST', body: JSON.stringify({}) });
+      const cleaned = Number(res.cleaned || 0);
+      const mb = Number(res.freed_mb || 0).toFixed(1);
+      toast(`已安全清理 ${cleaned} 个空闲独立窗口，共释放 ${mb} MB，登录态不受影响`, 'success');
+      refreshState();
+    } catch (e) {
+      toast(`批量清理缓存失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '清理中...', run);
+  return run();
 }
 
 export async function deleteAccount(id, label) {
@@ -1333,9 +1349,13 @@ export function renderWorkspaceSetsBar() {
     })
     .join('');
 
+  const emptyHintHtml = sets.length === 0
+    ? '<span class="ws-empty-hint">将常用窗口编组，一键同开</span>'
+    : '';
+
   bar.innerHTML = `
     <span class="ws-bar-label">情景组</span>
-    <div class="ws-chips-list">${chipsHtml}</div>
+    <div class="ws-chips-list">${chipsHtml}${emptyHintHtml}</div>
     <button class="ws-new-btn" type="button" data-ws-action="new">+ 新建情景组</button>`;
 }
 

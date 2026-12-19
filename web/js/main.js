@@ -32,6 +32,7 @@ import {
   copyAccountSecret,
   createShortcut,
   clearCache,
+  clearAllIdleCaches,
   deleteAccount,
   toggleAiGuard,
   applyAiGuardPreset,
@@ -350,6 +351,10 @@ function bindEvents() {
   // Primary CTAs (topbar)
   $('topbarOfficialLoginBtn').addEventListener('click', openOfficialLoginModal);
   $('manualAddBtn').addEventListener('click', () => openAccountDrawer(null, 'create'));
+  const clearIdleCacheBtn = $('clearIdleCacheBtn');
+  if (clearIdleCacheBtn) {
+    clearIdleCacheBtn.addEventListener('click', (e) => clearAllIdleCaches(e.currentTarget));
+  }
   const openCockpitBtn = $('openCockpitBtn');
   if (openCockpitBtn) {
     openCockpitBtn.addEventListener('click', openCockpitDrawer);

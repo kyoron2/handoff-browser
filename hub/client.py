@@ -262,6 +262,10 @@ class HandoffClient:
         """Resume AI access across all isolated browser windows."""
         return self._request("POST", "/api/ai-guard/resume-all", {})
 
+    def clear_idle_caches(self) -> dict[str, Any]:
+        """Safely clear whitelisted temporary caches across all idle isolated windows without touching login state."""
+        return self._request("POST", "/api/accounts/clear-cache/batch", {})
+
     def release_ai_lease(self, account: str) -> dict[str, Any]:
         acc = self._resolve_account(account)
         return self._request("DELETE", f"/api/accounts/{acc['id']}/ai-lease")

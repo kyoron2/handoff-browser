@@ -1533,6 +1533,33 @@ def make_handler(
                     )
                     return
 
+                if path == "/api/accounts/clear-cache/batch":
+                    running_set = set(launcher.running_ids())
+                    cleaned = 0
+                    skipped_running = 0
+                    total_freed = 0
+                    for acc in store.list_accounts():
+                        aid = acc["id"]
+                        if aid in running_set or launcher.is_running(aid):
+                            skipped_running += 1
+                            continue
+                        try:
+                            res = launcher.clear_profile_cache(aid)
+                            total_freed += int(res.get("freed_bytes") or 0)
+                            cleaned += 1
+                        except Exception:
+                            skipped_running += 1
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "cleaned": cleaned,
+                            "skipped_running": skipped_running,
+                            "freed_bytes": total_freed,
+                            "freed_mb": round(total_freed / (1024 * 1024), 2),
+                        }
+                    )
+                    return
+
                 if path == "/api/accounts/health/batch":
                     scope = str(body.get("scope") or "running").strip().lower()
                     if scope not in {"running", "selected"}:

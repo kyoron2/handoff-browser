@@ -31,11 +31,13 @@ Zero CDP flags during login        Zero main-browser overlap       Localhost onl
 ## Key Features
 
 - **Isolated, Persistent Multi-Account Windows**: Every account gets its own local Edge/Chrome `--user-data-dir`. Sign-in runs with zero CDP/automation flags (native Passkeys, QR codes, and 2FA work cleanly), and sessions persist without ever touching your main browser.
+- **AI Cockpit, Guardrails & Global Emergency Stop (v2.x)**: Real-time MCP operation audit feed with multi-field filtering and formula-safe CSV/JSON export, per-window **Read-Only** / **Domain Allowlist** / **Pause AI** guardrails (plus 1-click **Pause All / Resume All AI** emergency stop), and cross-process **AI Leases** to prevent multi-agent collisions.
 - **1-Click Unified MCP Server + Agent Skill (10+ AI Clients)**: Configure **once** from the desktop app for Claude Code, Cursor, Antigravity, Codex, OpenCode, Gemini CLI, VS Code, Trae, or Cline/Roo — control every account through a single stateless MCP router.
-- **Web Playbooks**: Save verified site workflows per account so your AI agent follows repeatable steps instead of exploring from scratch every time.
-- **Per-Account Independent Proxy (HTTP / SOCKS5)**: Set any account to inherit global default, force direct (`--no-proxy-server`), or use a dedicated HTTP/SOCKS5 proxy — with built-in 1-click connectivity, latency, and exit-IP testing plus automatic credential redaction.
-- **Windows OAuth Link Router**: When a local CLI or IDE opens an OAuth login URL, Handoff pops up a quick account picker to route the callback straight into the chosen isolated window, while normal links pass straight through to your everyday browser.
-- **Local Encrypted Vault & Live 2FA (`get_totp`)**: Optionally store TOTP secrets locally (encrypted with OS-native DPAPI on Windows). Over MCP, agents only receive the ephemeral 6-digit 2FA code — never raw secrets, passwords, or decrypted browser cookies.
+- **Zero-Cookie Login Health Radar**: Inspect localhost CDP tab URLs/titles (with query strings stripped) across one or all running isolated windows to detect expired sessions without ever reading cookies or browser credential databases.
+- **Workspace Sets, Quick Launch & Daily Ergonomics**: Group isolated windows into named **Workspace Sets** for 1-click launch/stop, restore yesterday's active windows, pin & color-code windows (8 low-saturation badges), jump with `Ctrl/Cmd+K` or `Alt+1..9`, and safely clear idle browser caches without losing login state.
+- **Per-Account Proxy & Global Proxy Profiles (HTTP / SOCKS5)**: Save reusable named proxy presets (credentials strictly redacted in all APIs), bind per window, or force direct (`--no-proxy-server`) — with 1-click TCP latency & exit-IP testing (FlClash/Mihomo rules remain available as an optional advanced preset).
+- **Web Playbooks & Sanitized Inventory Templates**: Save verified site workflows per account, and export/import 100% sanitized Markdown/JSON window inventories (zero passwords, TOTP secrets, proxy credentials, or cookies).
+- **Windows OAuth Link Router & Local Encrypted Vault (`get_totp`)**: Route local CLI/IDE OAuth callbacks straight into the chosen isolated window, and optionally store TOTP secrets locally (Windows DPAPI) so agents only receive ephemeral 6-digit codes.
 
 ---
 

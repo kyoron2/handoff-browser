@@ -3451,3 +3451,50 @@
   border-color: rgba(255, 255, 255, 0.14);
   box-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
 }
+
+/* ==========================================================================
+   v2.12 Title-Line De-Clutter, Empty Workspace Hint & Idle Cache Cleanup CTA
+   ========================================================================== */
+
+.btn-card-launch-clean .kbd-hotkey-hint {
+  margin-left: 4px;
+  margin-right: 0;
+  opacity: 0.65;
+  font-size: 10px;
+}
+
+.ws-empty-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+
+.strip-inline-btn {
+  margin-left: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.strip-inline-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: rgba(37, 99, 235, 0.06);
+}
+
+[data-theme="dark"] .strip-inline-btn {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: var(--text-secondary);
+}
+
+[data-theme="dark"] .strip-inline-btn:hover {
+  border-color: rgba(96, 165, 250, 0.5);
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+}

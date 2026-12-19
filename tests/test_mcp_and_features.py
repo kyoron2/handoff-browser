@@ -3585,6 +3585,52 @@ class TestV211SafeCacheClear(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_v212_batch_clear_idle_caches_skips_running_and_sdk(self) -> None:
+        """POST /api/accounts/clear-cache/batch + HandoffClient.clear_idle_caches skips running, cleans idle."""
+        from http.server import ThreadingHTTPServer
+        from hub.client import HandoffClient
+        from hub.launcher import BrowserLauncher
+        from hub.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            a_idle = store.create_account({"label": "IdleWin", "email": "idle@example.com"})
+            a_run = store.create_account({"label": "RunWin", "email": "run@example.com"})
+
+            for acc in (a_idle, a_run):
+                pdir = Path(acc["profile_dir"])
+                cdir = pdir / "Default" / "Cache"
+                cdir.mkdir(parents=True, exist_ok=True)
+                (cdir / "data.bin").write_bytes(b"Z" * 8192)
+                ck = pdir / "Default" / "Network" / "Cookies"
+                ck.parent.mkdir(parents=True, exist_ok=True)
+                ck.write_bytes(b"keep-cookie")
+
+            launcher = BrowserLauncher(store)
+            launcher.running_ids = lambda: [a_run["id"]]  # type: ignore[method-assign]
+            launcher.is_running = lambda aid: aid == a_run["id"]  # type: ignore[method-assign]
+
+            handler_cls = make_handler(store, launcher, api_token="v212-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                client = HandoffClient(base_url=f"http://127.0.0.1:{port}", token="v212-tok")
+                res = client.clear_idle_caches()
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["cleaned"], 1)
+                self.assertEqual(res["skipped_running"], 1)
+                self.assertGreaterEqual(res["freed_bytes"], 8192)
+                # Idle window cache removed, login cookie intact
+                self.assertFalse((Path(a_idle["profile_dir"]) / "Default" / "Cache").exists())
+                self.assertEqual((Path(a_idle["profile_dir"]) / "Default" / "Network" / "Cookies").read_bytes(), b"keep-cookie")
+                # Running window untouched
+                self.assertTrue((Path(a_run["profile_dir"]) / "Default" / "Cache").exists())
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
