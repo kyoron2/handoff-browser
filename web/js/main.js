@@ -35,6 +35,8 @@ import {
   deleteAccount,
   toggleAiGuard,
   runBundleAction,
+  releaseAiLease,
+  checkAccountHealth,
 } from './views/accounts.js';
 import {
   openCockpitDrawer,
@@ -42,6 +44,7 @@ import {
   refreshCockpitFeed,
   setCockpitAccountFilter,
   clearCockpitFeed,
+  forceReleaseCockpitLease,
 } from './components/cockpit.js';
 import {
   renderUnifiedMcpCapabilities,
@@ -319,6 +322,15 @@ function bindEvents() {
   if (cockpitClearBtn) {
     cockpitClearBtn.addEventListener('click', (e) => clearCockpitFeed(e.currentTarget));
   }
+  const cockpitLeaseSection = $('cockpitLeaseSection');
+  if (cockpitLeaseSection) {
+    cockpitLeaseSection.addEventListener('click', (e) => {
+      const relBtn = e.target.closest('[data-cockpit-release-lease]');
+      if (relBtn) {
+        return forceReleaseCockpitLease(relBtn.dataset.cockpitReleaseLease, relBtn);
+      }
+    });
+  }
 
   // Search & filter bar (+ Workspace Bundles actions)
   $('accountSearchInput').addEventListener('input', (e) => {
@@ -392,6 +404,8 @@ function bindEvents() {
     if (action === 'toggle-pin') return togglePinAccount(id);
     if (action === 'toggle-ai-readonly') return toggleAiGuard(id, 'ai_readonly', btn.dataset.current === '1', btn);
     if (action === 'toggle-ai-paused') return toggleAiGuard(id, 'ai_paused', btn.dataset.current === '1', btn);
+    if (action === 'release-ai-lease') return releaseAiLease(id, btn);
+    if (action === 'check-health') return checkAccountHealth(id, btn);
     if (action === 'launch') return launchAccount(id, btn.dataset.mode || 'normal', btn);
     if (action === 'reauth') return reauthAccount(id, btn);
     if (action === 'stop') return stopAccount(id, btn);

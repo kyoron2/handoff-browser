@@ -2359,6 +2359,206 @@ class TestV2AICockpitBundlesAndSDK(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_v21_cross_process_ai_lease_conflict_expiry_and_force_release(self) -> None:
+        """Verify cross-process AI lease CAS conflict (blocked_lease), TTL auto-expiry, and web force-release."""
+        import asyncio
+        import time
+        from hub import HandoffClient
+        from hub.server import create_server
+
+        mock_server_code = (
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    line = line.strip()\n"
+            "    if not line: continue\n"
+            "    msg = json.loads(line)\n"
+            "    mid = msg.get('id')\n"
+            "    if mid is None: continue\n"
+            "    m = msg.get('method')\n"
+            "    if m == 'initialize':\n"
+            "        res = {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'mock'}}\n"
+            "    elif m == 'tools/list':\n"
+            "        res = {'tools': [{'name': 'browser_snapshot', 'inputSchema': {'type': 'object', 'properties': {}}}]}\n"
+            "    elif m == 'tools/call':\n"
+            "        res = {'content': [{'type': 'text', 'text': 'snap-ok'}], 'isError': False}\n"
+            "    else:\n"
+            "        res = {}\n"
+            "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': res}) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                mock_script = tmp_path / "mock_pw_lease.py"
+                mock_script.write_text(mock_server_code, encoding="utf-8")
+
+                store = VaultStore(db_path=tmp_path / "vault.db")
+                acc = store.create_account({"label": "LeaseAcc", "email": "lease@example.com"})
+                launcher = _FakeLauncher(store)
+
+                # 1. Holder-A acquires lease
+                ok_a, lease_a = store.acquire_ai_lease(
+                    acc["id"], "holder-A", holder_label="Claude Code", tool_name="browser_click", ttl_sec=60.0
+                )
+                self.assertTrue(ok_a)
+                self.assertEqual(lease_a["holder_label"], "Claude Code")
+
+                # 2. Holder-B (PlaywrightMCPProxy) is blocked and records blocked_lease audit event
+                proxy_b = PlaywrightMCPProxy(
+                    command_override=[sys.executable, str(mock_script)],
+                    cache_path=tmp_path / "cache.json",
+                    discovery_timeout=10.0,
+                    use_builtin_fallback=False,
+                )
+                proxy_b.set_holder_label("Cursor")
+                try:
+                    with self.assertRaises(PermissionError) as ctx:
+                        await proxy_b.call_tool(
+                            "browser_snapshot",
+                            {"account": "LeaseAcc"},
+                            lambda _q: store.get_account(acc["id"]),  # type: ignore[arg-type,return-value]
+                            launcher,
+                            audit_log_fn=store.append_audit_event,
+                            lease_acquire_fn=store.acquire_ai_lease,
+                            lease_release_fn=store.release_ai_lease,
+                        )
+                    self.assertIn("Claude Code", str(ctx.exception))
+                    events = store.list_audit_events(limit=5, account_id=acc["id"])
+                    self.assertEqual(events[0]["status"], "blocked_lease")
+
+                    # 3. Force-release via HTTP API DELETE /api/accounts/{id}/ai-lease on temp port 18429
+                    class _ServerFakeLauncher(_FakeLauncher):
+                        def profile_size_mb(self, account_id: str) -> float:
+                            return 1.0
+
+                        def running_cdp_ports(self) -> dict[str, int]:
+                            return {}
+
+                    srv = create_server(store, _ServerFakeLauncher(store), host="127.0.0.1", port=18429, api_token="lease-tok")
+                    th = threading.Thread(target=srv.serve_forever, daemon=True)
+                    th.start()
+                    try:
+                        sdk = HandoffClient(base_url="http://127.0.0.1:18429", token="lease-tok")
+                        self.assertEqual(len(sdk.list_ai_leases()), 1)
+                        rel = sdk.release_ai_lease("LeaseAcc")
+                        self.assertTrue(rel["released"])
+                        self.assertEqual(sdk.list_ai_leases(), [])
+                    finally:
+                        srv.shutdown()
+                        srv.server_close()
+
+                    # 4. Now Holder-B succeeds and automatically releases lease on completion
+                    res_b = await proxy_b.call_tool(
+                        "browser_snapshot",
+                        {"account": "LeaseAcc"},
+                        lambda _q: store.get_account(acc["id"]),  # type: ignore[arg-type,return-value]
+                        launcher,
+                        audit_log_fn=store.append_audit_event,
+                        lease_acquire_fn=store.acquire_ai_lease,
+                        lease_release_fn=store.release_ai_lease,
+                    )
+                    self.assertEqual(res_b["content"][0]["text"], "snap-ok")
+                    self.assertEqual(store.get_active_ai_leases(), {})
+
+                    # 5. Verify TTL auto-expiry lets another holder take over
+                    ok_exp, _ = store.acquire_ai_lease(acc["id"], "holder-dead", ttl_sec=5.0)
+                    self.assertTrue(ok_exp)
+                    with store._lock, store._connect() as conn:
+                        conn.execute("UPDATE ai_leases SET expires_at = ? WHERE account_id = ?", (time.time() - 1.0, acc["id"]))
+                    ok_takeover, info_t = store.acquire_ai_lease(acc["id"], "holder-new", holder_label="Codex", ttl_sec=30.0)
+                    self.assertTrue(ok_takeover)
+                    self.assertEqual(info_t["holder_id"], "holder-new")
+
+                    # 6. Verify portable export (.ghub) never includes ai_leases
+                    bundle = store.export_portable("LeaseExportPass2026!")
+                    from hub.dpapi import decrypt_portable_bundle
+
+                    plain = decrypt_portable_bundle(bundle, "LeaseExportPass2026!")
+                    self.assertNotIn("ai_leases", plain)
+                finally:
+                    await proxy_b.close_all()
+
+        asyncio.run(_run())
+
+    def test_v21_zero_cookie_login_health_radar_and_sdk(self) -> None:
+        """Verify zero-cookie login health check (not_running / healthy / needs_login with query stripped) & SDK."""
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from hub import HandoffClient
+        from hub.launcher import BrowserLauncher
+        from hub.server import create_server
+
+        mock_tabs: list[dict[str, str]] = []
+
+        class _MockCDPHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if self.path == "/json/list":
+                    raw = json.dumps(mock_tabs).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        cdp_srv = HTTPServer(("127.0.0.1", 0), _MockCDPHandler)
+        cdp_port = cdp_srv.server_port
+        cdp_th = threading.Thread(target=cdp_srv.serve_forever, daemon=True)
+        cdp_th.start()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            acc = store.create_account({"label": "HealthAcc", "email": "health@example.com"})
+            launcher = BrowserLauncher(store)
+            running_state = {"alive": False}
+            launcher.is_running = lambda _aid: running_state["alive"]  # type: ignore[method-assign]
+            launcher.get_cdp_info = lambda _aid, force=False: {"cdp_port": cdp_port} if running_state["alive"] else None  # type: ignore[method-assign]
+            launcher.running_ids = lambda: [acc["id"]] if running_state["alive"] else []  # type: ignore[method-assign]
+            launcher.running_cdp_ports = lambda force=False: {acc["id"]: cdp_port} if running_state["alive"] else {}  # type: ignore[method-assign]
+
+            srv = create_server(store, launcher, host="127.0.0.1", port=18429, api_token="health-tok")
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                sdk = HandoffClient(base_url="http://127.0.0.1:18429", token="health-tok")
+
+                # 1. Not running
+                r1 = sdk.check_health("HealthAcc")
+                self.assertEqual(r1["status"], "not_running")
+
+                # 2. Running & healthy business page
+                running_state["alive"] = True
+                mock_tabs[:] = [
+                    {"type": "page", "title": "GitHub Dashboard", "url": "https://github.com/kyoron2/handoff-browser"},
+                ]
+                r2 = sdk.check_health("HealthAcc")
+                self.assertEqual(r2["status"], "healthy")
+                self.assertEqual(r2["tabs_checked"], 1)
+
+                # 3. Running & redirected to Google Sign-In with secret OAuth query params -> must strip query!
+                mock_tabs[:] = [
+                    {
+                        "type": "page",
+                        "title": "Sign in - Google Accounts",
+                        "url": "https://accounts.google.com/v3/signin?code=TOP_SECRET_OAUTH_CODE&state=xyz#frag",
+                    },
+                ]
+                r3 = sdk.check_health("HealthAcc")
+                self.assertEqual(r3["status"], "needs_login")
+                self.assertEqual(r3["matched_url"], "https://accounts.google.com/v3/signin")
+                self.assertNotIn("TOP_SECRET_OAUTH_CODE", r3["matched_url"])
+                self.assertNotIn("?", r3["matched_url"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                cdp_srv.shutdown()
+                cdp_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

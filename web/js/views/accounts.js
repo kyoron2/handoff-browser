@@ -25,6 +25,9 @@ import {
 } from '../core/utils.js';
 import { closeDrawer } from '../components/drawer.js';
 
+// In-memory cache of latest zero-cookie login health check per account
+const loginHealthCache = new Map();
+
 export function renderFilterBar(all) {
   const bar = $('accountFilterBar');
   if (!all.length) {
@@ -457,6 +460,15 @@ export function renderAccounts() {
 
         ${showNote ? `<div class="card-note" title="${esc(a.notes)}">${esc(a.notes)}</div>` : ''}
 
+        ${a.ai_lease ? `
+        <div class="card-lease-bar" title="占用方：${esc(a.ai_lease.holder_label || a.ai_lease.holder_id || 'AI')}">
+          <span class="lease-indicator">
+            <span class="lease-pulse-dot"></span>
+            <span class="lease-text">AI 正在操作${a.ai_lease.tool_name ? ` · ${esc(a.ai_lease.tool_name)}` : ''}</span>
+          </span>
+          <button class="lease-release-btn" type="button" data-action="release-ai-lease" data-id="${esc(a.id)}">释放</button>
+        </div>` : ''}
+
         <div class="card-guard-row">
           <button
             class="guard-pill ${a.ai_readonly ? 'is-readonly' : ''}"
@@ -480,6 +492,31 @@ export function renderAccounts() {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
             <span>${a.ai_paused ? '已暂停 AI' : '暂停 AI'}</span>
           </button>
+          <button
+            class="guard-pill"
+            type="button"
+            data-action="check-health"
+            data-id="${esc(a.id)}"
+            title="零 Cookie 检测当前独立窗口页面是否仍处于已登录状态"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+            <span>检测登录态</span>
+          </button>
+          ${(() => {
+            const h = loginHealthCache.get(a.id);
+            if (!h) return '';
+            if (h.status === 'healthy') {
+              return `<span class="health-badge is-healthy" title="${esc(h.reason || '已检测页面均处于正常登录状态')}">登录正常</span>`;
+            }
+            if (h.status === 'needs_login') {
+              const tip = h.matched_url ? `命中登录页：${h.matched_url}（点击唤起独立窗口重新登录）` : (h.reason || '点击唤起独立窗口重新登录');
+              return `<button type="button" class="health-badge is-warn is-clickable" data-action="launch" data-id="${esc(a.id)}" data-mode="normal" title="${esc(tip)}">需重新登录</button>`;
+            }
+            if (h.status === 'not_running') {
+              return `<span class="health-badge is-muted" title="${esc(h.reason || '独立窗口未运行')}">未运行</span>`;
+            }
+            return `<span class="health-badge is-muted" title="${esc(h.reason || '无法检测当前页面状态')}">状态未知</span>`;
+          })()}
         </div>
 
         <div class="card-actions">
@@ -742,4 +779,45 @@ export async function runBundleAction(action, tag, btn = null) {
       toast(`批量操作失败：${e.message}`, 'error');
     }
   });
+}
+
+export async function releaseAiLease(id, btn = null) {
+  const run = async () => {
+    try {
+      const res = await api(`/api/accounts/${id}/ai-lease`, { method: 'DELETE' });
+      toast(res.released ? '已释放该独立窗口的 AI 占用租约' : '当前无活跃占用', 'success');
+      refreshState();
+    } catch (e) {
+      toast(`释放租约失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '释放中...', run);
+  return run();
+}
+
+export async function checkAccountHealth(id, btn = null) {
+  const run = async () => {
+    try {
+      const res = await api(`/api/accounts/${id}/health-check`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      loginHealthCache.set(id, res);
+      store.lastAccountsHtml = null;
+      renderAccounts();
+      if (res.status === 'healthy') {
+        toast(`独立窗口登录态正常（已检查 ${res.tabs_checked || 0} 个标签页）`, 'success');
+      } else if (res.status === 'needs_login') {
+        toast('检测到独立窗口停留在登录页，可点击「需重新登录」直接唤起窗口', 'info');
+      } else if (res.status === 'not_running') {
+        toast('该独立窗口当前未运行，请先打开窗口后再检测', 'info');
+      } else {
+        toast(res.reason || '当前独立窗口暂无法检测登录态', 'info');
+      }
+    } catch (e) {
+      toast(`检测登录态失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '检测中...', run);
+  return run();
 }

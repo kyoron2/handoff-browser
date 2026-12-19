@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -781,6 +782,13 @@ class PlaywrightMCPProxy:
         # Monotonic timestamp of the last failed discovery; failures are retried after a short cooldown
         self._discovery_failed_at: float | None = None
         self._discovery_retry_cooldown = _DISCOVERY_RETRY_COOLDOWN_SECONDS
+        self.holder_id = f"mcp-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+        self.holder_label = f"MCP (PID {os.getpid()})"
+
+    def set_holder_label(self, label: str) -> None:
+        clean = str(label or "").strip()
+        if clean:
+            self.holder_label = clean[:64]
 
     def set_on_tools_changed(self, callback: Callable[[], Any] | None) -> None:
         self._on_tools_changed = callback
@@ -941,6 +949,8 @@ class PlaywrightMCPProxy:
         launcher: Any,
         timeout: float = 90.0,
         audit_log_fn: Callable[..., Any] | None = None,
+        lease_acquire_fn: Callable[..., tuple[bool, dict[str, Any]]] | None = None,
+        lease_release_fn: Callable[[str, str | None], bool] | None = None,
     ) -> dict[str, Any]:
         """Route a proxied `browser_*` tool call to the account's lazy `@playwright/mcp` subprocess."""
         t0 = time.perf_counter()
@@ -987,71 +997,96 @@ class PlaywrightMCPProxy:
                 f"独立窗口「{acc_label}」当前处于只读护栏模式，已拦截写操作 {tool_name}"
             )
 
-        base_cmd = self._get_base_cmd()
-        if not base_cmd:
-            _record_audit("error", "Playwright MCP unavailable")
-            raise RuntimeError("Playwright MCP is not available on this machine (Node.js / npx not found).")
-
-        forwarded_args = {k: v for k, v in arguments.items() if k != "account"}
-
-        pooled = self._pool.get(acc_id)
-        if pooled is None:
-            pooled = _PooledSession(acc_id)
-            self._pool[acc_id] = pooled
+        lease_acquired = False
+        if lease_acquire_fn is not None:
+            ok_lease, lease_info = lease_acquire_fn(
+                acc_id,
+                self.holder_id,
+                holder_label=self.holder_label,
+                tool_name=tool_name,
+                ttl_sec=max(30.0, float(timeout or 90.0) + 10.0),
+            )
+            if not ok_lease:
+                other_holder = str(lease_info.get("holder_label") or lease_info.get("holder_id") or "其他 AI 会话")
+                other_tool = str(lease_info.get("tool_name") or "操作中")
+                _record_audit("blocked_lease", f"占用方={other_holder} ({other_tool})")
+                raise PermissionError(
+                    f"独立窗口「{acc_label}」正被另一个 AI 会话占用（{other_holder} · {other_tool}），请稍后重试或在 Handoff 控制台强制释放"
+                )
+            lease_acquired = True
 
         try:
-            async with pooled.lock:
-                launch_res = await asyncio.to_thread(launcher.launch, acc_id, mode="normal", enable_cdp=True)
-                now = time.monotonic()
-                if not launch_res.get("reused"):
-                    self._mcp_owned_browsers[acc_id] = (launcher, now)
-                elif acc_id in self._mcp_owned_browsers:
-                    self._mcp_owned_browsers[acc_id] = (launcher, now)
-                cdp_port = int(launch_res.get("cdp_port") or 0)
-                cdp_http = str(launch_res.get("cdp_http") or (f"http://127.0.0.1:{cdp_port}" if cdp_port else ""))
-                if not cdp_http:
-                    raise RuntimeError(f"Failed to obtain CDP endpoint for account '{acc_label}'.")
+            base_cmd = self._get_base_cmd()
+            if not base_cmd:
+                _record_audit("error", "Playwright MCP unavailable")
+                raise RuntimeError("Playwright MCP is not available on this machine (Node.js / npx not found).")
 
-                for attempt in range(2):
-                    need_spawn = (
-                        pooled.session is None
-                        or not pooled.session.is_alive()
-                        or pooled.cdp_port != cdp_port
-                        or pooled.cdp_http != cdp_http
-                    )
-                    if need_spawn:
-                        if pooled.session is not None:
+            forwarded_args = {k: v for k, v in arguments.items() if k != "account"}
+
+            pooled = self._pool.get(acc_id)
+            if pooled is None:
+                pooled = _PooledSession(acc_id)
+                self._pool[acc_id] = pooled
+
+            try:
+                async with pooled.lock:
+                    launch_res = await asyncio.to_thread(launcher.launch, acc_id, mode="normal", enable_cdp=True)
+                    now = time.monotonic()
+                    if not launch_res.get("reused"):
+                        self._mcp_owned_browsers[acc_id] = (launcher, now)
+                    elif acc_id in self._mcp_owned_browsers:
+                        self._mcp_owned_browsers[acc_id] = (launcher, now)
+                    cdp_port = int(launch_res.get("cdp_port") or 0)
+                    cdp_http = str(launch_res.get("cdp_http") or (f"http://127.0.0.1:{cdp_port}" if cdp_port else ""))
+                    if not cdp_http:
+                        raise RuntimeError(f"Failed to obtain CDP endpoint for account '{acc_label}'.")
+
+                    for attempt in range(2):
+                        need_spawn = (
+                            pooled.session is None
+                            or not pooled.session.is_alive()
+                            or pooled.cdp_port != cdp_port
+                            or pooled.cdp_http != cdp_http
+                        )
+                        if need_spawn:
+                            if pooled.session is not None:
+                                await pooled.session.close()
+                                pooled.session = None
+                            child_cmd = [*base_cmd, "--cdp-endpoint", cdp_http]
+                            session = _ChildMCPSession(child_cmd)
+                            await session.start(timeout=20.0)
+                            pooled.session = session
+                            pooled.cdp_port = cdp_port
+                            pooled.cdp_http = cdp_http
+
+                        assert pooled.session is not None
+                        pooled.last_used = time.monotonic()
+                        try:
+                            result = await pooled.session.request(
+                                "tools/call",
+                                {"name": tool_name, "arguments": forwarded_args},
+                                timeout=timeout,
+                            )
+                            pooled.last_used = time.monotonic()
+                            _record_audit("ok")
+                            return result
+                        except (ConnectionError, BrokenPipeError, EOFError, OSError):
                             await pooled.session.close()
                             pooled.session = None
-                        child_cmd = [*base_cmd, "--cdp-endpoint", cdp_http]
-                        session = _ChildMCPSession(child_cmd)
-                        await session.start(timeout=20.0)
-                        pooled.session = session
-                        pooled.cdp_port = cdp_port
-                        pooled.cdp_http = cdp_http
+                            if attempt == 1:
+                                raise
+            except Exception as exc:
+                _record_audit("error", str(exc)[:180])
+                raise
 
-                    assert pooled.session is not None
-                    pooled.last_used = time.monotonic()
-                    try:
-                        result = await pooled.session.request(
-                            "tools/call",
-                            {"name": tool_name, "arguments": forwarded_args},
-                            timeout=timeout,
-                        )
-                        pooled.last_used = time.monotonic()
-                        _record_audit("ok")
-                        return result
-                    except (ConnectionError, BrokenPipeError, EOFError, OSError):
-                        await pooled.session.close()
-                        pooled.session = None
-                        if attempt == 1:
-                            raise
-        except Exception as exc:
-            _record_audit("error", str(exc)[:180])
-            raise
-
-        _record_audit("error", "forward failed")
-        raise RuntimeError(f"Failed to forward tool '{tool_name}' to account '{acc_label}'.")
+            _record_audit("error", "forward failed")
+            raise RuntimeError(f"Failed to forward tool '{tool_name}' to account '{acc_label}'.")
+        finally:
+            if lease_acquired and lease_release_fn is not None:
+                try:
+                    lease_release_fn(acc_id, self.holder_id)
+                except Exception:
+                    pass
 
     async def close_account(self, account_id: str) -> None:
         """Close only the pooled MCP child process for account_id (never touches the browser)."""

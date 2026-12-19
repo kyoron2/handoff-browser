@@ -1373,6 +1373,10 @@ class MCPServer:
         if method == "initialize":
             client_version = params.get("protocolVersion") if isinstance(params, dict) else None
             version = str(client_version) if isinstance(client_version, str) and client_version else PROTOCOL_VERSION
+            if self.proxy is not None and isinstance(params, dict):
+                client_info = params.get("clientInfo")
+                if isinstance(client_info, dict) and client_info.get("name"):
+                    self.proxy.set_holder_label(str(client_info["name"]))
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -1462,6 +1466,10 @@ class MCPServer:
         if method == "initialize":
             client_version = params.get("protocolVersion") if isinstance(params, dict) else None
             version = str(client_version) if isinstance(client_version, str) and client_version else PROTOCOL_VERSION
+            if self.proxy is not None and isinstance(params, dict):
+                client_info = params.get("clientInfo")
+                if isinstance(client_info, dict) and client_info.get("name"):
+                    self.proxy.set_holder_label(str(client_info["name"]))
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -1545,6 +1553,8 @@ class MCPServer:
                             resolve_account_fn=lambda q: _resolve_account(self.store, q),
                             launcher=self.launcher,
                             audit_log_fn=self.store.append_audit_event,
+                            lease_acquire_fn=self.store.acquire_ai_lease,
+                            lease_release_fn=self.store.release_ai_lease,
                         )
                         return {
                             "jsonrpc": "2.0",

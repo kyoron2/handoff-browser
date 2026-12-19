@@ -915,6 +915,105 @@ class BrowserLauncher:
     def is_running(self, account_id: str) -> bool:
         return bool(self._find_profile_pids(account_id))
 
+    def check_login_health(self, account_id: str, timeout: float = 2.0) -> dict[str, Any]:
+        """Zero-cookie login health check via localhost CDP `/json/list` page tab URL & title inspection.
+
+        Never reads cookies, Login Data, Web Data, or any browser profile database.
+        Always strips query strings & fragments before matching or returning URLs.
+        """
+        checked_at = time.time()
+        if not self.is_running(account_id):
+            return {
+                "status": "not_running",
+                "reason": "独立窗口未运行",
+                "tabs_checked": 0,
+                "matched_url": "",
+                "matched_title": "",
+                "checked_at": checked_at,
+            }
+
+        cdp_info = self.get_cdp_info(account_id)
+        cdp_port = int((cdp_info or {}).get("cdp_port") or 0)
+        if cdp_port <= 0:
+            return {
+                "status": "unknown",
+                "reason": "独立窗口未开启调试接口，无法检测页面状态",
+                "tabs_checked": 0,
+                "matched_url": "",
+                "matched_title": "",
+                "checked_at": checked_at,
+            }
+
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        list_url = f"http://127.0.0.1:{cdp_port}/json/list"
+        try:
+            req = urllib.request.Request(list_url, method="GET")
+            with opener.open(req, timeout=max(0.5, float(timeout or 2.0))) as resp:
+                raw_tabs = json.loads(resp.read().decode("utf-8", errors="replace"))
+        except Exception:
+            return {
+                "status": "unknown",
+                "reason": "无法读取独立窗口页面列表，请稍后重试",
+                "tabs_checked": 0,
+                "matched_url": "",
+                "matched_title": "",
+                "checked_at": checked_at,
+            }
+
+        if not isinstance(raw_tabs, list):
+            raw_tabs = []
+
+        page_tabs = [t for t in raw_tabs if isinstance(t, dict) and str(t.get("type") or "") == "page"]
+        if not page_tabs:
+            return {
+                "status": "unknown",
+                "reason": "独立窗口当前没有可检测的网页标签",
+                "tabs_checked": 0,
+                "matched_url": "",
+                "matched_title": "",
+                "checked_at": checked_at,
+            }
+
+        login_url_markers = (
+            "accounts.google.com/v3/signin",
+            "accounts.google.com/servicelogin",
+            "/login",
+            "/signin",
+            "/sign-in",
+            "/sign_in",
+            "/oauth/authorize",
+            "/challenge",
+            "/checkpoint",
+        )
+        login_title_markers = ("sign in", "log in", "登录", "验证您的身份")
+
+        for tab in page_tabs:
+            raw_url = str(tab.get("url") or "").strip()
+            title = str(tab.get("title") or "").strip()
+            parsed = urlparse(raw_url)
+            # 严格剥离 query / fragment，杜绝 OAuth code/state/token 泄露
+            clean_url = f"{parsed.scheme}://{parsed.netloc}{parsed.path}" if parsed.scheme and parsed.netloc else parsed.path
+            url_low = clean_url.lower()
+            title_low = title.lower()
+            if any(m in url_low for m in login_url_markers) or any(m in title_low for m in login_title_markers):
+                return {
+                    "status": "needs_login",
+                    "reason": "检测到登录或身份验证页面，建议在独立窗口重新登录",
+                    "tabs_checked": len(page_tabs),
+                    "matched_url": clean_url,
+                    "matched_title": title[:120],
+                    "checked_at": checked_at,
+                }
+
+        return {
+            "status": "healthy",
+            "reason": f"已检测 {len(page_tabs)} 个页面，登录状态正常",
+            "tabs_checked": len(page_tabs),
+            "matched_url": "",
+            "matched_title": "",
+            "checked_at": checked_at,
+        }
+
     def running_ids(self) -> list[str]:
         candidates: dict[str, set[int]] = {}
         with self._lock:

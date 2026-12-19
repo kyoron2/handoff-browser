@@ -412,6 +412,7 @@ def make_handler(
                     public_settings = {k: v for k, v in settings.items() if k != "sync_passphrase_enc"}
                     running = set(launcher.running_ids())
                     cdp_ports = launcher.running_cdp_ports()
+                    active_leases = store.get_active_ai_leases()
                     raw_accounts = store.list_accounts()
                     accounts = []
                     for raw_acc in raw_accounts:
@@ -421,6 +422,7 @@ def make_handler(
                         cport = cdp_ports.get(acc["id"])
                         acc["cdp_port"] = cport
                         acc["cdp_http"] = f"http://127.0.0.1:{cport}" if cport else None
+                        acc["ai_lease"] = active_leases.get(acc["id"])
                         acc_pbs = pb_store.list_for_account(acc["id"], account_url=acc.get("app_url", ""))
                         acc["playbooks_count"] = len(acc_pbs)
                         acc["playbook_names"] = [p["name"] for p in acc_pbs]
@@ -502,6 +504,12 @@ def make_handler(
                         return
                     res = probe_proxy_exit_ip(fl_host, int(fl_port))
                     self._send_json(res)
+                    return
+
+                if path == "/api/ai-leases":
+                    leases_map = store.get_active_ai_leases()
+                    leases_list = list(leases_map.values())
+                    self._send_json({"leases": leases_list, "total": len(leases_list)})
                     return
 
                 if path == "/api/audit-feed":
@@ -1114,6 +1122,14 @@ def make_handler(
                         self._send_json({"ok": True, "account": sanitize_account_proxy_fields(acc)})
                         return
 
+                    if action == "health-check":
+                        acc = store.get_account(acc_id)
+                        if not acc:
+                            raise KeyError("账号不存在")
+                        res = launcher.check_login_health(acc_id)
+                        self._send_json({"ok": True, "account_id": acc_id, **res})
+                        return
+
                     if action == "stop":
                         if not store.get_account(acc_id):
                             raise KeyError("账号不存在")
@@ -1233,6 +1249,22 @@ def make_handler(
                     deleted = store.clear_audit_events()
                     self._send_json({"ok": True, "deleted": deleted})
                     return
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "accounts" and parts[3] == "ai-lease":
+                    acc_id = parts[2]
+                    acc = store.get_account(acc_id)
+                    released = store.release_ai_lease(acc_id, holder_id=None)
+                    if released:
+                        store.append_audit_event(
+                            acc_id,
+                            acc["label"] if acc else acc_id,
+                            "release_ai_lease",
+                            "system",
+                            "ok",
+                            detail="用户在控制台强制释放了独立窗口 AI 租约",
+                            duration_ms=0.0,
+                        )
+                    self._send_json({"ok": True, "released": released})
+                    return
                 if len(parts) == 3 and parts[0] == "api" and parts[1] == "accounts":
                     acc = store.update_account(parts[2], self._read_json())
                     store.maybe_auto_sync_push()
@@ -1283,6 +1315,22 @@ def make_handler(
                 if parsed.path == "/api/audit-feed":
                     deleted = store.clear_audit_events()
                     self._send_json({"ok": True, "deleted": deleted})
+                    return
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "accounts" and parts[3] == "ai-lease":
+                    acc_id = parts[2]
+                    acc = store.get_account(acc_id)
+                    released = store.release_ai_lease(acc_id, holder_id=None)
+                    if released:
+                        store.append_audit_event(
+                            acc_id,
+                            acc["label"] if acc else acc_id,
+                            "release_ai_lease",
+                            "system",
+                            "ok",
+                            detail="用户在控制台强制释放了独立窗口 AI 租约",
+                            duration_ms=0.0,
+                        )
+                    self._send_json({"ok": True, "released": released})
                     return
                 if len(parts) == 3 and parts[0] == "api" and parts[1] == "accounts":
                     acc_id = parts[2]

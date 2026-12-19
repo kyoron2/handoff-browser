@@ -3,7 +3,7 @@
    ========================================================================== */
 
 import { api } from '../core/api.js';
-import { store } from '../core/state.js';
+import { store, refreshState } from '../core/state.js';
 import { $, esc, toast, withButtonBusy } from '../core/utils.js';
 
 let cockpitAccountFilter = '';
@@ -28,6 +28,8 @@ function statusMeta(status) {
       return { label: '只读已拦截', cls: 'is-warn' };
     case 'blocked_paused':
       return { label: '暂停已拦截', cls: 'is-danger' };
+    case 'blocked_lease':
+      return { label: '并发占用已拦截', cls: 'is-warn' };
     case 'error':
       return { label: '失败', cls: 'is-danger' };
     default:
@@ -83,6 +85,41 @@ function renderAuditEvents(events) {
     .join('');
 }
 
+function renderActiveLeases(leases) {
+  const wrap = $('cockpitLeaseSection');
+  if (!wrap) return;
+  if (!Array.isArray(leases) || leases.length === 0) {
+    wrap.style.display = 'none';
+    wrap.innerHTML = '';
+    return;
+  }
+  const accountsById = new Map((store.state.accounts || []).map((a) => [a.id, a]));
+  wrap.style.display = 'block';
+  wrap.innerHTML = `
+    <div class="cockpit-lease-header">
+      <span class="lease-pulse-dot"></span>
+      <span>当前活跃占用 (${leases.length})</span>
+    </div>
+    <div class="cockpit-lease-list">
+      ${leases
+        .map((lease) => {
+          const acc = accountsById.get(lease.account_id);
+          const accName = (acc && acc.label) || lease.account_id || '独立窗口';
+          const holder = lease.holder_label || lease.holder_id || 'AI 会话';
+          const tool = lease.tool_name || '';
+          return `
+            <div class="cockpit-lease-item">
+              <div class="cockpit-lease-meta">
+                <strong>${esc(accName)}</strong>
+                <span>${esc(holder)}${tool ? ` · ${esc(tool)}` : ''}</span>
+              </div>
+              <button class="btn btn-sm" type="button" data-cockpit-release-lease="${esc(lease.account_id)}">强制释放</button>
+            </div>`;
+        })
+        .join('')}
+    </div>`;
+}
+
 export async function refreshCockpitFeed(btn = null) {
   if (cockpitLoading) return;
   cockpitLoading = true;
@@ -90,10 +127,14 @@ export async function refreshCockpitFeed(btn = null) {
     try {
       const qs = new URLSearchParams({ limit: '50' });
       if (cockpitAccountFilter) qs.set('account_id', cockpitAccountFilter);
-      const res = await api(`/api/audit-feed?${qs.toString()}`);
-      renderAuditEvents(res.events || []);
+      const [feedRes, leaseRes] = await Promise.all([
+        api(`/api/audit-feed?${qs.toString()}`),
+        api('/api/ai-leases').catch(() => ({ leases: [] })),
+      ]);
+      renderActiveLeases(leaseRes.leases || []);
+      renderAuditEvents(feedRes.events || []);
       const countEl = $('cockpitTotalBadge');
-      if (countEl) countEl.textContent = `${Number(res.total || (res.events || []).length)} 条`;
+      if (countEl) countEl.textContent = `${Number(feedRes.total || (feedRes.events || []).length)} 条`;
     } catch (e) {
       toast(`读取 AI 操作审计流失败：${e.message}`, 'error');
     } finally {
@@ -101,6 +142,22 @@ export async function refreshCockpitFeed(btn = null) {
     }
   };
   if (btn) return withButtonBusy(btn, '刷新中...', run);
+  return run();
+}
+
+export async function forceReleaseCockpitLease(accountId, btn = null) {
+  if (!accountId) return;
+  const run = async () => {
+    try {
+      await api(`/api/accounts/${accountId}/ai-lease`, { method: 'DELETE' });
+      toast('已强制释放独立窗口占用', 'success');
+      refreshState();
+      await refreshCockpitFeed();
+    } catch (e) {
+      toast(`强制释放失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '释放中...', run);
   return run();
 }
 

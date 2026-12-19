@@ -238,3 +238,17 @@ class HandoffClient:
         res = self._request("GET", f"/api/audit-feed?{urlencode(params)}")
         events = res.get("events")
         return list(events) if isinstance(events, list) else []
+
+    def list_ai_leases(self) -> list[dict[str, Any]]:
+        res = self._request("GET", "/api/ai-leases")
+        leases = res.get("leases")
+        return list(leases) if isinstance(leases, list) else []
+
+    def release_ai_lease(self, account: str) -> dict[str, Any]:
+        acc = self._resolve_account(account)
+        return self._request("DELETE", f"/api/accounts/{acc['id']}/ai-lease")
+
+    def check_health(self, account: str) -> dict[str, Any]:
+        """Zero-cookie login health check via localhost CDP page tab URL/title inspection."""
+        acc = self._resolve_account(account)
+        return self._request("POST", f"/api/accounts/{acc['id']}/health-check", {})

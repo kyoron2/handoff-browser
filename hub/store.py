@@ -373,6 +373,18 @@ class VaultStore:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS ai_leases (
+                    account_id TEXT PRIMARY KEY,
+                    holder_id TEXT NOT NULL,
+                    holder_label TEXT NOT NULL DEFAULT '',
+                    tool_name TEXT NOT NULL DEFAULT '',
+                    acquired_at REAL NOT NULL,
+                    expires_at REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS settings (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
@@ -650,7 +662,7 @@ class VaultStore:
         safe_action = action_type if action_type in ("read", "write", "system") else "system"
         safe_status = (
             status
-            if status in ("ok", "blocked_readonly", "blocked_paused", "error")
+            if status in ("ok", "blocked_readonly", "blocked_paused", "blocked_lease", "error")
             else "error"
         )
         safe_detail = redact_proxy_url(str(detail or "").strip())[:240]
@@ -749,6 +761,115 @@ class VaultStore:
             cur = conn.execute("DELETE FROM audit_log")
             conn.commit()
             return int(cur.rowcount or 0)
+
+    # ── Cross-Process AI Leases (v2.1 Anti-Collision) ────────────────────────
+
+    def acquire_ai_lease(
+        self,
+        account_id: str,
+        holder_id: str,
+        *,
+        holder_label: str = "",
+        tool_name: str = "",
+        ttl_sec: float = 95.0,
+    ) -> tuple[bool, dict[str, Any]]:
+        """Atomically acquire or renew a cross-process AI lease for an isolated window (BEGIN IMMEDIATE CAS)."""
+        now = time.time()
+        ttl = max(5.0, float(ttl_sec or 95.0))
+        expires_at = now + ttl
+        clean_acc = str(account_id or "").strip()
+        clean_holder = str(holder_id or "").strip()
+        clean_label = str(holder_label or "").strip()[:80]
+        clean_tool = str(tool_name or "").strip()[:80]
+
+        with self._lock:
+            conn = sqlite3.connect(str(self.db_path), timeout=15, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA busy_timeout=15000")
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DELETE FROM ai_leases WHERE expires_at <= ?", (now,))
+                row = conn.execute(
+                    "SELECT * FROM ai_leases WHERE account_id = ?",
+                    (clean_acc,),
+                ).fetchone()
+                if row is not None and row["holder_id"] != clean_holder:
+                    existing = {
+                        "account_id": row["account_id"],
+                        "holder_id": row["holder_id"],
+                        "holder_label": row["holder_label"],
+                        "tool_name": row["tool_name"],
+                        "acquired_at": float(row["acquired_at"]),
+                        "expires_at": float(row["expires_at"]),
+                    }
+                    conn.execute("COMMIT")
+                    return False, existing
+
+                acquired_at = float(row["acquired_at"]) if row is not None else now
+                conn.execute(
+                    """
+                    INSERT INTO ai_leases (account_id, holder_id, holder_label, tool_name, acquired_at, expires_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(account_id) DO UPDATE SET
+                        holder_id = excluded.holder_id,
+                        holder_label = excluded.holder_label,
+                        tool_name = excluded.tool_name,
+                        acquired_at = excluded.acquired_at,
+                        expires_at = excluded.expires_at
+                    """,
+                    (clean_acc, clean_holder, clean_label, clean_tool, acquired_at, expires_at),
+                )
+                conn.execute("COMMIT")
+                return True, {
+                    "account_id": clean_acc,
+                    "holder_id": clean_holder,
+                    "holder_label": clean_label,
+                    "tool_name": clean_tool,
+                    "acquired_at": acquired_at,
+                    "expires_at": expires_at,
+                }
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
+
+    def release_ai_lease(self, account_id: str, holder_id: str | None = None) -> bool:
+        """Release an AI lease (matching holder_id when given, or force-release when holder_id is None)."""
+        clean_acc = str(account_id or "").strip()
+        with self._lock, self._connect() as conn:
+            if holder_id is None:
+                cur = conn.execute("DELETE FROM ai_leases WHERE account_id = ?", (clean_acc,))
+            else:
+                cur = conn.execute(
+                    "DELETE FROM ai_leases WHERE account_id = ? AND holder_id = ?",
+                    (clean_acc, str(holder_id)),
+                )
+            conn.commit()
+            return int(cur.rowcount or 0) > 0
+
+    def get_active_ai_leases(self) -> dict[str, dict[str, Any]]:
+        """Purge expired leases and return all currently active AI leases keyed by account_id."""
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM ai_leases WHERE expires_at <= ?", (now,))
+            rows = conn.execute("SELECT * FROM ai_leases ORDER BY acquired_at DESC").fetchall()
+            conn.commit()
+        return {
+            r["account_id"]: {
+                "account_id": r["account_id"],
+                "holder_id": r["holder_id"],
+                "holder_label": r["holder_label"],
+                "tool_name": r["tool_name"],
+                "acquired_at": float(r["acquired_at"]),
+                "expires_at": float(r["expires_at"]),
+            }
+            for r in rows
+        }
 
     def touch_launched(self, account_id: str) -> None:
         with self._lock, self._connect() as conn:

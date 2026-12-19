@@ -1470,3 +1470,161 @@
   max-width: 360px;
   margin: 0 auto;
 }
+
+
+/* ==========================================================================
+   v2.1: Multi-Agent Active Lease Pulse Badge & Login Health Radar
+   ========================================================================== */
+
+@keyframes leasePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.lease-pulse-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--emerald);
+  animation: leasePulse 1.4s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.card-lease-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  background: rgba(16, 185, 129, 0.08);
+  font-size: 12px;
+}
+
+.lease-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--emerald);
+  font-weight: 600;
+}
+
+.lease-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lease-release-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.lease-release-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.health-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  line-height: 1.3;
+}
+
+.health-badge.is-healthy {
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--emerald);
+}
+
+.health-badge.is-warn {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: rgba(217, 119, 6, 0.3);
+}
+
+.health-badge.is-clickable {
+  cursor: pointer;
+}
+
+.health-badge.is-clickable:hover {
+  filter: brightness(0.95);
+}
+
+.health-badge.is-muted {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.cockpit-lease-section {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.cockpit-lease-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--emerald);
+  margin-bottom: 8px;
+}
+
+.cockpit-lease-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cockpit-lease-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.cockpit-lease-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cockpit-lease-meta strong {
+  color: var(--text-primary);
+  font-size: 12.5px;
+}
+
+.cockpit-lease-meta span {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
