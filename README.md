@@ -1,55 +1,68 @@
 # Handoff (`handoff-browser`)
 
-**You log in. Your AI agent drives. Isolated, logged-in browser profiles for every account.**
+**You log in. Your AI agent drives. Isolated, persistent local browser windows for every account.**
 
-[中文文档 (README_CN.md)](./README_CN.md) · [Security Promise (SECURITY.md)](./SECURITY.md) · [Advanced Proxy Guide (FlClash)](./docs/advanced_flclash.md)
-
----
-
-## The Problem (Chrome 136+ & DBSC Era)
-
-If you use AI coding or browser agents (Claude Code, Cursor, Antigravity, Playwright MCP, Chrome DevTools MCP), you immediately hit three walls:
-
-1. **Chrome 136+ blocks CDP on your default profile** — launching remote debugging against your main browser now fails with:
-   > `DevTools remote debugging requires a non-default data directory`
-   And attaching to your daily browser exposes every personal banking, work, and session cookie to the agent.
-2. **Logging in inside an automated browser gets blocked** — Google, GitHub, X, and Notion increasingly flag CDP-attached or headless sign-in flows (*"This browser or app may not be secure"*), while Device Bound Session Credentials (DBSC) tie cookies to the local OS/hardware.
-3. **Ephemeral `--isolated` sessions forget everything** — every agent run wipes your login state, forcing endless 2FA/Passkey prompts.
+[中文文档 (README_CN.md)](./README_CN.md) · [Download Windows Installer (Releases)](https://github.com/kyoron2/handoff-browser/releases) · [Security Promise (SECURITY.md)](./SECURITY.md)
 
 ---
 
-## How Handoff Works
+## Why Handoff?
+
+If you use AI coding or browser agents (Claude Code, Cursor, Antigravity, Codex, Playwright MCP), you quickly run into three everyday frustrations:
+
+1. **Playwright keeps launching fresh browsers and forgets your login state** — every run starts from scratch, forcing endless passwords, QR scans, and 2FA prompts with no reusable workflow.
+2. **Chrome remote debugging keeps nagging you to click "Allow" (and exposes your daily browser)** — Chrome 136+ blocks remote debugging on your default profile, and attaching an agent to your main browser puts your banking, email, and password manager cookies at risk.
+3. **No clean way to isolate multiple accounts and let AI call any of them on demand** — switching between work, open-source, social, and test accounts is messy, and agents lack a single unified MCP entry point to pick an account by name.
+
+**Handoff fixes this with one simple split: you sign in once inside a clean, isolated browser window; your session persists locally; and any AI agent can drive any account by name whenever you ask.**
+
+---
+
+## How It Works
 
 ```text
-[1. You Log In (Pure Browser)]     [2. Isolated Local Profile]     [3. Agent Drives (Localhost CDP/MCP)]
-handoff login work           --->  data/profiles/<id>/       --->  handoff up work --cdp / handoff mcp-server
-Zero CDP flags during login        Zero main-browser overlap       127.0.0.1 only · Works with any MCP client
+[1. You Log In (Clean Window)]     [2. Isolated Local Profile]     [3. Agent Drives (127.0.0.1 MCP/CDP)]
+handoff login work           --->  data/profiles/<id>/       --->  1-Click MCP + Skill / handoff mcp-server
+Zero CDP flags during login        Zero main-browser overlap       Localhost only · Works with 10+ AI clients
 ```
 
-1. **Pure Human-in-the-Loop (HITL) Sign-In**: `handoff login` opens a clean, dedicated Edge/Chrome `--user-data-dir` **without** `--remote-debugging-port`. You sign in once using your real password, Passkey, or phone prompt (Google, GitHub, X, Notion, or any site).
-2. **Unified Zero-Dependency MCP Server (`handoff mcp-server`)**: Configure **once** in Claude Code, Cursor, or Antigravity (1-click install from the desktop app, including the Agent Skill) to list accounts, launch/stop isolated windows with localhost CDP, inspect tabs, open URLs, run Playwright actions, and fetch live 6-digit TOTP codes — without ever exposing raw passwords or secrets.
-3. **Native Desktop App + CLI**: Use the `handoff` CLI from any terminal or launch the native desktop app (`pywebview` + system tray) for visual account management, 1-click MCP + Skill setup, per-account HTTP/SOCKS5 proxies, and Windows OAuth browser routing (`handoff router`).
+---
+
+## Key Features
+
+- **Isolated, Persistent Multi-Account Windows**: Every account gets its own local Edge/Chrome `--user-data-dir`. Sign-in runs with zero CDP/automation flags (native Passkeys, QR codes, and 2FA work cleanly), and sessions persist without ever touching your main browser.
+- **1-Click Unified MCP Server + Agent Skill (10+ AI Clients)**: Configure **once** from the desktop app for Claude Code, Cursor, Antigravity, Codex, OpenCode, Gemini CLI, VS Code, Trae, or Cline/Roo — control every account through a single stateless MCP router.
+- **Web Playbooks**: Save verified site workflows per account so your AI agent follows repeatable steps instead of exploring from scratch every time.
+- **Per-Account Independent Proxy (HTTP / SOCKS5)**: Set any account to inherit global default, force direct (`--no-proxy-server`), or use a dedicated HTTP/SOCKS5 proxy — with built-in 1-click connectivity, latency, and exit-IP testing plus automatic credential redaction.
+- **Windows OAuth Link Router**: When a local CLI or IDE opens an OAuth login URL, Handoff pops up a quick account picker to route the callback straight into the chosen isolated window, while normal links pass straight through to your everyday browser.
+- **Local Encrypted Vault & Live 2FA (`get_totp`)**: Optionally store TOTP secrets locally (encrypted with OS-native DPAPI on Windows). Over MCP, agents only receive the ephemeral 6-digit 2FA code — never raw secrets, passwords, or decrypted browser cookies.
 
 ---
 
 ## Comparison
 
-| Capability | **Handoff** (`handoff-browser`) | `chrome-devtools-mcp --autoConnect` | `playwright-mcp --isolated` | Browserbase (Cloud) |
+| Capability | **Handoff** (`handoff-browser`) | Ephemeral `playwright-mcp` | Attaching Main Chrome | Cloud Browser SaaS |
 | :--- | :---: | :---: | :---: | :---: |
-| **100% Local & Open Source (MIT)** | Yes | Yes | Yes | Cloud SaaS |
-| **Zero Main-Browser Cookie Exposure** | Yes (dedicated `--user-data-dir`) | No (attaches to main browser) | Yes | Yes |
-| **Chrome 136+ & DBSC Safe Login** | Yes (zero CDP during sign-in) | Manual workaround | No (launches under automation) | Remote live-view |
-| **Persistent Multi-Account Profiles** | Yes (Hot / Cold tiers) | Single active browser | No (ephemeral) | Paid contexts |
-| **Unified Multi-Account MCP Server** | Yes (`handoff mcp-server`) | Single target | Single target | SDK / API |
-| **Local Vault + Live TOTP + OAuth Router** | Yes | No | No | No |
+| **100% Local & Open Source (MIT)** | Yes | Yes | Yes | Paid SaaS |
+| **Persistent Login State (No Repeated 2FA)** | Yes | Wiped on exit | Manual workarounds | Paid contexts |
+| **Zero "Allow Debugging" Nag & Main-Browser Isolation** | Yes (dedicated profiles) | Yes | Prompts + exposes main cookies | Yes |
+| **Multi-Account Switching & Unified MCP Router** | Yes (`handoff mcp-server`) | Single target | Single browser | Custom SDK |
+| **Per-Account HTTP/SOCKS5 Proxy + Live Probe** | Built-in | No | No | Paid proxy |
+| **Windows OAuth Router + Playbooks + Live 2FA** | Built-in | No | No | No |
 
 ---
 
 ## Quickstart
 
-### Install the CLI (`handoff`)
+### Option 1: Windows Standalone Installer (Recommended)
 
-Requires **Python 3.10+** (Windows, macOS, or Linux) with **Microsoft Edge** or **Google Chrome** installed.
+No Python setup required — download from [GitHub Releases](https://github.com/kyoron2/handoff-browser/releases):
+- **`Handoff-Setup-x64.exe`**: Standard Windows installer.
+- **`Handoff-windows-x64.zip`**: Portable zip bundle (`Handoff.exe`).
+
+### Option 2: Install the CLI (Windows / macOS / Linux)
+
+Requires **Python 3.10+** with **Microsoft Edge** or **Google Chrome** installed.
 
 ```bash
 # Recommended: install directly from GitHub via uv
@@ -63,29 +76,21 @@ python -m venv .venv
 pip install -e . --no-build-isolation --no-deps
 ```
 
-> **Windows Standalone Installer**: Download `Handoff-Setup-x64.exe` or portable `Handoff-windows-x64.zip` from [GitHub Releases](https://github.com/kyoron2/handoff-browser/releases) — no Python setup required.
-
 ### Install the Agent Skill (1-Line)
 
-Teach Claude Code, Cursor, Antigravity, or Codex how to drive Handoff automatically:
+Teach Claude Code, Cursor, Antigravity, or Codex how to drive Handoff automatically (also installed automatically by the desktop app's 1-click MCP button):
 
 ```bash
-# Install directly from a local clone
-npx skills add .
-
-# Or from GitHub (once public)
 npx skills add kyoron2/handoff-browser
 ```
-
-(The skill lives at [`skills/handoff/SKILL.md`](./skills/handoff/SKILL.md).)
 
 ### Daily CLI Workflow
 
 ```bash
-# 1. Pure official login (zero CDP during sign-in; auto-detects account)
+# 1. Pure official login (zero CDP during sign-in; persists isolated session)
 handoff login work
 
-# 2. List all isolated profiles, running state, and active CDP ports
+# 2. List all isolated windows, running state, and active CDP ports
 handoff ls
 
 # 3. Launch an account normally, in App mode, or with localhost CDP enabled
@@ -93,38 +98,26 @@ handoff up work
 handoff up work --app
 handoff up work --cdp
 
-# 4. Print active CDP endpoint (http://127.0.0.1:<port> or ws://...)
-handoff cdp work
-handoff cdp work --ws
-
-# 5. Start the Unified stdio MCP Server (configure ONCE to control ALL accounts)
+# 4. Start the Unified stdio MCP Server (configure ONCE to control ALL accounts)
 handoff mcp-server
 
-# 6. Or generate per-account MCP / Playwright snippets
-handoff mcp work --client claude-code
-handoff mcp work --client playwright-mcp
-handoff mcp work --client chrome-devtools-mcp
-handoff mcp work --client playwright-py
-
-# 7. Cleanly stop an isolated browser window
+# 5. Cleanly stop an isolated browser window
 handoff down work
 
-# 8. Optional: Windows OAuth Default Browser Router (1-click account picker for 127.0.0.1 callbacks)
+# 6. Optional: Windows OAuth Default Browser Router
 handoff router --status
 handoff router --register
 
-# 9. Open the Native Desktop App
+# 7. Open the Native Desktop App
 handoff ui
 ```
-
-> **Windows Standalone `.exe`**: Run `python build_exe.py` locally or download `Handoff-windows-x64.zip` from GitHub Releases.
 
 ---
 
 ## Security & Advanced Docs
 
 - Read our **[Security Promise (`SECURITY.md`)](./SECURITY.md)** — Handoff never decrypts browser cookies or passwords, never touches your main browser profile, and binds all debugging ports strictly to `127.0.0.1`.
-- Need per-account fixed exit IPs across devices? See the optional **[Advanced FlClash Proxy Guide (`docs/advanced_flclash.md`)](./docs/advanced_flclash.md)**.
+- Optional proxy routing preset: **[Advanced FlClash Proxy Guide (`docs/advanced_flclash.md`)](./docs/advanced_flclash.md)**.
 
 ---
 
