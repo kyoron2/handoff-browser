@@ -104,7 +104,10 @@ export function renderFilterBar(all) {
       </button>
     </div>`;
 
-  const html = `<div class="filter-chips-group">${chipsHtml}</div><div class="filter-right-group">${bundleActionsHtml}${launchRecentHtml}${runningActionHtml}${sortSelectHtml}${multiSelectBtnHtml}${viewSwitchHtml}</div>`;
+  const manageTagsHtml = tagCounts.size > 0
+    ? `<button type="button" class="filter-chip filter-chip-manage" data-bar-action="manage-tags" title="重命名、合并或清理标签">管理标签</button>`
+    : '';
+  const html = `<div class="filter-chips-group">${chipsHtml}${manageTagsHtml}</div><div class="filter-right-group">${bundleActionsHtml}${launchRecentHtml}${runningActionHtml}${sortSelectHtml}${multiSelectBtnHtml}${viewSwitchHtml}</div>`;
 
   if (html !== store.lastFilterBarHtml) {
     bar.innerHTML = html;
@@ -521,6 +524,10 @@ export function renderAccounts() {
         <button class="menu-item" type="button" data-action="shortcut" data-id="${esc(a.id)}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           <span>${esc(t('card.menu_shortcut'))}</span>
+        </button>
+        <button class="menu-item" type="button" data-action="copy-ai-prompt" data-id="${esc(a.id)}" data-label="${esc(a.label)}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span>复制 AI 调用提示</span>
         </button>
         <button class="menu-item" type="button" data-action="open-cdp" data-id="${esc(a.id)}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
@@ -1480,5 +1487,89 @@ export async function deleteWorkspaceSet(id, name) {
     await loadWorkspaceSets();
   } catch (e) {
     toast(`删除情景组失败：${e.message}`, 'error');
+  }
+}
+
+/* ==========================================================================
+   Global Tag Manager Modal (v2.13) — Rename / Merge / Delete Tags
+   ========================================================================== */
+
+export function renderTagManagerList() {
+  const listEl = $('tagManagerList');
+  if (!listEl) return;
+  const counts = new Map();
+  for (const a of (store.state.accounts || [])) {
+    for (const tg of (Array.isArray(a.tags) ? a.tags : [])) {
+      counts.set(tg, (counts.get(tg) || 0) + 1);
+    }
+  }
+  const entries = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  if (!entries.length) {
+    listEl.innerHTML = '<div class="pp-empty">暂无标签，可在编辑独立窗口时添加。</div>';
+    return;
+  }
+  listEl.innerHTML = entries
+    .map(
+      ([tag, count]) => `
+      <div class="tm-row">
+        <div class="tm-info">
+          <span class="tag-pill">${esc(tag)}</span>
+          <span class="tm-count">${count} 个独立窗口</span>
+        </div>
+        <div class="tm-actions">
+          <button class="btn btn-sm" type="button" data-tm-rename="${esc(tag)}">重命名 / 合并</button>
+          <button class="btn btn-sm btn-ghost" type="button" data-tm-delete="${esc(tag)}">清理</button>
+        </div>
+      </div>`
+    )
+    .join('');
+}
+
+export function openTagManagerModal() {
+  const modal = $('tagManagerModal');
+  if (!modal) return;
+  renderTagManagerList();
+  modal.classList.add('open');
+}
+
+export function closeTagManagerModal() {
+  const modal = $('tagManagerModal');
+  if (modal) modal.classList.remove('open');
+}
+
+export async function renameTagGlobal(oldTag) {
+  if (!oldTag) return;
+  const next = window.prompt(`将标签「${oldTag}」重命名或合并为：`, oldTag);
+  if (next === null) return;
+  const newTag = next.trim();
+  if (!newTag || newTag === oldTag) return;
+  try {
+    const res = await api('/api/tags/rename', {
+      method: 'POST',
+      body: JSON.stringify({ old_tag: oldTag, new_tag: newTag }),
+    });
+    const updated = Number(res.updated ?? res.affected ?? 0);
+    toast(`已将「${oldTag}」更新为「${newTag}」（影响 ${updated} 个独立窗口）`, 'success');
+    await refreshState();
+    renderTagManagerList();
+  } catch (e) {
+    toast(`重命名标签失败：${e.message}`, 'error');
+  }
+}
+
+export async function deleteTagGlobal(tag) {
+  if (!tag) return;
+  if (!confirm(`确定从所有独立窗口中移除标签「${tag}」？`)) return;
+  try {
+    const res = await api('/api/tags/delete', {
+      method: 'POST',
+      body: JSON.stringify({ tag }),
+    });
+    const updated = Number(res.updated ?? res.affected ?? 0);
+    toast(`已清理标签「${tag}」（影响 ${updated} 个独立窗口）`, 'success');
+    await refreshState();
+    renderTagManagerList();
+  } catch (e) {
+    toast(`清理标签失败：${e.message}`, 'error');
   }
 }

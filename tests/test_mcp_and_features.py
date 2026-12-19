@@ -3632,5 +3632,71 @@ class TestV211SafeCacheClear(unittest.TestCase):
                 srv.server_close()
 
 
+class TestV213GlobalTagManagement(unittest.TestCase):
+    def test_v213_rename_merge_and_delete_tags_preserve_secrets(self) -> None:
+        """POST /api/tags/rename (with merge dedup) and POST /api/tags/delete preserve encrypted secrets."""
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            a1 = store.create_account(
+                {
+                    "label": "TagAcc1",
+                    "email": "t1@example.com",
+                    "password": "TagSecret!111",
+                    "tags": ["old-dev", "core"],
+                }
+            )
+            a2 = store.create_account(
+                {
+                    "label": "TagAcc2",
+                    "email": "t2@example.com",
+                    "password": "TagSecret!222",
+                    "tags": ["old-dev", "engineering"],
+                }
+            )
+            launcher = _FakeLauncher(store)
+            handler_cls = make_handler(store, launcher, api_token="v213-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def _post(path: str, payload: dict) -> dict:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Handoff-Token": "v213-tok"},
+                    method="POST",
+                )
+                with opener.open(req, timeout=5) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            try:
+                # Rename & merge old-dev -> engineering (a2 already has engineering -> must dedup)
+                r_ren = _post("/api/tags/rename", {"old_tag": "old-dev", "new_tag": "engineering"})
+                self.assertTrue(r_ren["ok"])
+                self.assertEqual(r_ren["affected"], 2)
+                self.assertEqual(store.get_account(a1["id"])["tags"], ["engineering", "core"])
+                self.assertEqual(store.get_account(a2["id"])["tags"], ["engineering"])
+
+                # Delete engineering across all accounts
+                r_del = _post("/api/tags/delete", {"tag": "engineering"})
+                self.assertTrue(r_del["ok"])
+                self.assertEqual(r_del["affected"], 2)
+                self.assertEqual(store.get_account(a1["id"])["tags"], ["core"])
+                self.assertEqual(store.get_account(a2["id"])["tags"], [])
+
+                # Encrypted passwords remain untouched
+                self.assertEqual(store.get_account_secrets(a1["id"])["password"], "TagSecret!111")
+                self.assertEqual(store.get_account_secrets(a2["id"])["password"], "TagSecret!222")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

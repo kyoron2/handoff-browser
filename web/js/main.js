@@ -50,6 +50,10 @@ import {
   launchWorkspaceSet,
   stopWorkspaceSet,
   deleteWorkspaceSet,
+  openTagManagerModal,
+  closeTagManagerModal,
+  renameTagGlobal,
+  deleteTagGlobal,
   openDomainGuardModal,
   closeDomainGuardModal,
   saveDomainGuard,
@@ -404,6 +408,12 @@ function bindEvents() {
         closeWorkspaceSetModal();
         return;
       }
+      const tmM = $('tagManagerModal');
+      if (tmM && tmM.classList.contains('open')) {
+        e.preventDefault();
+        closeTagManagerModal();
+        return;
+      }
     }
 
     if (isTyping) return;
@@ -608,6 +618,23 @@ function bindEvents() {
   if ($('wsCloseBtn')) $('wsCloseBtn').addEventListener('click', closeWorkspaceSetModal);
   if ($('wsCancelBtn')) $('wsCancelBtn').addEventListener('click', closeWorkspaceSetModal);
   if ($('wsSaveBtn')) $('wsSaveBtn').addEventListener('click', (e) => saveWorkspaceSet(e.currentTarget));
+
+  const tagManagerModal = $('tagManagerModal');
+  if (tagManagerModal) {
+    tagManagerModal.addEventListener('click', (e) => {
+      if (e.target === tagManagerModal) closeTagManagerModal();
+    });
+  }
+  if ($('tagManagerCloseBtn')) $('tagManagerCloseBtn').addEventListener('click', closeTagManagerModal);
+  const tagManagerList = $('tagManagerList');
+  if (tagManagerList) {
+    tagManagerList.addEventListener('click', (e) => {
+      const renBtn = e.target.closest('[data-tm-rename]');
+      if (renBtn) return renameTagGlobal(renBtn.dataset.tmRename || '');
+      const delBtn = e.target.closest('[data-tm-delete]');
+      if (delBtn) return deleteTagGlobal(delBtn.dataset.tmDelete || '');
+    });
+  }
   const cockpitAutoRefreshChk = $('cockpitAutoRefreshChk');
   if (cockpitAutoRefreshChk) {
     cockpitAutoRefreshChk.addEventListener('change', (e) => setCockpitAutoRefresh(e.target.checked));
@@ -683,6 +710,9 @@ function bindEvents() {
       }
       if (act === 'launch-recent') {
         return launchRecentAccounts(barActionBtn);
+      }
+      if (act === 'manage-tags') {
+        return openTagManagerModal();
       }
     }
     const viewBtn = e.target.closest('[data-view-mode]');
@@ -824,6 +854,13 @@ function bindEvents() {
     if (action === 'launch-url') return launchAccount(id, 'normal', btn, btn.dataset.url || '');
     if (action === 'reauth') return reauthAccount(id, btn);
     if (action === 'stop') return stopAccount(id, btn);
+    if (action === 'copy-ai-prompt') {
+      const lbl = btn.dataset.label || id || '该账号';
+      return copyPlainText(
+        `请使用 Handoff 的「${lbl}」独立窗口帮我...`,
+        '已复制，直接粘贴给 Claude Code / Cursor / Antigravity 即可',
+      );
+    }
     if (action === 'open-cdp') return openCdpModal(id);
     if (action === 'copy-secret') return copyAccountSecret(id, btn.dataset.field, { fromCard: true });
     if (action === 'add-cred') {

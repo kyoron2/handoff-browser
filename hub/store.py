@@ -988,6 +988,59 @@ class VaultStore:
             "accounts": updated_accounts,
         }
 
+    def rename_tag(self, old_tag: str, new_tag: str) -> int:
+        """Rename or merge a tag across all accounts (deduplicating automatically, never touching secrets)."""
+        src = str(old_tag or "").strip()
+        dst_list = _normalize_tags([str(new_tag or "").strip()])
+        if not src:
+            raise ValueError("请指定原标签名称 old_tag")
+        if not dst_list:
+            raise ValueError("请提供有效的新标签名称 new_tag")
+        dst = dst_list[0]
+        src_low = src.lower()
+
+        now = time.time()
+        affected = 0
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT id, tags FROM accounts").fetchall()
+            for row in rows:
+                existing = _parse_tags_json(row["tags"])
+                if not any(t.lower() == src_low for t in existing):
+                    continue
+                replaced = [dst if t.lower() == src_low else t for t in existing]
+                merged = _normalize_tags(replaced)
+                conn.execute(
+                    "UPDATE accounts SET tags = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(merged, ensure_ascii=False), now, row["id"]),
+                )
+                affected += 1
+            conn.commit()
+        return affected
+
+    def delete_tag(self, tag: str) -> int:
+        """Remove a tag from all accounts (never touching secrets)."""
+        target = str(tag or "").strip()
+        if not target:
+            raise ValueError("请指定要移除的标签名称 tag")
+        target_low = target.lower()
+
+        now = time.time()
+        affected = 0
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT id, tags FROM accounts").fetchall()
+            for row in rows:
+                existing = _parse_tags_json(row["tags"])
+                remaining = [t for t in existing if t.lower() != target_low]
+                if len(remaining) == len(existing):
+                    continue
+                conn.execute(
+                    "UPDATE accounts SET tags = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(remaining, ensure_ascii=False), now, row["id"]),
+                )
+                affected += 1
+            conn.commit()
+        return affected
+
     def list_audit_events(
         self,
         limit: int = 50,

@@ -610,6 +610,24 @@
   </div>
 </div>
 
+<!-- Tag Manager Modal (v2.13) -->
+<div class="modal-backdrop" id="tagManagerModal" role="dialog" aria-modal="true" aria-labelledby="tagManagerTitle">
+  <div class="modal-card" style="max-width:460px">
+    <div class="modal-header">
+      <h3 id="tagManagerTitle">管理标签</h3>
+      <button class="btn btn-ghost btn-icon" id="tagManagerCloseBtn" type="button" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p style="margin:0 0 10px;font-size:12px;color:var(--text-muted)">
+        重命名或合并标签会自动同步到所有关联的独立窗口（若目标标签已存在将自动去重合并）。
+      </p>
+      <div class="tm-list" id="tagManagerList"></div>
+    </div>
+  </div>
+</div>
+
 <!-- Keyboard Shortcuts Cheatsheet Modal (?) -->
 <div class="modal-backdrop" id="shortcutsModal" role="dialog" aria-modal="true" aria-labelledby="shortcutsModalTitle">
   <div class="modal-card" style="max-width:440px">

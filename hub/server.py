@@ -1458,6 +1458,23 @@ def make_handler(
                     self._send_json({"ok": True, "affected": affected, "paused": False})
                     return
 
+                if path == "/api/tags/rename":
+                    old_tag = str(body.get("old_tag") or "").strip()
+                    new_tag = str(body.get("new_tag") or "").strip()
+                    affected = store.rename_tag(old_tag, new_tag)
+                    if affected > 0 and on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json({"ok": True, "old_tag": old_tag, "new_tag": new_tag, "affected": affected})
+                    return
+
+                if path == "/api/tags/delete":
+                    tag = str(body.get("tag") or "").strip()
+                    affected = store.delete_tag(tag)
+                    if affected > 0 and on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json({"ok": True, "tag": tag, "affected": affected})
+                    return
+
                 if path == "/api/workspace-sets":
                     ws = store.save_workspace_set(body)
                     self._send_json({"ok": True, "set": ws})
