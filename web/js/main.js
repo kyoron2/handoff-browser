@@ -70,6 +70,7 @@ import {
   setCockpitAutoRefresh,
   exportCockpitAudit,
   copyCockpitAuditSummary,
+  copyCockpitMcpConfig,
   clearCockpitFeed,
   pauseAllAiGuards,
   resumeAllAiGuards,
@@ -561,6 +562,10 @@ function bindEvents() {
   if (cockpitCopySummaryBtn) {
     cockpitCopySummaryBtn.addEventListener('click', copyCockpitAuditSummary);
   }
+  const cockpitCopyMcpBtn = $('cockpitCopyMcpBtn');
+  if (cockpitCopyMcpBtn) {
+    cockpitCopyMcpBtn.addEventListener('click', copyCockpitMcpConfig);
+  }
   const cockpitExportCsvBtn = $('cockpitExportCsvBtn');
   if (cockpitExportCsvBtn) {
     cockpitExportCsvBtn.addEventListener('click', () => exportCockpitAudit('csv'));
@@ -877,6 +882,14 @@ function bindEvents() {
       return copyPlainText(
         `请使用 Handoff 的「${lbl}」独立窗口帮我...`,
         '已复制，直接粘贴给 Claude Code / Cursor / Antigravity 即可',
+      );
+    }
+    if (action === 'copy-cdp-url') {
+      const port = btn.dataset.port || '';
+      if (!port) return;
+      return copyPlainText(
+        `http://127.0.0.1:${port}`,
+        '已复制本地 CDP 调试地址，可直接接入 Playwright / Browser-Use',
       );
     }
     if (action === 'open-cdp') return openCdpModal(id);

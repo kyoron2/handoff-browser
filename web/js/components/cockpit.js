@@ -353,3 +353,25 @@ export async function resumeAllAiGuards(btn = null) {
   if (btn) return withButtonBusy(btn, '恢复中...', run);
   return run();
 }
+
+export function copyCockpitMcpConfig() {
+  const snippet = JSON.stringify(
+    {
+      mcpServers: {
+        handoff: {
+          command: 'handoff',
+          args: ['mcp-server'],
+        },
+      },
+    },
+    null,
+    2,
+  );
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(snippet)
+      .then(() => toast('已复制 handoff mcp-server 配置，可直接粘贴给 Claude Code / Cursor / Antigravity', 'success'))
+      .catch(() => toast('复制失败，请检查剪贴板权限', 'error'));
+  } else {
+    toast('当前环境不支持直接写入剪贴板', 'info');
+  }
+}

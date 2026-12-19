@@ -725,9 +725,9 @@ export function renderAccounts() {
           </div>
 
           ${a.cdp_port ? `
-          <button class="card-cdp-line" type="button" data-action="open-cdp" data-id="${esc(a.id)}" title="${esc(t('card.cdp_bar_title'))}">
+          <button class="card-cdp-line" type="button" data-action="copy-cdp-url" data-port="${esc(a.cdp_port)}" title="点击一键复制本地 CDP 地址 http://127.0.0.1:${esc(a.cdp_port)}">
             <span>${esc(t('card.cdp_bar'))}</span>
-            <code>127.0.0.1:${esc(a.cdp_port)}</code>
+            <code>CDP :${esc(a.cdp_port)}</code>
           </button>` : ''}
 
           ${formatUsageSummary(a)}
@@ -782,6 +782,7 @@ export function renderAccounts() {
           <button class="meta-inline-link ${proxyChip.cls}" type="button" data-action="open-proxy-edit" data-id="${esc(a.id)}" title="${esc(proxyChip.title)}">${esc(proxyChip.label)}</button>
           <span class="meta-dot">·</span>
           <span>${a.size_mb ?? 0} MB</span>
+          ${a.cdp_port ? `<span class="meta-dot">·</span><button class="list-cdp-chip" type="button" data-action="copy-cdp-url" data-port="${esc(a.cdp_port)}" title="点击复制 http://127.0.0.1:${esc(a.cdp_port)}">CDP :${esc(a.cdp_port)}</button>` : ''}
         </div>
 
         <div class="list-col-guards">
