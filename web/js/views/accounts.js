@@ -591,7 +591,7 @@ export function renderAccounts() {
         : '';
 
     return `
-      <article class="account-card account-card-slim ${a.pinned ? 'is-pinned' : ''} ${a.running ? 'is-running' : ''} ${isSelected ? 'is-selected' : ''}">
+      <article class="account-card account-card-slim ${a.pinned ? 'is-pinned' : ''} ${a.running ? 'is-running' : ''} ${isSelected ? 'is-selected' : ''}" style="--card-accent:${esc(avatarColor)}">
         <div class="card-top">
           ${selectCheckboxHtml}
           <div class="avatar" style="background:${esc(avatarColor)}">
@@ -656,6 +656,16 @@ export function renderAccounts() {
         </div>` : ''}
 
         <div class="card-footer-stack">
+          ${quickUrls.length > 0 ? `
+          <div class="quick-launch-row">
+            ${quickUrls.map((q) => `
+              <button class="quick-launch-chip" type="button" data-action="launch-url" data-id="${esc(a.id)}" data-url="${esc(q.url)}" title="在独立窗口直达：${esc(q.url)}">
+                <span>${esc(q.label || q.url)}</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg>
+              </button>
+            `).join('')}
+          </div>` : ''}
+
           <div class="card-actions card-actions-v2">
             ${a.running ? `
               <div class="running-cta-group">
@@ -672,16 +682,6 @@ export function renderAccounts() {
               </button>
             `}
           </div>
-
-          ${quickUrls.length > 0 ? `
-          <div class="quick-launch-row">
-            ${quickUrls.map((q) => `
-              <button class="quick-launch-chip" type="button" data-action="launch-url" data-id="${esc(a.id)}" data-url="${esc(q.url)}" title="在独立窗口直达：${esc(q.url)}">
-                <span>${esc(q.label || q.url)}</span>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg>
-              </button>
-            `).join('')}
-          </div>` : ''}
 
           ${a.cdp_port ? `
           <button class="card-cdp-line" type="button" data-action="open-cdp" data-id="${esc(a.id)}" title="${esc(t('card.cdp_bar_title'))}">
@@ -710,7 +710,7 @@ export function renderAccounts() {
       : '';
 
     return `
-      <div class="account-list-row ${a.pinned ? 'is-pinned' : ''} ${a.running ? 'is-running' : ''} ${isSelected ? 'is-selected' : ''}">
+      <div class="account-list-row ${a.pinned ? 'is-pinned' : ''} ${a.running ? 'is-running' : ''} ${isSelected ? 'is-selected' : ''}" style="--card-accent:${esc(avatarColor)}">
         ${selectCheckboxHtml}
         <div class="list-col-identity">
           <div class="avatar avatar-sm" style="background:${esc(avatarColor)}">

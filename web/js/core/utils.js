@@ -16,10 +16,18 @@ export const t = (key, vars) => I18n.t(key, vars);
 
 export const $ = (id) => document.getElementById(id);
 
-export const SWATCH_COLORS = [
-  '#2563eb', '#5b6ad0', '#10b981', '#8b5cf6',
-  '#e69138', '#e15b78', '#0d9488', '#0284c7',
+export const SWATCH_PALETTE = [
+  { color: '#5b6ad0', name: '靛蓝' },
+  { color: '#10b981', name: '翠绿' },
+  { color: '#d97706', name: '琥珀' },
+  { color: '#e15b78', name: '玫瑰' },
+  { color: '#7c3aed', name: '紫罗兰' },
+  { color: '#0284c7', name: '天青' },
+  { color: '#ea580c', name: '陶橙' },
+  { color: '#475569', name: '石墨灰' },
 ];
+
+export const SWATCH_COLORS = SWATCH_PALETTE.map((item) => item.color);
 
 // Curated low-saturation 8-color avatar palette for accounts without a custom color
 export const AVATAR_PALETTE = [
@@ -245,10 +253,11 @@ export async function withButtonBusy(btn, busyText, fn) {
 
 export function renderColorSwatches(selected) {
   const wrap = $('colorSwatches');
-  const current = selected || '#2563eb';
+  if (!wrap) return;
+  const current = selected || SWATCH_PALETTE[0].color;
   $('accColor').value = current;
-  wrap.innerHTML = SWATCH_COLORS.map(
-    (c) => `<button type="button" class="swatch ${c.toLowerCase() === current.toLowerCase() ? 'active' : ''}" data-color="${c}" style="background:${c}" title="${c}"></button>`
+  wrap.innerHTML = SWATCH_PALETTE.map(
+    ({ color, name }) => `<button type="button" class="swatch swatch-v29 ${color.toLowerCase() === current.toLowerCase() ? 'active' : ''}" data-color="${color}" style="background:${color}" title="${name}" aria-label="${name}"></button>`
   ).join('');
   wrap.querySelectorAll('.swatch').forEach((btn) => {
     btn.addEventListener('click', () => {

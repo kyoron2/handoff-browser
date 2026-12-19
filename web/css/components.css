@@ -3144,3 +3144,48 @@
   border-color: rgba(248, 113, 113, 0.5);
   color: #fca5a5;
 }
+
+/* ==========================================================================
+   v2.9 P0 Toolbar Sort Select Fix, Baseline CTA Alignment & 8-Color Accents
+   ========================================================================== */
+
+.filter-bar select.filter-sort-select,
+#accountFilterBar select.filter-sort-select {
+  width: auto !important;
+  min-width: 112px;
+  max-width: 140px;
+  height: 32px;
+  padding: 0 26px 0 10px !important;
+  line-height: 30px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  display: inline-block;
+}
+
+.account-card.account-card-slim {
+  box-shadow: inset 3px 0 0 var(--card-accent, transparent);
+}
+
+.account-card.account-card-slim .avatar {
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3.5px color-mix(in srgb, var(--card-accent, #5b6ad0) 32%, transparent);
+}
+
+.account-list-row {
+  box-shadow: inset 3px 0 0 var(--card-accent, transparent);
+}
+
+.swatch.swatch-v29 {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.swatch.swatch-v29:hover {
+  transform: scale(1.12);
+}
+
+.swatch.swatch-v29.active {
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--text-primary);
+}
