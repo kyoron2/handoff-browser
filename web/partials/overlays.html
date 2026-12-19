@@ -584,6 +584,32 @@
   </div>
 </div>
 
+<!-- New Workspace Set Modal -->
+<div class="modal-backdrop" id="workspaceSetModal" role="dialog" aria-modal="true" aria-labelledby="wsModalTitle">
+  <div class="modal-card" style="max-width:460px">
+    <div class="modal-header">
+      <h3 id="wsModalTitle">新建情景组</h3>
+      <button class="btn btn-ghost btn-icon" id="wsCloseBtn" type="button" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <label class="field" style="margin-bottom:12px">
+        <span class="field-label">情景组名称 *</span>
+        <input class="input" id="wsNameInput" placeholder="例如：早间运营组合 / 开发调试组" autocomplete="off" />
+      </label>
+      <div class="field">
+        <span class="field-label">选择包含的独立窗口 *</span>
+        <div class="ws-account-checklist" id="wsAccountChecklist"></div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-sm" id="wsCancelBtn" type="button">取消</button>
+      <button class="btn btn-primary btn-sm" id="wsSaveBtn" type="button">保存情景组</button>
+    </div>
+  </div>
+</div>
+
 <!-- Ctrl/Cmd + K Quick Switcher Palette -->
 <div class="modal-backdrop" id="quickPaletteModal" role="dialog" aria-modal="true" aria-label="极速切换面板">
   <div class="palette-card">

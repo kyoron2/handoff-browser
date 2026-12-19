@@ -71,6 +71,8 @@ export const store = {
     }
   })(),
   proxyProfiles: [],
+  workspaceSets: [],
+  workspaceSetsLoaded: false,
   accountsViewMode: (() => {
     try {
       const v = localStorage.getItem('handoff_accounts_view');

@@ -635,3 +635,22 @@ export function exportRedactedInventory(format) {
   a.remove();
   toast(`正在导出脱敏资产清单 (${ext.toUpperCase()})`, 'info');
 }
+
+export async function importRedactedInventoryFile(file) {
+  if (!file) return;
+  try {
+    const rawText = await file.text();
+    const parsed = JSON.parse(rawText);
+    const payload = Array.isArray(parsed) ? { accounts: parsed } : parsed;
+    const res = await api('/api/accounts/import-inventory', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const created = Number(res.created || 0);
+    const skipped = Number(res.skipped || 0);
+    toast(`已新建 ${created} 个独立窗口，跳过 ${skipped} 个已存在`, created > 0 ? 'success' : 'info');
+    refreshState();
+  } catch (e) {
+    toast(`导入脱敏模板失败：${e.message}`, 'error');
+  }
+}

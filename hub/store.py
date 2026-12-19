@@ -506,6 +506,17 @@ class VaultStore:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS workspace_sets (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    account_ids TEXT NOT NULL DEFAULT '[]',
+                    color TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS audit_log (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ts REAL NOT NULL,
@@ -1328,6 +1339,138 @@ class VaultStore:
             "yesterday": yesterday_list,
             "recent": recent_list,
             "top_used": top_used,
+        }
+
+    # ── Workspace Sets (v2.10) & Sanitized Inventory Import ──────────────────
+
+    @staticmethod
+    def _workspace_set_dict(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            parsed_ids = json.loads(row["account_ids"] or "[]")
+            acc_ids = [str(x).strip() for x in parsed_ids if str(x).strip()] if isinstance(parsed_ids, list) else []
+        except Exception:
+            acc_ids = []
+        return {
+            "id": str(row["id"]),
+            "name": str(row["name"]),
+            "account_ids": acc_ids,
+            "color": str(row["color"] or ""),
+            "created_at": float(row["created_at"] or 0.0),
+        }
+
+    def list_workspace_sets(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, name, account_ids, color, created_at FROM workspace_sets ORDER BY created_at ASC"
+            ).fetchall()
+        return [self._workspace_set_dict(r) for r in rows]
+
+    def get_workspace_set(self, set_id: str) -> dict[str, Any] | None:
+        sid = str(set_id or "").strip()
+        if not sid:
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, name, account_ids, color, created_at FROM workspace_sets WHERE id = ?",
+                (sid,),
+            ).fetchone()
+        return self._workspace_set_dict(row) if row else None
+
+    def save_workspace_set(self, data: dict[str, Any]) -> dict[str, Any]:
+        name = str(data.get("name") or "").strip()
+        if not name or len(name) > 32:
+            raise ValueError("情景组名称长度需在 1–32 个字符之间")
+        raw_ids = data.get("account_ids")
+        if not isinstance(raw_ids, list):
+            raise ValueError("account_ids 必须为数组")
+        clean_ids = list(dict.fromkeys(str(x).strip() for x in raw_ids if str(x).strip()))[:16]
+        if not clean_ids:
+            raise ValueError("情景组至少包含 1 个独立窗口")
+        color = str(data.get("color") or "").strip()[:24]
+        raw_id = str(data.get("id") or "").strip()
+        ids_json = json.dumps(clean_ids, ensure_ascii=False)
+        now = time.time()
+
+        with self._lock, self._connect() as conn:
+            if raw_id:
+                existing = conn.execute("SELECT id FROM workspace_sets WHERE id = ?", (raw_id,)).fetchone()
+                if existing:
+                    conn.execute(
+                        "UPDATE workspace_sets SET name = ?, account_ids = ?, color = ? WHERE id = ?",
+                        (name, ids_json, color, raw_id),
+                    )
+                    conn.commit()
+                    return self.get_workspace_set(raw_id)  # type: ignore[return-value]
+            sid = raw_id if (raw_id and raw_id.isalnum() and len(raw_id) <= 24) else f"ws{uuid.uuid4().hex[:10]}"
+            conn.execute(
+                "INSERT INTO workspace_sets (id, name, account_ids, color, created_at) VALUES (?, ?, ?, ?, ?)",
+                (sid, name, ids_json, color, now),
+            )
+            conn.commit()
+        return self.get_workspace_set(sid)  # type: ignore[return-value]
+
+    def delete_workspace_set(self, set_id: str) -> bool:
+        sid = str(set_id or "").strip()
+        if not sid:
+            return False
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM workspace_sets WHERE id = ?", (sid,))
+            conn.commit()
+            return int(cur.rowcount or 0) > 0
+
+    def import_inventory_template(self, payload: dict[str, Any] | list[dict[str, Any]]) -> dict[str, Any]:
+        """Idempotently import non-sensitive isolated window templates (never overwrites existing accounts or secrets)."""
+        if isinstance(payload, dict):
+            raw_items = payload.get("accounts")
+        elif isinstance(payload, list):
+            raw_items = payload
+        else:
+            raw_items = None
+        if not isinstance(raw_items, list):
+            raise ValueError("脱敏模板格式无效：缺少 accounts 列表")
+
+        existing = self.list_accounts()
+        existing_emails = {str(a.get("email") or "").strip().lower() for a in existing if str(a.get("email") or "").strip()}
+        existing_labels = {str(a.get("label") or "").strip().lower() for a in existing if str(a.get("label") or "").strip()}
+
+        created_ids: list[str] = []
+        skipped = 0
+        for item in raw_items[:200]:
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or "").strip()
+            email = str(item.get("email") or "").strip()
+            if not label and not email:
+                continue
+            if (email and email.lower() in existing_emails) or (label and label.lower() in existing_labels):
+                skipped += 1
+                continue
+
+            safe_data: dict[str, Any] = {
+                "label": label,
+                "email": email,
+                "browser": "chrome" if str(item.get("browser") or "").strip().lower() == "chrome" else "edge",
+                "tags": item.get("tags") if isinstance(item.get("tags"), list) else [],
+                "pinned": bool(item.get("pinned", False)),
+                "color": str(item.get("color") or "#3b82f6").strip()[:24] or "#3b82f6",
+                "quick_urls": item.get("quick_urls") if isinstance(item.get("quick_urls"), list) else [],
+                "notes": str(item.get("notes") or "").strip(),
+            }
+            created_acc = self.create_account(safe_data)
+            ai_ro = bool(item.get("ai_readonly", False))
+            ai_dom = str(item.get("ai_allowed_domains") or "").strip()
+            if ai_ro or ai_dom:
+                self.set_ai_guard(created_acc["id"], ai_readonly=ai_ro, ai_allowed_domains=ai_dom)
+            created_ids.append(created_acc["id"])
+            if email:
+                existing_emails.add(email.lower())
+            if created_acc.get("label"):
+                existing_labels.add(str(created_acc["label"]).strip().lower())
+
+        return {
+            "created": len(created_ids),
+            "skipped": skipped,
+            "created_ids": created_ids,
         }
 
     def delete_account(self, account_id: str) -> None:

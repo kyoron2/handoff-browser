@@ -670,6 +670,11 @@ def make_handler(
                     self._send_json({"leases": leases_list, "total": len(leases_list)})
                     return
 
+                if path == "/api/workspace-sets":
+                    sets = store.list_workspace_sets()
+                    self._send_json({"ok": True, "sets": sets, "total": len(sets)})
+                    return
+
                 if path == "/api/proxy-profiles":
                     profiles = store.list_proxy_profiles()
                     self._send_json({"ok": True, "profiles": profiles, "total": len(profiles)})
@@ -1453,6 +1458,18 @@ def make_handler(
                     self._send_json({"ok": True, "affected": affected, "paused": False})
                     return
 
+                if path == "/api/workspace-sets":
+                    ws = store.save_workspace_set(body)
+                    self._send_json({"ok": True, "set": ws})
+                    return
+
+                if path == "/api/accounts/import-inventory":
+                    res = store.import_inventory_template(body)
+                    if res["created"] > 0 and on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json({"ok": True, **res})
+                    return
+
                 if path == "/api/proxy-profiles":
                     prof = store.save_proxy_profile(body)
                     self._send_json({"ok": True, "profile": prof})
@@ -1560,6 +1577,68 @@ def make_handler(
                     return
 
                 parts = path.strip("/").split("/")
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "workspace-sets" and parts[3] in {"launch", "stop"}:
+                    ws_id, ws_act = parts[2], parts[3]
+                    ws = store.get_workspace_set(ws_id)
+                    if not ws:
+                        self._send_json({"error": "情景组不存在"}, status=404)
+                        return
+                    acc_map = {a["id"]: a for a in store.list_accounts()}
+                    running_set = set(launcher.running_ids())
+                    if ws_act == "launch":
+                        enable_cdp = bool(body.get("enable_cdp", False))
+                        launched: list[dict[str, Any]] = []
+                        already_running: list[dict[str, Any]] = []
+                        failed: list[dict[str, Any]] = []
+                        for aid in ws["account_ids"][:8]:
+                            if aid not in acc_map:
+                                continue
+                            label = acc_map[aid]["label"]
+                            if aid in running_set:
+                                already_running.append({"id": aid, "label": label})
+                                continue
+                            try:
+                                res = launcher.launch(aid, mode="normal", enable_cdp=enable_cdp)
+                                launched.append({"id": aid, "label": label, "reused": bool(res.get("reused"))})
+                            except Exception as exc:
+                                failed.append({"id": aid, "label": label, "error": redact_proxy_url(str(exc))})
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "id": ws_id,
+                                "name": ws["name"],
+                                "launched": launched,
+                                "already_running": already_running,
+                                "failed": failed,
+                            }
+                        )
+                        return
+
+                    stopped: list[dict[str, Any]] = []
+                    already_stopped: list[dict[str, Any]] = []
+                    for aid in ws["account_ids"]:
+                        if aid not in acc_map:
+                            continue
+                        label = acc_map[aid]["label"]
+                        if aid not in running_set:
+                            already_stopped.append({"id": aid, "label": label})
+                            continue
+                        try:
+                            launcher.stop(aid)
+                            stopped.append({"id": aid, "label": label})
+                        except Exception:
+                            already_stopped.append({"id": aid, "label": label})
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "id": ws_id,
+                            "name": ws["name"],
+                            "stopped": stopped,
+                            "already_stopped": already_stopped,
+                        }
+                    )
+                    return
+
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "proxy-profiles" and parts[3] == "test":
                     pid = parts[2]
                     prof = store.get_proxy_profile(pid, include_raw_url=True)
@@ -1884,6 +1963,13 @@ def make_handler(
                     deleted = store.delete_proxy_profile(parts[2])
                     if not deleted:
                         self._send_json({"error": "代理预设不存在"}, status=404)
+                        return
+                    self._send_json({"ok": True, "deleted": True, "id": parts[2]})
+                    return
+                if len(parts) == 3 and parts[0] == "api" and parts[1] == "workspace-sets":
+                    deleted = store.delete_workspace_set(parts[2])
+                    if not deleted:
+                        self._send_json({"error": "情景组不存在"}, status=404)
                         return
                     self._send_json({"ok": True, "deleted": True, "id": parts[2]})
                     return

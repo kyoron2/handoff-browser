@@ -3381,5 +3381,131 @@ class TestV28GlobalPauseAndInventoryExport(unittest.TestCase):
                 srv.server_close()
 
 
+class TestV210WorkspaceSetsAndInventoryImport(unittest.TestCase):
+    def test_v210_workspace_sets_crud_launch_stop_and_inventory_import(self) -> None:
+        """Workspace sets CRUD/launch/stop + POST /api/accounts/import-inventory idempotent dedup."""
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            a1 = store.create_account(
+                {
+                    "label": "DevMain",
+                    "email": "dev@example.com",
+                    "password": "KeepMyPassword!123",
+                    "tags": ["dev"],
+                }
+            )
+            a2 = store.create_account({"label": "OpsMain", "email": "ops@example.com", "tags": ["ops"]})
+
+            launcher = _FakeLauncher(store)
+            launcher._running = {a1["id"]}
+            launcher.running_ids = lambda: list(launcher._running)  # type: ignore[method-assign]
+            stopped_ids: list[str] = []
+
+            def _fake_stop(aid: str) -> dict:
+                stopped_ids.append(aid)
+                launcher._running.discard(aid)
+                return {"ok": True}
+
+            launcher.stop = _fake_stop  # type: ignore[method-assign]
+
+            handler_cls = make_handler(store, launcher, api_token="v210-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def _req(method: str, path: str, body: dict | None = None) -> dict:
+                data = json.dumps(body).encode("utf-8") if body is not None else None
+                headers = {"X-Handoff-Token": "v210-tok"}
+                if data is not None or method in {"POST", "PUT", "DELETE"}:
+                    headers["Content-Type"] = "application/json"
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=data,
+                    headers=headers,
+                    method=method,
+                )
+                with opener.open(req, timeout=5) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            try:
+                # 1. Create workspace set
+                created_ws = _req(
+                    "POST",
+                    "/api/workspace-sets",
+                    {"name": "早间开工套件", "account_ids": [a1["id"], a2["id"]], "color": "#6366f1"},
+                )
+                self.assertTrue(created_ws["ok"])
+                ws_id = created_ws["set"]["id"]
+
+                listed_ws = _req("GET", "/api/workspace-sets")
+                self.assertEqual(listed_ws["total"], 1)
+                self.assertEqual(listed_ws["sets"][0]["name"], "早间开工套件")
+
+                # 2. Launch workspace set (a1 already running -> skipped; a2 launched)
+                launched = _req("POST", f"/api/workspace-sets/{ws_id}/launch", {})
+                self.assertTrue(launched["ok"])
+                self.assertEqual([x["id"] for x in launched["already_running"]], [a1["id"]])
+                self.assertEqual([x["id"] for x in launched["launched"]], [a2["id"]])
+
+                # 3. Stop workspace set (both a1 and newly-launched a2 are running -> both stopped)
+                stopped = _req("POST", f"/api/workspace-sets/{ws_id}/stop", {})
+                self.assertTrue(stopped["ok"])
+                self.assertEqual([x["id"] for x in stopped["stopped"]], [a1["id"], a2["id"]])
+                self.assertIn(a1["id"], stopped_ids)
+                self.assertIn(a2["id"], stopped_ids)
+
+                # 4. Delete workspace set
+                del_ws = _req("DELETE", f"/api/workspace-sets/{ws_id}")
+                self.assertTrue(del_ws["deleted"])
+                self.assertEqual(_req("GET", "/api/workspace-sets")["total"], 0)
+
+                # 5. Import sanitized inventory template -> skips existing DevMain, creates NewTemplateWin
+                imp = _req(
+                    "POST",
+                    "/api/accounts/import-inventory",
+                    {
+                        "accounts": [
+                            {
+                                "label": "DevMain",
+                                "email": "dev@example.com",
+                                "notes": "SHOULD_NOT_OVERWRITE",
+                                "password": "MaliciousOverwrite",
+                            },
+                            {
+                                "label": "NewTemplateWin",
+                                "email": "newtpl@example.com",
+                                "browser": "chrome",
+                                "tags": ["template", "ai"],
+                                "pinned": True,
+                                "ai_readonly": True,
+                                "ai_allowed_domains": "github.com",
+                                "notes": "从脱敏模板导入",
+                            },
+                        ]
+                    },
+                )
+                self.assertTrue(imp["ok"])
+                self.assertEqual(imp["created"], 1)
+                self.assertEqual(imp["skipped"], 1)
+                # Existing account's password & notes must remain untouched
+                self.assertEqual(store.get_account_secrets(a1["id"])["password"], "KeepMyPassword!123")
+                self.assertNotEqual(store.get_account(a1["id"])["notes"], "SHOULD_NOT_OVERWRITE")
+                # New account created with safe fields + guardrails
+                new_acc = store.get_account(imp["created_ids"][0])
+                self.assertEqual(new_acc["label"], "NewTemplateWin")
+                self.assertEqual(new_acc["browser"], "chrome")
+                self.assertTrue(new_acc["ai_readonly"])
+                self.assertEqual(new_acc["ai_allowed_domains"], "github.com")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

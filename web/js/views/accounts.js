@@ -228,6 +228,10 @@ export function renderAccounts() {
   }
 
   renderFilterBar(all);
+  renderWorkspaceSetsBar();
+  if (all.length > 0 && !store.workspaceSetsLoaded) {
+    loadWorkspaceSets();
+  }
 
   if (all.length === 0) {
     const legacyList = Array.isArray(store.state.legacy_candidates) ? store.state.legacy_candidates : [];
@@ -1287,4 +1291,164 @@ export async function launchRecentAccounts(btn = null) {
   };
   if (btn) return withButtonBusy(btn, '恢复中...', run);
   return run();
+}
+
+/* ==========================================================================
+   Workspace Sets (v2.10) — One-Click Multi-Window Launch & Stop
+   ========================================================================== */
+
+export function renderWorkspaceSetsBar() {
+  const bar = $('workspaceSetsBar');
+  if (!bar) return;
+  const all = store.state.accounts || [];
+  if (!all.length) {
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'flex';
+  const sets = Array.isArray(store.workspaceSets) ? store.workspaceSets : [];
+  const chipsHtml = sets
+    .map((ws) => {
+      const count = Array.isArray(ws.account_ids) ? ws.account_ids.length : 0;
+      const dotColor = ws.color || '#5b6ad0';
+      return `
+        <div class="ws-chip" title="情景组：${esc(ws.name)}（包含 ${count} 个独立窗口）">
+          <span class="ws-dot" style="background:${esc(dotColor)}"></span>
+          <span class="ws-name">${esc(ws.name)}</span>
+          <span class="ws-count">${count}</span>
+          <button class="ws-act-btn is-launch" type="button" data-ws-action="launch" data-ws-id="${esc(ws.id)}" title="一键全开该情景组独立窗口">全开</button>
+          <button class="ws-act-btn" type="button" data-ws-action="stop" data-ws-id="${esc(ws.id)}" title="一键全关该情景组运行中窗口">全关</button>
+          <button class="ws-act-btn is-del" type="button" data-ws-action="delete" data-ws-id="${esc(ws.id)}" data-ws-name="${esc(ws.name)}" aria-label="删除情景组">×</button>
+        </div>`;
+    })
+    .join('');
+
+  bar.innerHTML = `
+    <span class="ws-bar-label">情景组</span>
+    <div class="ws-chips-list">${chipsHtml}</div>
+    <button class="ws-new-btn" type="button" data-ws-action="new">+ 新建情景组</button>`;
+}
+
+export async function loadWorkspaceSets() {
+  store.workspaceSetsLoaded = true;
+  try {
+    const res = await api('/api/workspace-sets');
+    const list = Array.isArray(res) ? res : (res && Array.isArray(res.sets) ? res.sets : (res && Array.isArray(res.workspace_sets) ? res.workspace_sets : []));
+    store.workspaceSets = list;
+  } catch {
+    store.workspaceSets = store.workspaceSets || [];
+  }
+  renderWorkspaceSetsBar();
+}
+
+export function openWorkspaceSetModal() {
+  const modal = $('workspaceSetModal');
+  const listEl = $('wsAccountChecklist');
+  const nameInput = $('wsNameInput');
+  if (!modal || !listEl || !nameInput) return;
+  nameInput.value = '';
+  const all = store.state.accounts || [];
+  listEl.innerHTML = all
+    .map(
+      (a) => `
+      <label class="ws-check-row">
+        <input type="checkbox" value="${esc(a.id)}" />
+        <span class="ws-check-name">${esc(a.label)}</span>
+        ${a.email ? `<span class="ws-check-email">${esc(a.email)}</span>` : ''}
+      </label>`
+    )
+    .join('');
+  modal.classList.add('open');
+  window.setTimeout(() => nameInput.focus(), 20);
+}
+
+export function closeWorkspaceSetModal() {
+  const modal = $('workspaceSetModal');
+  if (modal) modal.classList.remove('open');
+}
+
+export async function saveWorkspaceSet(btn = null) {
+  const name = ($('wsNameInput')?.value || '').trim();
+  const checked = Array.from(document.querySelectorAll('#wsAccountChecklist input[type="checkbox"]:checked'))
+    .map((el) => el.value)
+    .filter(Boolean);
+  if (!name) {
+    toast('请填写情景组名称', 'info');
+    return;
+  }
+  if (!checked.length) {
+    toast('请至少勾选 1 个独立窗口', 'info');
+    return;
+  }
+  const run = async () => {
+    try {
+      await api('/api/workspace-sets', {
+        method: 'POST',
+        body: JSON.stringify({ name, account_ids: checked }),
+      });
+      toast(`已创建情景组「${name}」`, 'success');
+      closeWorkspaceSetModal();
+      await loadWorkspaceSets();
+    } catch (e) {
+      toast(`保存情景组失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '保存中...', run);
+  return run();
+}
+
+export async function launchWorkspaceSet(id, btn = null) {
+  if (!id) return;
+  const run = async () => {
+    try {
+      const res = await api(`/api/workspace-sets/${encodeURIComponent(id)}/launch`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      const launched = Array.isArray(res.launched) ? res.launched.length : Number(res.launched || 0);
+      const already = Array.isArray(res.already_running) ? res.already_running.length : Number(res.already_running || 0);
+      const failed = Array.isArray(res.failed) ? res.failed.length : Number(res.failed || 0);
+      const parts = [];
+      if (launched > 0) parts.push(`新启动 ${launched} 个`);
+      if (already > 0) parts.push(`${already} 个已在运行`);
+      if (failed > 0) parts.push(`${failed} 个失败`);
+      toast(`情景组独立窗口：${parts.join('，') || '已完成'}`, failed > 0 ? 'info' : 'success');
+      refreshState();
+    } catch (e) {
+      toast(`启动情景组失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '启动中', run);
+  return run();
+}
+
+export async function stopWorkspaceSet(id, btn = null) {
+  if (!id) return;
+  const run = async () => {
+    try {
+      const res = await api(`/api/workspace-sets/${encodeURIComponent(id)}/stop`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      const stopped = Array.isArray(res.stopped) ? res.stopped.length : Number(res.stopped || 0);
+      toast(stopped > 0 ? `已关闭情景组的 ${stopped} 个独立窗口` : '该情景组当前无运行中独立窗口', 'info');
+      refreshState();
+    } catch (e) {
+      toast(`关闭情景组失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '关闭中', run);
+  return run();
+}
+
+export async function deleteWorkspaceSet(id, name) {
+  if (!id) return;
+  if (!confirm(`确定删除情景组「${name || id}」？（不会删除里面的独立窗口）`)) return;
+  try {
+    await api(`/api/workspace-sets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    toast('已删除情景组', 'success');
+    await loadWorkspaceSets();
+  } catch (e) {
+    toast(`删除情景组失败：${e.message}`, 'error');
+  }
 }

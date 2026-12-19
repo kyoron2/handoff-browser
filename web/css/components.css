@@ -3189,3 +3189,182 @@
 .swatch.swatch-v29.active {
   box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--text-primary);
 }
+
+/* ==========================================================================
+   v2.10 Workspace Sets Quick Strip & Modal Checklist
+   ========================================================================== */
+
+.workspace-sets-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+
+.ws-bar-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.ws-chips-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.ws-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.ws-name {
+  font-weight: 600;
+}
+
+.ws-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+.ws-act-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.ws-act-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--text-primary);
+}
+
+.ws-act-btn.is-launch {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.ws-act-btn.is-launch:hover {
+  background: rgba(37, 99, 235, 0.12);
+}
+
+.ws-act-btn.is-del {
+  color: var(--text-muted);
+  padding: 2px 5px;
+}
+
+.ws-act-btn.is-del:hover {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.ws-new-btn {
+  border: 1px dashed var(--border);
+  background: transparent;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.ws-new-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.ws-account-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+}
+
+.ws-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.ws-check-row:hover {
+  background: var(--bg-surface);
+}
+
+.ws-check-row input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+
+.ws-check-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ws-check-email {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-theme="dark"] .workspace-sets-bar {
+  background: var(--bg-surface);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .ws-chip {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+[data-theme="dark"] .ws-act-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+[data-theme="dark"] .ws-act-btn.is-launch {
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .ws-new-btn {
+  border-color: rgba(255, 255, 255, 0.16);
+}

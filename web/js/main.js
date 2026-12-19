@@ -43,6 +43,12 @@ import {
   saveInlineAccountNote,
   testAccountProxyLatency,
   launchRecentAccounts,
+  openWorkspaceSetModal,
+  closeWorkspaceSetModal,
+  saveWorkspaceSet,
+  launchWorkspaceSet,
+  stopWorkspaceSet,
+  deleteWorkspaceSet,
   openDomainGuardModal,
   closeDomainGuardModal,
   saveDomainGuard,
@@ -130,6 +136,7 @@ import {
   testProxyProfile,
   deleteProxyProfile,
   exportRedactedInventory,
+  importRedactedInventoryFile,
 } from './views/settings.js';
 import {
   refreshDrawerDynamicMeta,
@@ -506,6 +513,40 @@ function bindEvents() {
   if (exportInventoryJsonBtn) {
     exportInventoryJsonBtn.addEventListener('click', () => exportRedactedInventory('json'));
   }
+  const importInventoryJsonBtn = $('importInventoryJsonBtn');
+  const importInventoryFile = $('importInventoryFile');
+  if (importInventoryJsonBtn && importInventoryFile) {
+    importInventoryJsonBtn.addEventListener('click', () => {
+      importInventoryFile.value = '';
+      importInventoryFile.click();
+    });
+    importInventoryFile.addEventListener('change', (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (f) importRedactedInventoryFile(f);
+    });
+  }
+  const workspaceSetsBar = $('workspaceSetsBar');
+  if (workspaceSetsBar) {
+    workspaceSetsBar.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-ws-action]');
+      if (!btn) return;
+      const act = btn.dataset.wsAction;
+      const wsId = btn.dataset.wsId || '';
+      if (act === 'new') return openWorkspaceSetModal();
+      if (act === 'launch') return launchWorkspaceSet(wsId, btn);
+      if (act === 'stop') return stopWorkspaceSet(wsId, btn);
+      if (act === 'delete') return deleteWorkspaceSet(wsId, btn.dataset.wsName || '');
+    });
+  }
+  const wsModal = $('workspaceSetModal');
+  if (wsModal) {
+    wsModal.addEventListener('click', (e) => {
+      if (e.target === wsModal) closeWorkspaceSetModal();
+    });
+  }
+  if ($('wsCloseBtn')) $('wsCloseBtn').addEventListener('click', closeWorkspaceSetModal);
+  if ($('wsCancelBtn')) $('wsCancelBtn').addEventListener('click', closeWorkspaceSetModal);
+  if ($('wsSaveBtn')) $('wsSaveBtn').addEventListener('click', (e) => saveWorkspaceSet(e.currentTarget));
   const cockpitAutoRefreshChk = $('cockpitAutoRefreshChk');
   if (cockpitAutoRefreshChk) {
     cockpitAutoRefreshChk.addEventListener('change', (e) => setCockpitAutoRefresh(e.target.checked));
