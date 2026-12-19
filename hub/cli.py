@@ -76,7 +76,7 @@ def _cmd_ls(args: argparse.Namespace, store: VaultStore, launcher: BrowserLaunch
         return 0
 
     if not rows:
-        print("No profiles yet. Run `ghub login` to sign in via official Google Login.")
+        print("No profiles yet. Run `handoff login` to add an isolated browser profile.")
         return 0
 
     headers = ("ID", "LABEL", "EMAIL", "TIER", "BROWSER", "STATUS", "CDP", "PROXY")
@@ -107,10 +107,12 @@ def _cmd_login(args: argparse.Namespace, store: VaultStore, launcher: BrowserLau
     browser = args.browser or settings.get("default_browser", "edge")
     proxy_url = (args.proxy or "").strip()
 
-    res = launcher.start_official_login(browser=browser, proxy_url=proxy_url)
+    start_url = (getattr(args, "url", "") or "").strip()
+
+    res = launcher.start_official_login(browser=browser, proxy_url=proxy_url, start_url=start_url)
     profile_id = res["profile_id"]
-    print(f"Started pure official login ({res['browser']}, proxy: {redact_proxy_url(res['proxy'])}, profile: {profile_id})")
-    print("Complete Google Sign-In in the opened browser window.")
+    print(f"Started pure isolated login ({res['browser']}, proxy: {redact_proxy_url(res['proxy'])}, profile: {profile_id})")
+    print("Complete sign-in in the opened browser window.")
     print("Waiting for automatic account detection... (press Enter to save manually, Ctrl+C to cancel)")
 
     enter_pressed = threading.Event()
@@ -139,21 +141,23 @@ def _cmd_login(args: argparse.Namespace, store: VaultStore, launcher: BrowserLau
         return 130
 
     email = (detected.get("email") or "").strip()
-    label = (args.label or detected.get("name") or (email.split("@")[0] if email else "Google Profile")).strip()
+    label = (args.label or detected.get("name") or (email.split("@")[0] if email else "Isolated Profile")).strip()
     tier = args.tier or ("hot" if len(store.list_accounts()) == 0 else "cold")
     acc = store.create_account(
         {
             "id": profile_id,
             "label": label,
-            "email": email or f"{label} (official-login)",
+            "email": email,
             "tier": tier,
             "browser": res["browser"],
             "proxy_url": proxy_url,
-            "notes": "Saved via `ghub login` official Google Sign-In",
+            "app_url": start_url or "https://mail.google.com",
+            "notes": "Saved via `handoff login`",
         }
     )
     store.touch_launched(acc["id"])
-    print(f"Saved profile: {acc['label']} ({acc['email']}) [id={acc['id']}, tier={acc['tier']}]")
+    email_suffix = f" ({acc['email']})" if acc["email"] else ""
+    print(f"Saved profile: {acc['label']}{email_suffix} [id={acc['id']}, tier={acc['tier']}]")
     return 0
 
 
@@ -383,8 +387,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ls.add_argument("--json", action="store_true", help="Output as JSON")
     p_ls.set_defaults(func=_cmd_ls)
 
-    p_login = sub.add_parser("login", help="Add a profile via pure official Google Sign-In (no CDP flags)")
+    p_login = sub.add_parser("login", help="Add an isolated profile via clean browser login (no CDP flags)")
     p_login.add_argument("label", nargs="?", default="", help="Optional friendly profile label")
+    p_login.add_argument("--url", default="", help="Optional initial login URL (e.g. https://github.com/login)")
     p_login.add_argument("--browser", choices=["edge", "chrome"], default="", help="Browser engine")
     p_login.add_argument("--proxy", default="", help="Custom proxy URL or 'direct'")
     p_login.add_argument("--tier", choices=["hot", "cold"], default="", help="Profile tier")
