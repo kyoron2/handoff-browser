@@ -2559,6 +2559,195 @@ class TestV2AICockpitBundlesAndSDK(unittest.TestCase):
                 cdp_srv.shutdown()
                 cdp_srv.server_close()
 
+    def test_v22_domain_allowlist_guard_and_sdk(self) -> None:
+        """Verify domain allowlist permits subdomains, blocks evilgithub.com/file:///javascript:, logs blocked_domain."""
+        import asyncio
+        from hub import HandoffClient
+        from hub.server import create_server
+        from hub.store import is_url_allowed_by_domains, normalize_allowed_domains
+
+        # Normalization & wildcard rejection
+        self.assertEqual(
+            normalize_allowed_domains("https://GitHub.com/foo, *.docs.github.com:443"),
+            "github.com,docs.github.com",
+        )
+        with self.assertRaises(ValueError):
+            normalize_allowed_domains("*")
+
+        # Direct unit boundary checks
+        self.assertTrue(is_url_allowed_by_domains("https://github.com/a", "github.com")[0])
+        self.assertTrue(is_url_allowed_by_domains("https://docs.github.com/b", "github.com")[0])
+        self.assertFalse(is_url_allowed_by_domains("https://evilgithub.com/x", "github.com")[0])
+        self.assertFalse(is_url_allowed_by_domains("file:///etc/passwd", "github.com")[0])
+        self.assertFalse(is_url_allowed_by_domains("javascript:alert(1)", "github.com")[0])
+
+        mock_server_code = (
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    line = line.strip()\n"
+            "    if not line: continue\n"
+            "    msg = json.loads(line)\n"
+            "    mid = msg.get('id')\n"
+            "    if mid is None: continue\n"
+            "    m = msg.get('method')\n"
+            "    if m == 'initialize':\n"
+            "        res = {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'mock'}}\n"
+            "    elif m == 'tools/list':\n"
+            "        res = {'tools': [{'name': 'browser_navigate', 'inputSchema': {'type': 'object', 'properties': {'url': {'type': 'string'}}}}]}\n"
+            "    elif m == 'tools/call':\n"
+            "        res = {'content': [{'type': 'text', 'text': 'nav-ok:' + msg['params']['arguments'].get('url', '')}], 'isError': False}\n"
+            "    else:\n"
+            "        res = {}\n"
+            "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': res}) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                mock_script = tmp_path / "mock_pw_dom.py"
+                mock_script.write_text(mock_server_code, encoding="utf-8")
+
+                store = VaultStore(db_path=tmp_path / "vault.db")
+                acc = store.create_account({"label": "DomAcc", "email": "dom@example.com"})
+                launcher = _FakeLauncher(store)
+
+                # Configure via HandoffClient on temp port 18429
+                class _ServerFakeLauncher(_FakeLauncher):
+                    def profile_size_mb(self, account_id: str) -> float:
+                        return 1.0
+
+                    def running_cdp_ports(self) -> dict[str, int]:
+                        return {}
+
+                srv = create_server(store, _ServerFakeLauncher(store), host="127.0.0.1", port=18429, api_token="dom-tok")
+                th = threading.Thread(target=srv.serve_forever, daemon=True)
+                th.start()
+                try:
+                    sdk = HandoffClient(base_url="http://127.0.0.1:18429", token="dom-tok")
+                    res_guard = sdk.set_ai_guard("DomAcc", ai_allowed_domains="github.com")
+                    self.assertEqual(res_guard["account"]["ai_allowed_domains"], "github.com")
+                    self.assertEqual(res_guard["account"]["ai_allowed_domains_list"], ["github.com"])
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+
+                proxy = PlaywrightMCPProxy(
+                    command_override=[sys.executable, str(mock_script)],
+                    cache_path=tmp_path / "cache.json",
+                    discovery_timeout=10.0,
+                    use_builtin_fallback=False,
+                )
+                try:
+                    resolve = lambda _q: store.get_account(acc["id"])  # type: ignore[return-value]
+
+                    # Allowed subdomain passes
+                    ok_res = await proxy.call_tool(
+                        "browser_navigate",
+                        {"account": "DomAcc", "url": "https://docs.github.com/en"},
+                        resolve,
+                        launcher,
+                        audit_log_fn=store.append_audit_event,
+                    )
+                    self.assertIn("nav-ok:https://docs.github.com/en", ok_res["content"][0]["text"])
+
+                    # Spoofed domain, file://, javascript: are all blocked & logged as blocked_domain
+                    for bad_url in (
+                        "https://evilgithub.com/steal",
+                        "file:///etc/passwd",
+                        "javascript:alert(1)",
+                    ):
+                        with self.assertRaises(PermissionError) as ctx:
+                            await proxy.call_tool(
+                                "browser_navigate",
+                                {"account": "DomAcc", "url": bad_url},
+                                resolve,
+                                launcher,
+                                audit_log_fn=store.append_audit_event,
+                            )
+                        self.assertIn("域名白名单已拦截", str(ctx.exception))
+
+                    events = store.list_audit_events(limit=10, account_id=acc["id"])
+                    self.assertEqual(
+                        [e["status"] for e in events[:3]],
+                        ["blocked_domain", "blocked_domain", "blocked_domain"],
+                    )
+                finally:
+                    await proxy.close_all()
+
+        asyncio.run(_run())
+
+    def test_v22_playbooks_global_crud_and_risk_scan(self) -> None:
+        """Verify GET/POST /api/playbooks, GET /api/playbooks/{site}/{slug}, verify, delete on temp port 18429."""
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.playbooks import PlaybookStore
+        from hub.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            store = VaultStore(db_path=tmp_path / "vault.db")
+            pb_store = PlaybookStore(root_dir=tmp_path / "playbooks")
+            launcher = _FakeLauncher(store)
+            handler_cls = make_handler(store, launcher, playbooks=pb_store, api_token="pb-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 18429), handler_cls)
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def _req(method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+                headers = {"X-Handoff-Token": "pb-tok"}
+                data = None
+                if body is not None:
+                    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                    headers["Content-Type"] = "application/json"
+                req = urllib.request.Request(f"http://127.0.0.1:18429{path}", data=data, headers=headers, method=method)
+                with opener.open(req, timeout=5) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            try:
+                # 1. Create global playbook
+                created = _req(
+                    "POST",
+                    "/api/playbooks",
+                    {
+                        "name": "GitHub Issue 巡检",
+                        "site": "github.com",
+                        "description": "查看仓库待处理 Issue",
+                        "content": "1. 打开 Issues 列表\n2. 筛选 label:bug",
+                        "scope": "all",
+                    },
+                )
+                self.assertTrue(created["ok"])
+                pb = created["playbook"]
+                bucket = pb["bucket"]
+                slug = pb["slug"]
+
+                # 2. List & search
+                listed = _req("GET", "/api/playbooks?site=github.com&q=Issue")
+                self.assertEqual(listed["total"], 1)
+                self.assertEqual(listed["playbooks"][0]["slug"], slug)
+                self.assertIn("risk_warnings", listed["playbooks"][0])
+
+                # 3. Get single playbook detail (both by bucket and by site)
+                detail = _req("GET", f"/api/playbooks/{bucket}/{slug}")
+                self.assertTrue(detail["ok"])
+                self.assertIn("筛选 label:bug", detail["playbook"]["content"])
+
+                detail_by_site = _req("GET", f"/api/playbooks/github.com/{slug}")
+                self.assertTrue(detail_by_site["ok"])
+
+                # 4. Verify & Delete (including by `site` instead of `bucket`)
+                verified = _req("POST", f"/api/playbooks/github.com/{slug}/verify", {})
+                self.assertEqual(verified["playbook"]["status"], "verified")
+
+                deleted = _req("DELETE", f"/api/playbooks/github.com/{slug}")
+                self.assertTrue(deleted["deleted"])
+                self.assertEqual(_req("GET", "/api/playbooks")["total"], 0)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

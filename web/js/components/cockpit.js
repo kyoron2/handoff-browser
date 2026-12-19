@@ -30,6 +30,8 @@ function statusMeta(status) {
       return { label: '暂停已拦截', cls: 'is-danger' };
     case 'blocked_lease':
       return { label: '并发占用已拦截', cls: 'is-warn' };
+    case 'blocked_domain':
+      return { label: '域名白名单已拦截', cls: 'is-danger' };
     case 'error':
       return { label: '失败', cls: 'is-danger' };
     default:

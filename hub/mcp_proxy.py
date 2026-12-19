@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import hub.store as _store_mod
-from hub.store import BASE_DIR
+from hub.store import BASE_DIR, is_url_allowed_by_domains
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _CACHE_TTL_SECONDS = 24 * 3600
@@ -996,6 +996,19 @@ class PlaywrightMCPProxy:
             raise PermissionError(
                 f"独立窗口「{acc_label}」当前处于只读护栏模式，已拦截写操作 {tool_name}"
             )
+
+        allowed_domains = str(acc.get("ai_allowed_domains") or "").strip()
+        if allowed_domains and (
+            tool_name == "browser_navigate"
+            or (tool_name == "browser_tabs" and arguments.get("url"))
+        ):
+            target_url = str(arguments.get("url") or "").strip()
+            allowed_ok, target_host = is_url_allowed_by_domains(target_url, allowed_domains)
+            if not allowed_ok:
+                _record_audit("blocked_domain", f"host={target_host} allowed={allowed_domains}")
+                raise PermissionError(
+                    f"独立窗口「{acc_label}」域名白名单已拦截访问 {target_host}（仅允许：{allowed_domains}）"
+                )
 
         lease_acquired = False
         if lease_acquire_fn is not None:

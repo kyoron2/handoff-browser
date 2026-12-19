@@ -37,6 +37,9 @@ import {
   runBundleAction,
   releaseAiLease,
   checkAccountHealth,
+  openDomainGuardModal,
+  closeDomainGuardModal,
+  saveDomainGuard,
 } from './views/accounts.js';
 import {
   openCockpitDrawer,
@@ -46,6 +49,26 @@ import {
   clearCockpitFeed,
   forceReleaseCockpitLease,
 } from './components/cockpit.js';
+import {
+  openPlaybooksDrawer,
+  closePlaybooksDrawer,
+  refreshPlaybooksDrawer,
+  setPlaybookSearchQuery,
+  openGlobalPlaybookNew,
+  openGlobalPlaybookEdit,
+  closeGlobalPlaybookEditor,
+  saveGlobalPlaybook,
+  verifyGlobalPlaybook,
+  deleteGlobalPlaybook,
+} from './components/playbooks.js';
+import {
+  registerPaletteHandlers,
+  isPaletteOpen,
+  openPalette,
+  closePalette,
+  handlePaletteInput,
+  handlePaletteKeydown,
+} from './components/palette.js';
 import {
   renderUnifiedMcpCapabilities,
   renderUnifiedMcpTab,
@@ -300,6 +323,102 @@ function bindEvents() {
   if (openCockpitBtn) {
     openCockpitBtn.addEventListener('click', openCockpitDrawer);
   }
+  const openPlaybooksBtn = $('openPlaybooksBtn');
+  if (openPlaybooksBtn) {
+    openPlaybooksBtn.addEventListener('click', openPlaybooksDrawer);
+  }
+  const openPaletteBtn = $('openPaletteBtn');
+  if (openPaletteBtn) {
+    openPaletteBtn.addEventListener('click', openPalette);
+  }
+
+  // Register Ctrl/Cmd+K Palette handlers
+  registerPaletteHandlers({
+    launchAccount: (id) => launchAccount(id, 'normal'),
+    launchBundle: (tag) => runBundleAction('launch', tag),
+    openCockpit: openCockpitDrawer,
+    openPlaybooks: openPlaybooksDrawer,
+    openOfficialLogin: openOfficialLoginModal,
+  });
+  const paletteModal = $('quickPaletteModal');
+  if (paletteModal) {
+    paletteModal.addEventListener('click', (e) => {
+      if (e.target === paletteModal) closePalette();
+    });
+  }
+  const paletteInput = $('quickPaletteInput');
+  if (paletteInput) {
+    paletteInput.addEventListener('input', (e) => handlePaletteInput(e.target.value));
+  }
+
+  // Domain Guard Modal controls
+  const dgCloseBtn = $('domainGuardCloseBtn');
+  if (dgCloseBtn) dgCloseBtn.addEventListener('click', closeDomainGuardModal);
+  const dgCancelBtn = $('domainGuardCancelBtn');
+  if (dgCancelBtn) dgCancelBtn.addEventListener('click', closeDomainGuardModal);
+  const dgClearBtn = $('domainGuardClearBtn');
+  if (dgClearBtn) dgClearBtn.addEventListener('click', (e) => saveDomainGuard(true, e.currentTarget));
+  const dgSaveBtn = $('domainGuardSaveBtn');
+  if (dgSaveBtn) dgSaveBtn.addEventListener('click', (e) => saveDomainGuard(false, e.currentTarget));
+  const dgModal = $('domainGuardModal');
+  if (dgModal) {
+    dgModal.addEventListener('click', (e) => {
+      if (e.target === dgModal) closeDomainGuardModal();
+    });
+  }
+  const dgInput = $('domainGuardInput');
+  if (dgInput) {
+    dgInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveDomainGuard(false, $('domainGuardSaveBtn'));
+      }
+    });
+  }
+
+  // Global Playbooks Drawer controls
+  const pbCloseBtn = $('playbooksCloseBtn');
+  if (pbCloseBtn) pbCloseBtn.addEventListener('click', closePlaybooksDrawer);
+  const pbDrawer = $('playbooksDrawer');
+  if (pbDrawer) {
+    pbDrawer.addEventListener('click', (e) => {
+      if (e.target === pbDrawer) closePlaybooksDrawer();
+    });
+  }
+  const pbSearch = $('pbGlobalSearchInput');
+  if (pbSearch) {
+    pbSearch.addEventListener('input', (e) => setPlaybookSearchQuery(e.target.value));
+  }
+  const pbRefresh = $('pbGlobalRefreshBtn');
+  if (pbRefresh) pbRefresh.addEventListener('click', (e) => refreshPlaybooksDrawer(e.currentTarget));
+  const pbNew = $('pbGlobalNewBtn');
+  if (pbNew) pbNew.addEventListener('click', openGlobalPlaybookNew);
+  const pbEdCancel = $('pbEdCancelBtn');
+  if (pbEdCancel) pbEdCancel.addEventListener('click', closeGlobalPlaybookEditor);
+  const pbEdSave = $('pbEdSaveBtn');
+  if (pbEdSave) pbEdSave.addEventListener('click', (e) => saveGlobalPlaybook(e.currentTarget));
+  const pbGlobalList = $('pbGlobalList');
+  if (pbGlobalList) {
+    pbGlobalList.addEventListener('click', (e) => {
+      const editBtn = e.target.closest('[data-pb-global-edit]');
+      if (editBtn) {
+        const [site, slug] = (editBtn.dataset.pbGlobalEdit || '').split('::');
+        if (site && slug) openGlobalPlaybookEdit(site, slug);
+        return;
+      }
+      const verBtn = e.target.closest('[data-pb-global-verify]');
+      if (verBtn) {
+        const [site, slug] = (verBtn.dataset.pbGlobalVerify || '').split('::');
+        if (site && slug) verifyGlobalPlaybook(site, slug, verBtn);
+        return;
+      }
+      const delBtn = e.target.closest('[data-pb-global-delete]');
+      if (delBtn) {
+        const [site, slug] = (delBtn.dataset.pbGlobalDelete || '').split('::');
+        if (site && slug) deleteGlobalPlaybook(site, slug, delBtn.dataset.pbName || '');
+      }
+    });
+  }
 
   // AI Cockpit Drawer controls
   const cockpitCloseBtn = $('cockpitCloseBtn');
@@ -404,6 +523,7 @@ function bindEvents() {
     if (action === 'toggle-pin') return togglePinAccount(id);
     if (action === 'toggle-ai-readonly') return toggleAiGuard(id, 'ai_readonly', btn.dataset.current === '1', btn);
     if (action === 'toggle-ai-paused') return toggleAiGuard(id, 'ai_paused', btn.dataset.current === '1', btn);
+    if (action === 'edit-domains') return openDomainGuardModal(id);
     if (action === 'release-ai-lease') return releaseAiLease(id, btn);
     if (action === 'check-health') return checkAccountHealth(id, btn);
     if (action === 'launch') return launchAccount(id, btn.dataset.mode || 'normal', btn);
@@ -738,8 +858,15 @@ function bindEvents() {
     });
   });
 
-  // Keyboard Escape
+  // Keyboard Ctrl/Cmd + K & Escape
   document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (isPaletteOpen()) closePalette();
+      else openPalette();
+      return;
+    }
+    if (handlePaletteKeydown(e)) return;
     if (e.key !== 'Escape') return;
     if (isQuickPanelOpen()) {
       closeQuickPanel();
@@ -747,6 +874,10 @@ function bindEvents() {
     } else if (store.openMenuAccId) {
       store.openMenuAccId = null;
       renderAccounts();
+    } else if ($('domainGuardModal') && $('domainGuardModal').classList.contains('open')) {
+      closeDomainGuardModal();
+    } else if ($('playbooksDrawer') && $('playbooksDrawer').classList.contains('open')) {
+      closePlaybooksDrawer();
     } else if ($('cockpitDrawer') && $('cockpitDrawer').classList.contains('open')) {
       closeCockpitDrawer();
     } else if ($('accountDrawer').classList.contains('open')) {

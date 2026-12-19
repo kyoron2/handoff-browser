@@ -428,3 +428,107 @@
     </div>
   </div>
 </div>
+
+<!-- Global Playbooks Drawer -->
+<div class="drawer-backdrop" id="playbooksDrawer" role="dialog" aria-modal="true" aria-labelledby="playbooksDrawerTitle">
+  <div class="drawer-panel">
+    <div class="drawer-header">
+      <div>
+        <h3 id="playbooksDrawerTitle">操作剧本</h3>
+        <p class="drawer-sub">集中管理、审核和编辑各站点操作步骤，AI 接管独立窗口时自动参考</p>
+      </div>
+      <button class="btn btn-ghost btn-icon" id="playbooksCloseBtn" type="button" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="cockpit-toolbar">
+      <input class="input cockpit-filter-select" id="pbGlobalSearchInput" type="text" placeholder="按站点、名称或关键词筛选..." autocomplete="off" />
+      <span class="pill-tag" id="pbGlobalCountBadge">0 份</span>
+      <div class="cockpit-toolbar-actions">
+        <button class="btn btn-sm" id="pbGlobalRefreshBtn" type="button">刷新</button>
+        <button class="btn btn-sm btn-primary" id="pbGlobalNewBtn" type="button">新建剧本</button>
+      </div>
+    </div>
+
+    <div class="drawer-body cockpit-body">
+      <div id="pbGlobalEditor" class="pb-global-editor" style="display:none">
+        <div class="form-grid" style="margin-bottom:10px">
+          <label class="field">
+            <span class="field-label">适用站点 *</span>
+            <input class="input" id="pbEdSite" placeholder="例如 github.com" />
+          </label>
+          <label class="field">
+            <span class="field-label">标识（可选，英文短名）</span>
+            <input class="input" id="pbEdSlug" placeholder="留空自动生成" />
+          </label>
+        </div>
+        <div class="form-grid" style="margin-bottom:10px">
+          <label class="field">
+            <span class="field-label">剧本名称 *</span>
+            <input class="input" id="pbEdName" placeholder="例如：导出本周 Issue 清单" />
+          </label>
+          <label class="field">
+            <span class="field-label">一句话说明</span>
+            <input class="input" id="pbEdDesc" placeholder="什么时候用这个剧本" />
+          </label>
+        </div>
+        <label class="field" style="margin-bottom:10px">
+          <span class="field-label">操作步骤（Markdown）*</span>
+          <textarea class="input pb-textarea" id="pbEdContent" rows="6" placeholder="1. 打开目标页面&#10;2. 筛选条件并读取内容"></textarea>
+        </label>
+        <div id="pbEdRiskWarnings" class="pb-risk-box" style="display:none;margin-bottom:10px"></div>
+        <div class="pb-form-actions">
+          <button class="btn btn-sm" id="pbEdCancelBtn" type="button">取消</button>
+          <button class="btn btn-sm btn-primary" id="pbEdSaveBtn" type="button">保存剧本</button>
+        </div>
+      </div>
+
+      <div id="pbGlobalList" class="cockpit-event-list"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Per-Account Domain Allowlist Modal -->
+<div class="modal-backdrop" id="domainGuardModal" role="dialog" aria-modal="true" aria-labelledby="domainGuardTitle">
+  <div class="modal-card" style="max-width:480px">
+    <div class="modal-header">
+      <h3 id="domainGuardTitle">允许 AI 访问的域名</h3>
+      <button class="btn btn-ghost btn-icon" id="domainGuardCloseBtn" type="button" aria-label="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <p style="margin:0 0 10px;font-size:12.5px;color:var(--text-secondary);line-height:1.6">
+        限制 AI 在该独立窗口内仅可跳转以下域名（含子域名）。多个域名用逗号分隔，留空表示不限制。
+      </p>
+      <label class="field">
+        <span class="field-label">允许的域名白名单</span>
+        <input class="input" id="domainGuardInput" placeholder="github.com, docs.github.com" autocomplete="off" />
+      </label>
+    </div>
+    <div class="modal-footer modal-footer-split">
+      <button class="btn btn-ghost btn-sm" id="domainGuardClearBtn" type="button">清空限制</button>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-sm" id="domainGuardCancelBtn" type="button">取消</button>
+        <button class="btn btn-primary btn-sm" id="domainGuardSaveBtn" type="button">保存白名单</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Ctrl/Cmd + K Quick Switcher Palette -->
+<div class="modal-backdrop" id="quickPaletteModal" role="dialog" aria-modal="true" aria-label="极速切换面板">
+  <div class="palette-card">
+    <div class="palette-input-row">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <input id="quickPaletteInput" type="text" placeholder="搜索独立窗口、标签套件或快捷动作..." autocomplete="off" />
+      <kbd class="palette-kbd">ESC</kbd>
+    </div>
+    <div id="quickPaletteList" class="palette-list"></div>
+    <div class="palette-footer">
+      <span>↑↓ 选择 · Enter 执行 · Esc 关闭</span>
+      <span>Handoff 极速切换</span>
+    </div>
+  </div>
+</div>

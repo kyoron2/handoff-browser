@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -12,6 +13,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import urlparse
 
 from hub.dpapi import (
     decrypt_portable_bundle,
@@ -281,6 +283,75 @@ def _parse_tags_json(raw: Any) -> list[str]:
         return []
 
 
+_DOMAIN_RULE_RE = re.compile(
+    r"^(?:localhost|127\.0\.0\.1|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)$"
+)
+
+
+def normalize_allowed_domains(raw: str | list[str] | tuple[str, ...] | None) -> str:
+    """Normalize per-account AI allowed domain list into canonical comma-separated lowercase domains."""
+    if raw is None:
+        return ""
+    if isinstance(raw, (list, tuple)):
+        tokens = [str(x) for x in raw]
+    elif isinstance(raw, str):
+        tokens = [part for chunk in raw.replace("，", ",").replace("\n", ",").split(",") for part in chunk.split()]
+    else:
+        raise ValueError("ai_allowed_domains 必须是字符串或字符串列表")
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in tokens:
+        s = item.strip().lower()
+        if not s:
+            continue
+        if s in ("*", "*.*"):
+            raise ValueError("域名白名单不允许使用通配符 '*'（留空即表示不限制）")
+        if "://" in s:
+            parsed = urlparse(s)
+            host = (parsed.hostname or "").strip().lower()
+        else:
+            # Strip leading wildcard "*.", path, query, fragment, and port
+            if s.startswith("*."):
+                s = s[2:]
+            host = s.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].split(":", 1)[0].strip().lower()
+        host = host.rstrip(".")
+        if not host or not _DOMAIN_RULE_RE.match(host):
+            raise ValueError(f"无效的域名白名单规则：{item}")
+        if host not in seen:
+            seen.add(host)
+            out.append(host)
+    return ",".join(out)
+
+
+def is_url_allowed_by_domains(url: str, allowed_domains_csv: str) -> tuple[bool, str]:
+    """Validate whether a navigation URL is permitted by an account's domain allowlist.
+
+    Returns ``(True, host)`` if allowed, or ``(False, rejected_target)`` if blocked.
+    Strictly permits only http/https schemes and enforces exact or subdomain suffix matching
+    (so ``github.com`` permits ``docs.github.com`` but blocks ``evilgithub.com``).
+    """
+    rules_csv = normalize_allowed_domains(allowed_domains_csv)
+    if not rules_csv:
+        return True, ""
+    rules = [r for r in rules_csv.split(",") if r]
+
+    raw_url = (url or "").strip()
+    parsed = urlparse(raw_url)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return False, f"{scheme or 'unknown'}://"
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return False, "(empty-host)"
+
+    for rule in rules:
+        if host == rule or host.endswith("." + rule):
+            return True, host
+    return False, host
+
+
 class VaultStore:
     def __init__(self, db_path: Path | None = None) -> None:
         self.db_path = db_path if db_path is not None else DB_PATH
@@ -334,6 +405,7 @@ class VaultStore:
                     tags TEXT NOT NULL DEFAULT '[]',
                     ai_readonly INTEGER NOT NULL DEFAULT 0,
                     ai_paused INTEGER NOT NULL DEFAULT 0,
+                    ai_allowed_domains TEXT NOT NULL DEFAULT '',
                     last_launched_at REAL DEFAULT 0,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
@@ -350,6 +422,8 @@ class VaultStore:
                 conn.execute("ALTER TABLE accounts ADD COLUMN ai_readonly INTEGER NOT NULL DEFAULT 0")
             if "ai_paused" not in cols:
                 conn.execute("ALTER TABLE accounts ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0")
+            if "ai_allowed_domains" not in cols:
+                conn.execute("ALTER TABLE accounts ADD COLUMN ai_allowed_domains TEXT NOT NULL DEFAULT ''")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS audit_log (
@@ -455,6 +529,10 @@ class VaultStore:
             "tags": _parse_tags_json(row["tags"]) if "tags" in row.keys() else [],
             "ai_readonly": bool(row["ai_readonly"]) if "ai_readonly" in row.keys() else False,
             "ai_paused": bool(row["ai_paused"]) if "ai_paused" in row.keys() else False,
+            "ai_allowed_domains": str(row["ai_allowed_domains"] or "") if "ai_allowed_domains" in row.keys() else "",
+            "ai_allowed_domains_list": [
+                d for d in (str(row["ai_allowed_domains"] or "").split(",") if "ai_allowed_domains" in row.keys() else []) if d
+            ],
             "has_password": bool(row["password_enc"]),
             "has_totp": has_totp,
             "totp": totp_preview,
@@ -629,20 +707,27 @@ class VaultStore:
         *,
         ai_readonly: bool | None = None,
         ai_paused: bool | None = None,
+        ai_allowed_domains: str | list[str] | None = None,
     ) -> dict[str, Any]:
-        """Toggle or explicitly set per-account AI read-only guard / pause state."""
+        """Toggle or explicitly set per-account AI read-only guard, pause state, and domain allowlist."""
+        norm_domains = (
+            normalize_allowed_domains(ai_allowed_domains)
+            if ai_allowed_domains is not None
+            else None
+        )
         with self._lock, self._connect() as conn:
             row = conn.execute(
-                "SELECT ai_readonly, ai_paused FROM accounts WHERE id = ?",
+                "SELECT ai_readonly, ai_paused, ai_allowed_domains FROM accounts WHERE id = ?",
                 (account_id,),
             ).fetchone()
             if not row:
                 raise KeyError("账号不存在")
             new_readonly = int(row["ai_readonly"] or 0) if ai_readonly is None else (1 if ai_readonly else 0)
             new_paused = int(row["ai_paused"] or 0) if ai_paused is None else (1 if ai_paused else 0)
+            new_domains = str(row["ai_allowed_domains"] or "") if norm_domains is None else norm_domains
             conn.execute(
-                "UPDATE accounts SET ai_readonly = ?, ai_paused = ?, updated_at = ? WHERE id = ?",
-                (new_readonly, new_paused, time.time(), account_id),
+                "UPDATE accounts SET ai_readonly = ?, ai_paused = ?, ai_allowed_domains = ?, updated_at = ? WHERE id = ?",
+                (new_readonly, new_paused, new_domains, time.time(), account_id),
             )
             conn.commit()
         return self.get_account(account_id)  # type: ignore[return-value]
@@ -662,7 +747,7 @@ class VaultStore:
         safe_action = action_type if action_type in ("read", "write", "system") else "system"
         safe_status = (
             status
-            if status in ("ok", "blocked_readonly", "blocked_paused", "blocked_lease", "error")
+            if status in ("ok", "blocked_readonly", "blocked_paused", "blocked_lease", "blocked_domain", "error")
             else "error"
         )
         safe_detail = redact_proxy_url(str(detail or "").strip())[:240]

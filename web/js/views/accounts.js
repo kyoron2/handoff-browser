@@ -492,6 +492,22 @@ export function renderAccounts() {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
             <span>${a.ai_paused ? '已暂停 AI' : '暂停 AI'}</span>
           </button>
+          ${(() => {
+            const domains = Array.isArray(a.ai_allowed_domains_list)
+              ? a.ai_allowed_domains_list
+              : String(a.ai_allowed_domains || '').split(',').map((s) => s.trim()).filter(Boolean);
+            const hasDomains = domains.length > 0;
+            return `<button
+              class="guard-pill ${hasDomains ? 'is-domain' : ''}"
+              type="button"
+              data-action="edit-domains"
+              data-id="${esc(a.id)}"
+              title="${hasDomains ? `仅允许 AI 访问：${esc(domains.join(', '))}` : '设置允许 AI 访问的域名白名单'}"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              <span>${hasDomains ? `域名限制 (${domains.length})` : '域名限制'}</span>
+            </button>`;
+          })()}
           <button
             class="guard-pill"
             type="button"
@@ -792,6 +808,57 @@ export async function releaseAiLease(id, btn = null) {
     }
   };
   if (btn) return withButtonBusy(btn, '释放中...', run);
+  return run();
+}
+
+let domainGuardAccountId = null;
+
+export function openDomainGuardModal(id) {
+  const acc = (store.state.accounts || []).find((a) => a.id === id);
+  const modal = $('domainGuardModal');
+  const input = $('domainGuardInput');
+  const title = $('domainGuardTitle');
+  if (!modal || !input) return;
+  domainGuardAccountId = id;
+  if (title) {
+    title.textContent = acc ? `允许 AI 访问的域名 · ${acc.label}` : '允许 AI 访问的域名';
+  }
+  input.value = (acc && acc.ai_allowed_domains) || '';
+  modal.classList.add('open');
+  window.setTimeout(() => input.focus(), 20);
+}
+
+export function closeDomainGuardModal() {
+  domainGuardAccountId = null;
+  const modal = $('domainGuardModal');
+  if (modal) modal.classList.remove('open');
+}
+
+export async function saveDomainGuard(clearAll = false, btn = null) {
+  if (!domainGuardAccountId) return;
+  const input = $('domainGuardInput');
+  const raw = clearAll ? '' : ((input && input.value) || '').trim();
+  const run = async () => {
+    try {
+      const res = await api(`/api/accounts/${domainGuardAccountId}/ai-guard`, {
+        method: 'POST',
+        body: JSON.stringify({ ai_allowed_domains: raw }),
+      });
+      const label = (res.account && res.account.label) || domainGuardAccountId;
+      const saved = (res.account && res.account.ai_allowed_domains) || '';
+      toast(
+        saved
+          ? `独立窗口「${label}」已更新域名白名单：${saved}`
+          : `独立窗口「${label}」已清空域名白名单限制`,
+        'success'
+      );
+      closeDomainGuardModal();
+      refreshState();
+    } catch (e) {
+      toast(`保存域名白名单失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '保存中...', run);
   return run();
 }
 

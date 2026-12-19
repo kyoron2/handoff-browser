@@ -506,6 +506,53 @@ def make_handler(
                     self._send_json(res)
                     return
 
+                if path == "/api/playbooks":
+                    from hub.playbooks import scan_playbook_risks
+
+                    qs = parse_qs(parsed.query)
+                    site_filter = (qs.get("site") or [""])[0].strip().lower()
+                    q_filter = (qs.get("q") or [""])[0].strip().lower()
+                    all_pbs = pb_store.list_all()
+                    filtered: list[dict[str, Any]] = []
+                    for pb in all_pbs:
+                        if site_filter and site_filter not in str(pb.get("site") or "").lower() and site_filter != str(pb.get("bucket") or "").lower():
+                            continue
+                        if q_filter:
+                            hay = f"{pb.get('name', '')} {pb.get('description', '')} {pb.get('site', '')} {pb.get('slug', '')}".lower()
+                            if q_filter not in hay:
+                                continue
+                        risks = scan_playbook_risks(str(pb.get("content") or ""), str(pb.get("site") or "general"))
+                        summary = {k: v for k, v in pb.items() if k != "content"}
+                        summary["risk_warnings"] = risks
+                        filtered.append(summary)
+                    self._send_json({"ok": True, "playbooks": filtered, "total": len(filtered)})
+                    return
+
+                if path.startswith("/api/playbooks/"):
+                    from hub.playbooks import scan_playbook_risks
+
+                    pb_parts = path.strip("/").split("/")
+                    if len(pb_parts) == 4 and pb_parts[0] == "api" and pb_parts[1] == "playbooks":
+                        req_site = unquote(pb_parts[2])
+                        req_slug = unquote(pb_parts[3])
+                        pb = pb_store.get(req_site, req_slug)
+                        if pb is None:
+                            for cand in pb_store.list_all():
+                                if cand.get("slug") == req_slug and (
+                                    cand.get("bucket") == req_site or cand.get("site") == req_site
+                                ):
+                                    pb = cand
+                                    break
+                        if pb is None:
+                            self._send_json({"error": "操作剧本不存在"}, status=404)
+                            return
+                        pb_out = dict(pb)
+                        pb_out["risk_warnings"] = scan_playbook_risks(
+                            str(pb.get("content") or ""), str(pb.get("site") or "general")
+                        )
+                        self._send_json({"ok": True, "playbook": pb_out})
+                        return
+
                 if path == "/api/ai-leases":
                     leases_map = store.get_active_ai_leases()
                     leases_list = list(leases_map.values())
@@ -971,6 +1018,30 @@ def make_handler(
                     self._send_json(bundle)
                     return
 
+                if path == "/api/playbooks":
+                    from hub.playbooks import scan_playbook_risks
+
+                    acc_id_val = str(body.get("account_id") or "").strip() or None
+                    scope_val = str(body.get("scope") or ("account" if acc_id_val else "all")).strip()
+                    saved = pb_store.save(
+                        name=str(body.get("name") or ""),
+                        description=str(body.get("description") or ""),
+                        content=str(body.get("content") or ""),
+                        account_id=acc_id_val,
+                        site=body.get("site") or None,
+                        url=body.get("url") or None,
+                        scope=scope_val,
+                        source="user",
+                        slug=body.get("slug") or None,
+                    )
+                    risks = scan_playbook_risks(
+                        str(saved.get("content") or ""), str(saved.get("site") or "general")
+                    )
+                    saved_out = dict(saved)
+                    saved_out["risk_warnings"] = risks
+                    self._send_json({"ok": True, "playbook": saved_out, "risk_warnings": risks}, status=201)
+                    return
+
                 if path == "/api/bundles/launch":
                     tag = str(body.get("tag") or "").strip()
                     if not tag:
@@ -1116,7 +1187,13 @@ def make_handler(
                     if action == "ai-guard":
                         ai_ro = bool(body["ai_readonly"]) if "ai_readonly" in body and body["ai_readonly"] is not None else None
                         ai_pa = bool(body["ai_paused"]) if "ai_paused" in body and body["ai_paused"] is not None else None
-                        acc = store.set_ai_guard(acc_id, ai_readonly=ai_ro, ai_paused=ai_pa)
+                        ai_dom = body["ai_allowed_domains"] if "ai_allowed_domains" in body and body["ai_allowed_domains"] is not None else None
+                        acc = store.set_ai_guard(
+                            acc_id,
+                            ai_readonly=ai_ro,
+                            ai_paused=ai_pa,
+                            ai_allowed_domains=ai_dom,
+                        )
                         if on_accounts_changed:
                             on_accounts_changed()
                         self._send_json({"ok": True, "account": sanitize_account_proxy_fields(acc)})
@@ -1212,7 +1289,15 @@ def make_handler(
                 if len(parts) == 5 and parts[0] == "api" and parts[1] == "playbooks" and parts[4] == "verify":
                     site = unquote(parts[2])
                     slug = unquote(parts[3])
-                    updated = pb_store.verify(site, slug)
+                    target_bucket = site
+                    if pb_store.get(site, slug) is None:
+                        for cand in pb_store.list_all():
+                            if cand.get("slug") == slug and (
+                                cand.get("bucket") == site or cand.get("site") == site
+                            ):
+                                target_bucket = str(cand.get("bucket") or site)
+                                break
+                    updated = pb_store.verify(target_bucket, slug)
                     self._send_json({"ok": True, "playbook": updated})
                     return
 
@@ -1346,6 +1431,13 @@ def make_handler(
                     site = unquote(parts[2])
                     slug = unquote(parts[3])
                     deleted = pb_store.delete(site, slug)
+                    if not deleted:
+                        for cand in pb_store.list_all():
+                            if cand.get("slug") == slug and (
+                                cand.get("bucket") == site or cand.get("site") == site
+                            ):
+                                deleted = pb_store.delete(str(cand.get("bucket") or site), slug)
+                                break
                     if not deleted:
                         self._send_json({"error": "Playbook not found"}, status=404)
                         return

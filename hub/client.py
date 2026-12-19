@@ -61,6 +61,7 @@ class HandoffSession:
     cdp_ws: str = ""
     ai_readonly: bool = False
     ai_paused: bool = False
+    ai_allowed_domains: str = ""
     reused: bool = False
     auto_close: bool = False
     _client: HandoffClient | None = field(default=None, repr=False, compare=False)
@@ -178,6 +179,7 @@ class HandoffClient:
             cdp_ws=cdp_ws,
             ai_readonly=bool(acc.get("ai_readonly")),
             ai_paused=bool(acc.get("ai_paused")),
+            ai_allowed_domains=str(acc.get("ai_allowed_domains") or ""),
             reused=bool(res.get("reused")),
             auto_close=auto_close,
             _client=self,
@@ -194,14 +196,17 @@ class HandoffClient:
         *,
         ai_readonly: bool | None = None,
         ai_paused: bool | None = None,
+        ai_allowed_domains: str | list[str] | None = None,
     ) -> dict[str, Any]:
-        """Configure AI read-only guard or pause state for an isolated window."""
+        """Configure AI read-only guard, pause state, or domain allowlist for an isolated window."""
         acc = self._resolve_account(account)
         payload: dict[str, Any] = {}
         if ai_readonly is not None:
             payload["ai_readonly"] = bool(ai_readonly)
         if ai_paused is not None:
             payload["ai_paused"] = bool(ai_paused)
+        if ai_allowed_domains is not None:
+            payload["ai_allowed_domains"] = ai_allowed_domains
         return self._request("POST", f"/api/accounts/{acc['id']}/ai-guard", payload)
 
     def list_bundles(self) -> list[dict[str, Any]]:
