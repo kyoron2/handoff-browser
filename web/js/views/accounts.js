@@ -449,7 +449,6 @@ export function renderAccounts() {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
             <span>${esc(launchLabel)}</span>
           </button>
-          <button class="btn btn-card-reauth" type="button" data-action="reauth" data-id="${esc(a.id)}" title="${esc(t('card.reauth_title'))}">${esc(t('card.reauth'))}</button>
           ${a.running ? `
           <button class="btn btn-icon btn-card-stop" type="button" data-action="stop" data-id="${esc(a.id)}" title="${esc(t('card.stop_title'))}" aria-label="${esc(t('card.stop_title'))}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
