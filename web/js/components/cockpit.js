@@ -13,6 +13,7 @@ let cockpitQuery = '';
 let cockpitSinceHours = '';
 let cockpitLoading = false;
 let cockpitAutoRefreshTimer = null;
+let latestCockpitEvents = [];
 
 function buildCockpitFilterParams(extra = {}) {
   const qs = new URLSearchParams(extra);
@@ -188,6 +189,7 @@ export async function refreshCockpitFeed(btn = null) {
       ]);
       const leases = leaseRes.leases || [];
       const events = feedRes.events || [];
+      latestCockpitEvents = events;
       updateCockpitStats(leases, events);
       renderActiveLeases(leases);
       renderAuditEvents(events);
@@ -275,6 +277,33 @@ export function exportCockpitAudit(format) {
   a.click();
   a.remove();
   toast(`正在导出 ${fmt.toUpperCase()} 审计报告`, 'info');
+}
+
+export function copyCockpitAuditSummary() {
+  const list = Array.isArray(latestCockpitEvents) ? latestCockpitEvents.slice(0, 10) : [];
+  if (!list.length) {
+    toast('当前筛选条件下暂无可复制的审计记录', 'info');
+    return;
+  }
+  const lines = [
+    `Handoff AI 操作审计摘要（最近 ${list.length} 条，已脱敏）：`,
+    ...list.map((ev) => {
+      const time = formatEventTime(ev.ts);
+      const label = ev.account_label || ev.account_id || '独立窗口';
+      const st = statusMeta(ev.status).label;
+      const tool = ev.tool_name || 'unknown';
+      const detail = (ev.detail || '').trim();
+      return `- [${time}] [${label}] [${st}] ${tool}${detail ? ` — ${detail}` : ''}`;
+    }),
+  ];
+  const text = lines.join('\n');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => toast(`已复制最近 ${list.length} 条脱敏审计摘要`, 'success'))
+      .catch(() => toast('复制失败，请检查剪贴板权限', 'error'));
+  } else {
+    toast('当前环境不支持直接写入剪贴板', 'info');
+  }
 }
 
 export async function clearCockpitFeed(btn = null) {

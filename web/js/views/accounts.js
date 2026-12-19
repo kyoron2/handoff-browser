@@ -128,6 +128,11 @@ export function renderBentoOverview() {
   const totalMb = all.reduce((sum, a) => sum + (Number(a.size_mb) || 0), 0);
 
   // 1. Isolated Windows
+  const winCard = $('bentoWindowsCard');
+  if (winCard) {
+    winCard.classList.toggle('is-active', store.activeFilter === 'running');
+    winCard.setAttribute('aria-pressed', String(store.activeFilter === 'running'));
+  }
   const runNum = $('bentoRunningNum');
   const totDen = $('bentoTotalDen');
   const winPill = $('bentoWindowsPill');

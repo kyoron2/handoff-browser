@@ -69,6 +69,7 @@ import {
   setCockpitSinceHours,
   setCockpitAutoRefresh,
   exportCockpitAudit,
+  copyCockpitAuditSummary,
   clearCockpitFeed,
   pauseAllAiGuards,
   resumeAllAiGuards,
@@ -555,6 +556,10 @@ function bindEvents() {
       clearTimeout(cqTimer);
       cqTimer = setTimeout(() => setCockpitQuery(val), 220);
     });
+  }
+  const cockpitCopySummaryBtn = $('cockpitCopySummaryBtn');
+  if (cockpitCopySummaryBtn) {
+    cockpitCopySummaryBtn.addEventListener('click', copyCockpitAuditSummary);
   }
   const cockpitExportCsvBtn = $('cockpitExportCsvBtn');
   if (cockpitExportCsvBtn) {
@@ -1163,8 +1168,10 @@ function bindEvents() {
   const bentoWin = $('bentoWindowsCard');
   if (bentoWin) {
     bentoWin.addEventListener('click', () => {
-      const hasRunning = (store.state.accounts || []).some((a) => a.running || a.cdp_port);
-      store.activeFilter = store.activeFilter === 'running' ? 'all' : (hasRunning ? 'running' : 'all');
+      store.activeFilter = store.activeFilter === 'running' ? 'all' : 'running';
+      try {
+        localStorage.setItem('handoff_accounts_filter', store.activeFilter);
+      } catch {}
       renderAccounts();
     });
   }
