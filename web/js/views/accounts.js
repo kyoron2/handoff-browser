@@ -84,8 +84,10 @@ export function renderFilterBar(all) {
       <option value="pinned" ${sortBy === 'pinned' ? 'selected' : ''}>置顶优先</option>
       <option value="running" ${sortBy === 'running' ? 'selected' : ''}>运行中优先</option>
       <option value="recent" ${sortBy === 'recent' ? 'selected' : ''}>最近使用</option>
+      <option value="frequency" ${sortBy === 'frequency' ? 'selected' : ''}>按使用频率</option>
       <option value="name" ${sortBy === 'name' ? 'selected' : ''}>名称 A-Z</option>
     </select>`;
+  const launchRecentHtml = `<button type="button" class="btn btn-sm" data-bar-action="launch-recent" title="一键恢复最近 2 天内打开过的常用独立窗口">恢复常用窗口</button>`;
   const runningActionHtml = runningCount > 0
     ? `<button type="button" class="btn btn-sm" data-bar-action="batch-health-check" title="零 Cookie 批量巡检所有运行中独立窗口的登录态">一键巡检运行中 (${runningCount})</button>`
     : '';
@@ -102,7 +104,7 @@ export function renderFilterBar(all) {
       </button>
     </div>`;
 
-  const html = `<div class="filter-chips-group">${chipsHtml}</div><div class="filter-right-group">${bundleActionsHtml}${runningActionHtml}${sortSelectHtml}${multiSelectBtnHtml}${viewSwitchHtml}</div>`;
+  const html = `<div class="filter-chips-group">${chipsHtml}</div><div class="filter-right-group">${bundleActionsHtml}${launchRecentHtml}${runningActionHtml}${sortSelectHtml}${multiSelectBtnHtml}${viewSwitchHtml}</div>`;
 
   if (html !== store.lastFilterBarHtml) {
     bar.innerHTML = html;
@@ -309,9 +311,18 @@ export function renderAccounts() {
     if (sortMode === 'name') {
       return String(x.a.label || '').localeCompare(String(y.a.label || ''), 'zh-CN');
     }
+    if (sortMode === 'frequency') {
+      const cx = Number(x.a.open_count || 0);
+      const cy = Number(y.a.open_count || 0);
+      if (cx !== cy) return cy - cx;
+      const tx = Number(x.a.last_opened_at || 0);
+      const ty = Number(y.a.last_opened_at || 0);
+      if (tx !== ty) return ty - tx;
+      return x.idx - y.idx;
+    }
     if (sortMode === 'recent') {
-      const tx = Number(x.a.last_used_at || x.a.updated_at || 0);
-      const ty = Number(y.a.last_used_at || y.a.updated_at || 0);
+      const tx = Number(x.a.last_opened_at || x.a.last_used_at || x.a.updated_at || 0);
+      const ty = Number(y.a.last_opened_at || y.a.last_used_at || y.a.updated_at || 0);
       if (tx !== ty) return ty - tx;
       if (rx !== ry) return ry - rx;
       return x.idx - y.idx;
@@ -529,6 +540,23 @@ export function renderAccounts() {
     return `${badgeHtml}<button class="meta-speed-btn" type="button" data-action="test-proxy-speed" data-id="${esc(a.id)}" title="测试当前独立窗口代理的 TCP 连通延迟">测速</button>`;
   };
 
+  const formatUsageSummary = (a) => {
+    const count = Number(a.open_count || 0);
+    if (count <= 0) return '';
+    const rawTs = Number(a.last_opened_at || 0);
+    let timeText = '';
+    if (rawTs > 0) {
+      const ms = rawTs > 1e12 ? rawTs : rawTs * 1000;
+      const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+      if (diffSec < 60) timeText = '刚刚打开';
+      else if (diffSec < 3600) timeText = `${Math.floor(diffSec / 60)}分钟前打开`;
+      else if (diffSec < 86400) timeText = `${Math.floor(diffSec / 3600)}小时前打开`;
+      else timeText = `${Math.floor(diffSec / 86400)}天前打开`;
+    }
+    const label = timeText ? `${timeText} · 已用 ${count} 次` : `已用 ${count} 次`;
+    return `<div class="card-usage-line">${esc(label)}</div>`;
+  };
+
   const renderCard = (a) => {
     const initial = esc(initialOf(a.label, a.email, 'H'));
     const avatarColor = resolveAccountAvatarColor(a, avatarColorMap);
@@ -651,6 +679,8 @@ export function renderAccounts() {
             <span>${esc(t('card.cdp_bar'))}</span>
             <code>127.0.0.1:${esc(a.cdp_port)}</code>
           </button>` : ''}
+
+          ${formatUsageSummary(a)}
         </div>
       </article>`;
   };
@@ -1186,5 +1216,33 @@ export async function testAccountProxyLatency(id, btn = null) {
     }
   };
   if (btn) return withButtonBusy(btn, '测速中', run);
+  return run();
+}
+
+export async function launchRecentAccounts(btn = null) {
+  const run = async () => {
+    try {
+      const res = await api('/api/accounts/launch-recent', {
+        method: 'POST',
+        body: JSON.stringify({ days: 2 }),
+      });
+      const launched = Array.isArray(res.launched) ? res.launched.length : Number(res.launched || 0);
+      const already = Array.isArray(res.already_running) ? res.already_running.length : Number(res.already_running || 0);
+      const failed = Array.isArray(res.failed) ? res.failed.length : Number(res.failed || 0);
+      if (launched === 0 && already === 0) {
+        toast('近 2 天暂无可恢复的常用独立窗口', 'info');
+      } else {
+        const parts = [];
+        if (launched > 0) parts.push(`已恢复 ${launched} 个`);
+        if (already > 0) parts.push(`${already} 个已在运行`);
+        if (failed > 0) parts.push(`${failed} 个启动失败`);
+        toast(`常用独立窗口：${parts.join('，')}`, failed > 0 ? 'info' : 'success');
+      }
+      refreshState();
+    } catch (e) {
+      toast(`恢复常用窗口失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '恢复中...', run);
   return run();
 }

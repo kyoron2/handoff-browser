@@ -3126,5 +3126,148 @@ class TestV25ProxySpeedTest(unittest.TestCase):
                 proxy_sock.close()
 
 
+class TestV26ProxyProfilesAndRecentLaunches(unittest.TestCase):
+    def test_v26_proxy_profiles_crud_redaction_and_account_binding(self) -> None:
+        """Proxy profiles CRUD + TCP test never leak credentials; launcher resolves bound profile."""
+        import socket
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.launcher import BrowserLauncher
+        from hub.server import make_handler
+
+        proxy_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        proxy_sock.bind(("127.0.0.1", 0))
+        proxy_sock.listen(5)
+        proxy_port = proxy_sock.getsockname()[1]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            launcher = BrowserLauncher(store)
+            launcher.running_ids = lambda: []  # type: ignore[method-assign]
+            handler_cls = make_handler(store, launcher, api_token="v26-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def _req(method: str, path: str, body: dict | None = None) -> dict:
+                data = json.dumps(body).encode("utf-8") if body is not None else None
+                headers = {"X-Handoff-Token": "v26-tok"}
+                if data is not None or method in {"POST", "PUT", "DELETE"}:
+                    headers["Content-Type"] = "application/json"
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=data,
+                    headers=headers,
+                    method=method,
+                )
+                with opener.open(req, timeout=5) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            try:
+                # 1. Create proxy profile with credentials
+                created = _req(
+                    "POST",
+                    "/api/proxy-profiles",
+                    {
+                        "name": "香港节点",
+                        "proxy_url": f"http://hkuser:HKSecret999@127.0.0.1:{proxy_port}",
+                        "note": "低延迟节点",
+                    },
+                )
+                self.assertTrue(created["ok"])
+                prof = created["profile"]
+                self.assertEqual(prof["name"], "香港节点")
+                self.assertTrue(prof["has_auth"])
+                self.assertNotIn("HKSecret999", json.dumps(created, ensure_ascii=False))
+                self.assertIn("***@", prof["proxy_url_masked"])
+                pid = prof["id"]
+
+                # 2. List profiles -> still strictly redacted
+                listed = _req("GET", "/api/proxy-profiles")
+                self.assertEqual(listed["total"], 1)
+                self.assertNotIn("HKSecret999", json.dumps(listed, ensure_ascii=False))
+
+                # 3. Test proxy profile TCP latency -> reachable=True, password redacted
+                tested = _req("POST", f"/api/proxy-profiles/{pid}/test", {})
+                self.assertTrue(tested["ok"])
+                self.assertTrue(tested["reachable"])
+                self.assertGreaterEqual(tested["latency_ms"], 0.0)
+                self.assertNotIn("HKSecret999", json.dumps(tested, ensure_ascii=False))
+
+                # 4. Bind account to proxy_profile_id -> launcher._resolve_proxy resolves raw URL
+                acc = store.create_account({"label": "BoundAcc", "email": "b@example.com", "proxy_profile_id": pid})
+                self.assertEqual(acc["proxy_profile_id"], pid)
+                resolved = launcher._resolve_proxy(acc)
+                self.assertEqual(resolved, f"http://hkuser:HKSecret999@127.0.0.1:{proxy_port}")
+
+                # 5. Delete profile -> clears account binding safely
+                deleted = _req("DELETE", f"/api/proxy-profiles/{pid}")
+                self.assertTrue(deleted["deleted"])
+                self.assertEqual(store.get_account(acc["id"])["proxy_profile_id"], "")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                proxy_sock.close()
+
+    def test_v26_recent_launches_and_launch_recent_cap(self) -> None:
+        """touch_launched increments open_count/last_opened_at; GET /api/accounts/recent & POST launch-recent."""
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            a1 = store.create_account({"label": "Win-A", "email": "a@example.com"})
+            a2 = store.create_account({"label": "Win-B", "email": "b@example.com"})
+            store.touch_launched(a1["id"], mode="normal")
+            store.touch_launched(a1["id"], mode="normal")
+            store.touch_launched(a2["id"], mode="normal")
+
+            acc1 = store.get_account(a1["id"])
+            self.assertEqual(acc1["open_count"], 2)
+            self.assertGreater(acc1["last_opened_at"], 0)
+
+            launcher = _FakeLauncher(store)
+            launcher._running = {a1["id"]}  # a1 already running -> should be skipped
+            launcher.running_ids = lambda: [a1["id"]]  # type: ignore[method-assign]
+
+            handler_cls = make_handler(store, launcher, api_token="v26-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                req_rec = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/accounts/recent?days=2",
+                    headers={"X-Handoff-Token": "v26-tok"},
+                    method="GET",
+                )
+                with opener.open(req_rec, timeout=5) as resp:
+                    rec = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(rec["ok"])
+                self.assertEqual(len(rec["recent"]), 2)
+                self.assertEqual(rec["top_used"][0]["id"], a1["id"])
+                self.assertEqual(rec["top_used"][0]["open_count"], 2)
+
+                req_lr = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/accounts/launch-recent",
+                    data=json.dumps({"days": 2, "limit": 8}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Handoff-Token": "v26-tok"},
+                    method="POST",
+                )
+                with opener.open(req_lr, timeout=5) as resp:
+                    lr = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(lr["ok"])
+                self.assertEqual([x["id"] for x in lr["already_running"]], [a1["id"]])
+                self.assertEqual([x["id"] for x in lr["launched"]], [a2["id"]])
+                self.assertEqual(lr["failed"], [])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

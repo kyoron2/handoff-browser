@@ -41,6 +41,7 @@ import {
   runBatchAccountsAction,
   saveInlineAccountNote,
   testAccountProxyLatency,
+  launchRecentAccounts,
   openDomainGuardModal,
   closeDomainGuardModal,
   saveDomainGuard,
@@ -121,6 +122,10 @@ import {
   openDataDir,
   checkForAppUpdate,
   applyAppUpdate,
+  loadProxyProfiles,
+  createProxyProfile,
+  testProxyProfile,
+  deleteProxyProfile,
 } from './views/settings.js';
 import {
   refreshDrawerDynamicMeta,
@@ -316,6 +321,9 @@ function switchView(name) {
     renderTryPrompt();
     renderAgentActiveCdp();
   }
+  if (name === 'settings') {
+    loadProxyProfiles();
+  }
 }
 
 /* ------------------------------------------------------------------------
@@ -504,6 +512,23 @@ function bindEvents() {
       }
     });
   }
+  const ppAddBtn = $('ppAddBtn');
+  if (ppAddBtn) {
+    ppAddBtn.addEventListener('click', (e) => createProxyProfile(e.currentTarget));
+  }
+  const ppRefreshBtn = $('ppRefreshBtn');
+  if (ppRefreshBtn) {
+    ppRefreshBtn.addEventListener('click', (e) => loadProxyProfiles(e.currentTarget));
+  }
+  const proxyProfilesList = $('proxyProfilesList');
+  if (proxyProfilesList) {
+    proxyProfilesList.addEventListener('click', (e) => {
+      const testBtn = e.target.closest('[data-pp-test]');
+      if (testBtn) return testProxyProfile(testBtn.dataset.ppTest, testBtn);
+      const delBtn = e.target.closest('[data-pp-delete]');
+      if (delBtn) return deleteProxyProfile(delBtn.dataset.ppDelete, delBtn.dataset.ppName || '');
+    });
+  }
   const cockpitLeaseSection = $('cockpitLeaseSection');
   if (cockpitLeaseSection) {
     cockpitLeaseSection.addEventListener('click', (e) => {
@@ -533,6 +558,9 @@ function bindEvents() {
       }
       if (act === 'batch-health-check') {
         return runBatchHealthCheck(barActionBtn);
+      }
+      if (act === 'launch-recent') {
+        return launchRecentAccounts(barActionBtn);
       }
     }
     const viewBtn = e.target.closest('[data-view-mode]');

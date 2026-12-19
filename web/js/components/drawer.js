@@ -241,6 +241,28 @@ export function removeQuickUrlRow(idx) {
   renderQuickUrlsEditor(rows);
 }
 
+export async function populateDrawerProxyProfiles(selectedId = '') {
+  const sel = $('accProxyProfileId');
+  if (!sel) return;
+  let profiles = Array.isArray(store.proxyProfiles) ? store.proxyProfiles : [];
+  if (profiles.length === 0) {
+    try {
+      const res = await api('/api/proxy-profiles');
+      profiles = Array.isArray(res) ? res : (res && Array.isArray(res.profiles) ? res.profiles : []);
+      store.proxyProfiles = profiles;
+    } catch {
+      profiles = [];
+    }
+  }
+  const opts = ['<option value="">不绑定预设（按上方模式）</option>'];
+  for (const p of profiles) {
+    const label = p.proxy_url_masked ? `${p.name} (${p.proxy_url_masked})` : p.name;
+    opts.push(`<option value="${esc(p.id)}"${p.id === selectedId ? ' selected' : ''}>${esc(label)}</option>`);
+  }
+  sel.innerHTML = opts.join('');
+  sel.value = selectedId || '';
+}
+
 export function populateEditForm(acc) {
   $('accId').value = acc ? acc.id : '';
   $('accLabel').value = acc ? acc.label : '';
@@ -255,6 +277,7 @@ export function populateEditForm(acc) {
   $('accExtra').value = '';
   renderColorSwatches(acc ? acc.color : '#2563eb');
   renderQuickUrlsEditor(acc && Array.isArray(acc.quick_urls) ? acc.quick_urls : []);
+  populateDrawerProxyProfiles((acc && acc.proxy_profile_id) || '');
 
   const rawProxy = ((acc && acc.proxy_url) || '').trim();
   store.drawerProxyHasAuth = Boolean(acc && acc.proxy_has_auth);
@@ -612,6 +635,7 @@ export async function saveDrawerAccount() {
     tags: parseTagsInput($('accTags').value),
     browser: $('accBrowser').value,
     proxy_url: proxyUrl,
+    proxy_profile_id: ($('accProxyProfileId')?.value || '').trim(),
     app_url: $('accUrl').value.trim(),
     quick_urls: collectQuickUrlsFromEditor(),
     color: $('accColor').value,

@@ -884,6 +884,11 @@ class BrowserLauncher:
         return pids
 
     def _resolve_proxy(self, account: dict[str, Any]) -> str:
+        profile_id = str(account.get("proxy_profile_id") or "").strip()
+        if profile_id:
+            prof = self.store.get_proxy_profile(profile_id, include_raw_url=True)
+            if prof and str(prof.get("proxy_url") or "").strip():
+                return str(prof["proxy_url"]).strip()
         custom = (account.get("proxy_url") or "").strip()
         if custom:
             if custom.lower() == "direct":
@@ -1265,7 +1270,7 @@ class BrowserLauncher:
                 self._cdp_ports[account_id] = cdp_port
                 self._last_active[account_id] = time.time()
             self._invalidate_scan_cache()
-            self.store.touch_launched(account_id)
+            self.store.touch_launched(account_id, mode=mode)
 
             cdp_ws = ""
             minimized_once = False
@@ -1322,7 +1327,7 @@ class BrowserLauncher:
                 if _bring_window_to_front(visible_hwnds[0]):
                     with self._lock:
                         self._last_active[account_id] = time.time()
-                    self.store.touch_launched(account_id)
+                    self.store.touch_launched(account_id, mode=mode)
                     return {
                         "account_id": account_id,
                         "pid": next(iter(existing_pids)),
@@ -1354,7 +1359,7 @@ class BrowserLauncher:
             self._procs[account_id] = proc
             self._last_active[account_id] = time.time()
         self._invalidate_scan_cache()
-        self.store.touch_launched(account_id)
+        self.store.touch_launched(account_id, mode=mode)
 
         return {
             "account_id": account_id,

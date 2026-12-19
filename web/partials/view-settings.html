@@ -149,6 +149,25 @@
       </div>
       <div class="probe-result" id="flclashProbeResult"></div>
     </div>
+
+    <div class="panel-card" id="proxyProfilesCard">
+      <div class="panel-head">
+        <div>
+          <h3>常用代理预设</h3>
+          <p>保存常用的 HTTP / SOCKS5 节点预设，新建或编辑独立窗口时直接下拉绑定，无需反复手敲地址（认证信息自动脱敏）。</p>
+        </div>
+        <button class="btn btn-sm" id="ppRefreshBtn" type="button">刷新列表</button>
+      </div>
+
+      <div class="pp-add-row">
+        <input class="input" id="ppNameInput" type="text" placeholder="预设名称（如 香港节点 / 本地 Clash）" />
+        <input class="input mono" id="ppUrlInput" type="text" placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:7891" autocomplete="off" spellcheck="false" />
+        <input class="input" id="ppNoteInput" type="text" placeholder="备注（选填）" />
+        <button class="btn btn-primary btn-sm" id="ppAddBtn" type="button">添加预设</button>
+      </div>
+
+      <div id="proxyProfilesList" class="pp-list"></div>
+    </div>
   </div>
 
   <!-- Pane: Backup -->

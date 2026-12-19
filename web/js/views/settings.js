@@ -495,3 +495,130 @@ export async function applyAppUpdate(btn) {
     }
   });
 }
+
+/* ==========================================================================
+   Global Proxy Profiles Pool (v2.6)
+   ========================================================================== */
+
+const proxyProfileLatencyCache = new Map();
+
+export function renderProxyProfilesList(items) {
+  const listEl = $('proxyProfilesList');
+  if (!listEl) return;
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) {
+    listEl.innerHTML = '<div class="pp-empty">暂无已保存的代理预设，在上方填入名称与代理地址即可添加。</div>';
+    return;
+  }
+  listEl.innerHTML = list
+    .map((p) => {
+      const cached = proxyProfileLatencyCache.get(p.id);
+      const badgeHtml = cached
+        ? cached.reachable
+          ? `<span class="proxy-latency-badge is-ok">${Math.round(Number(cached.latency_ms || 0))} ms</span>`
+          : `<span class="proxy-latency-badge is-fail" title="${esc(cached.error || '不可达')}">不可达</span>`
+        : '';
+      return `
+        <div class="pp-row">
+          <div class="pp-row-info">
+            <div class="pp-row-title">
+              <strong>${esc(p.name)}</strong>
+              ${p.has_auth ? '<span class="pill-tag">含认证</span>' : ''}
+              ${badgeHtml}
+            </div>
+            <div class="pp-row-sub">
+              <code class="mono">${esc(p.proxy_url_masked || p.proxy_url || '')}</code>
+              ${p.note ? `<span class="pp-note">· ${esc(p.note)}</span>` : ''}
+            </div>
+          </div>
+          <div class="pp-row-actions">
+            <button class="btn btn-sm" type="button" data-pp-test="${esc(p.id)}">测速</button>
+            <button class="btn btn-sm btn-ghost" type="button" data-pp-delete="${esc(p.id)}" data-pp-name="${esc(p.name)}">删除</button>
+          </div>
+        </div>`;
+    })
+    .join('');
+}
+
+export async function loadProxyProfiles(btn = null) {
+  const run = async () => {
+    try {
+      const res = await api('/api/proxy-profiles');
+      const list = Array.isArray(res) ? res : (res && Array.isArray(res.profiles) ? res.profiles : []);
+      store.proxyProfiles = list;
+      renderProxyProfilesList(list);
+      return list;
+    } catch {
+      store.proxyProfiles = store.proxyProfiles || [];
+      renderProxyProfilesList(store.proxyProfiles);
+      return store.proxyProfiles;
+    }
+  };
+  if (btn) return withButtonBusy(btn, '刷新中...', run);
+  return run();
+}
+
+export async function createProxyProfile(btn = null) {
+  const name = ($('ppNameInput')?.value || '').trim();
+  const proxyUrl = ($('ppUrlInput')?.value || '').trim();
+  const note = ($('ppNoteInput')?.value || '').trim();
+  if (!name || !proxyUrl) {
+    toast('请填写预设名称与代理地址', 'info');
+    return;
+  }
+  const run = async () => {
+    try {
+      await api('/api/proxy-profiles', {
+        method: 'POST',
+        body: JSON.stringify({ name, proxy_url: proxyUrl, note }),
+      });
+      if ($('ppNameInput')) $('ppNameInput').value = '';
+      if ($('ppUrlInput')) $('ppUrlInput').value = '';
+      if ($('ppNoteInput')) $('ppNoteInput').value = '';
+      toast(`已添加代理预设「${name}」`, 'success');
+      await loadProxyProfiles();
+    } catch (e) {
+      toast(`添加预设失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '添加中...', run);
+  return run();
+}
+
+export async function testProxyProfile(id, btn = null) {
+  if (!id) return;
+  const run = async () => {
+    try {
+      const res = await api(`/api/proxy-profiles/${encodeURIComponent(id)}/test`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      proxyProfileLatencyCache.set(id, res);
+      renderProxyProfilesList(store.proxyProfiles || []);
+      if (res.reachable) {
+        toast(`预设连通正常：${Math.round(Number(res.latency_ms || 0))} ms`, 'success');
+      } else {
+        toast(`预设不可达：${res.error || '连接失败'}`, 'error');
+      }
+    } catch (e) {
+      proxyProfileLatencyCache.set(id, { reachable: false, error: e.message });
+      renderProxyProfilesList(store.proxyProfiles || []);
+      toast(`测速失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '测速中...', run);
+  return run();
+}
+
+export async function deleteProxyProfile(id, name) {
+  if (!id) return;
+  if (!confirm(`确定删除代理预设「${name || id}」？`)) return;
+  try {
+    await api(`/api/proxy-profiles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    proxyProfileLatencyCache.delete(id);
+    toast('已删除代理预设', 'success');
+    await loadProxyProfiles();
+  } catch (e) {
+    toast(`删除失败：${e.message}`, 'error');
+  }
+}

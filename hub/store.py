@@ -21,7 +21,7 @@ from hub.dpapi import (
     dpapi_encrypt,
     encrypt_portable_bundle,
 )
-from hub.proxy import redact_proxy_url, validate_proxy_url
+from hub.proxy import proxy_has_auth, redact_proxy_url, validate_proxy_url
 from hub.totp import generate_totp, normalize_totp_secret
 
 
@@ -474,6 +474,36 @@ class VaultStore:
                 conn.execute("ALTER TABLE accounts ADD COLUMN ai_allowed_domains TEXT NOT NULL DEFAULT ''")
             if "quick_urls" not in cols:
                 conn.execute("ALTER TABLE accounts ADD COLUMN quick_urls TEXT NOT NULL DEFAULT '[]'")
+            if "proxy_profile_id" not in cols:
+                conn.execute("ALTER TABLE accounts ADD COLUMN proxy_profile_id TEXT NOT NULL DEFAULT ''")
+            if "last_opened_at" not in cols:
+                conn.execute("ALTER TABLE accounts ADD COLUMN last_opened_at REAL NOT NULL DEFAULT 0")
+            if "open_count" not in cols:
+                conn.execute("ALTER TABLE accounts ADD COLUMN open_count INTEGER NOT NULL DEFAULT 0")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS proxy_profiles (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    proxy_url TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS recent_launches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_id TEXT NOT NULL,
+                    opened_at REAL NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'normal'
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_recent_launches_at ON recent_launches(opened_at DESC, id DESC)"
+            )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS audit_log (
@@ -572,6 +602,7 @@ class VaultStore:
             "tier": row["tier"],
             "browser": row["browser"],
             "proxy_url": row["proxy_url"],
+            "proxy_profile_id": str(row["proxy_profile_id"] or "") if "proxy_profile_id" in row.keys() else "",
             "app_url": row["app_url"],
             "color": row["color"],
             "notes": row["notes"],
@@ -590,6 +621,12 @@ class VaultStore:
             "has_backup_codes": bool(row["backup_codes_enc"]),
             "has_extra_keys": bool(row["extra_keys_enc"]),
             "last_launched_at": row["last_launched_at"] or 0,
+            "last_opened_at": (
+                float(row["last_opened_at"] or 0)
+                if "last_opened_at" in row.keys() and float(row["last_opened_at"] or 0) > 0
+                else float(row["last_launched_at"] or 0)
+            ),
+            "open_count": int(row["open_count"] or 0) if "open_count" in row.keys() else 0,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "profile_dir": str(self.db_path.parent / "profiles" / row["id"]),
@@ -638,6 +675,7 @@ class VaultStore:
         tier = "hot" if data.get("tier") == "hot" else "cold"
         browser = "chrome" if data.get("browser") == "chrome" else "edge"
         proxy_url = validate_proxy_url(data.get("proxy_url"))
+        proxy_profile_id = str(data.get("proxy_profile_id") or "").strip()[:32]
         app_url = (data.get("app_url") or "https://mail.google.com").strip() or "https://mail.google.com"
         color = (data.get("color") or "#3b82f6").strip()
         notes = (data.get("notes") or "").strip()
@@ -654,13 +692,13 @@ class VaultStore:
             conn.execute(
                 """
                 INSERT INTO accounts (
-                    id, label, email, tier, browser, proxy_url, app_url, color, notes,
+                    id, label, email, tier, browser, proxy_url, proxy_profile_id, app_url, color, notes,
                     password_enc, totp_secret_enc, backup_codes_enc, extra_keys_enc,
-                    pinned, tags, quick_urls, last_launched_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    pinned, tags, quick_urls, last_launched_at, last_opened_at, open_count, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)
                 """,
                 (
-                    acc_id, label, email, tier, browser, proxy_url, app_url, color, notes,
+                    acc_id, label, email, tier, browser, proxy_url, proxy_profile_id, app_url, color, notes,
                     password_enc, totp_enc, backup_enc, extra_enc, pinned, tags_json, quick_urls_json, now, now,
                 ),
             )
@@ -694,6 +732,10 @@ class VaultStore:
                     proxy_url = validate_proxy_url(raw_incoming)
             else:
                 proxy_url = str(row["proxy_url"] or "").strip()
+            if "proxy_profile_id" in data:
+                proxy_profile_id = str(data.get("proxy_profile_id") or "").strip()[:32]
+            else:
+                proxy_profile_id = str(row["proxy_profile_id"] or "") if "proxy_profile_id" in row.keys() else ""
             app_url = (data.get("app_url") if "app_url" in data else row["app_url"]).strip() or "https://mail.google.com"
             color = (data.get("color") if "color" in data else row["color"]).strip()
             notes = (data.get("notes") if "notes" in data else row["notes"]).strip()
@@ -730,13 +772,13 @@ class VaultStore:
             conn.execute(
                 """
                 UPDATE accounts SET
-                    label=?, email=?, tier=?, browser=?, proxy_url=?, app_url=?, color=?, notes=?,
+                    label=?, email=?, tier=?, browser=?, proxy_url=?, proxy_profile_id=?, app_url=?, color=?, notes=?,
                     password_enc=?, totp_secret_enc=?, backup_codes_enc=?, extra_keys_enc=?,
                     pinned=?, tags=?, quick_urls=?, updated_at=?
                 WHERE id=?
                 """,
                 (
-                    label, email, tier, browser, proxy_url, app_url, color, notes,
+                    label, email, tier, browser, proxy_url, proxy_profile_id, app_url, color, notes,
                     password_enc, totp_enc, backup_enc, extra_enc, pinned, tags_json, quick_urls_json, time.time(), account_id,
                 ),
             )
@@ -1103,10 +1145,167 @@ class VaultStore:
             for r in rows
         }
 
-    def touch_launched(self, account_id: str) -> None:
+    # ── Global Proxy Profiles Pool (v2.6) ────────────────────────────────────
+
+    @staticmethod
+    def _proxy_profile_dict(row: sqlite3.Row, *, include_raw_url: bool = False) -> dict[str, Any]:
+        raw = str(row["proxy_url"] or "")
+        out: dict[str, Any] = {
+            "id": str(row["id"]),
+            "name": str(row["name"]),
+            "proxy_url_masked": redact_proxy_url(raw),
+            "has_auth": proxy_has_auth(raw),
+            "note": str(row["note"] or ""),
+            "created_at": float(row["created_at"] or 0.0),
+        }
+        if include_raw_url:
+            out["proxy_url"] = raw
+        return out
+
+    def list_proxy_profiles(self, *, include_raw_url: bool = False) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
-            conn.execute("UPDATE accounts SET last_launched_at = ? WHERE id = ?", (time.time(), account_id))
+            rows = conn.execute(
+                "SELECT id, name, proxy_url, note, created_at FROM proxy_profiles ORDER BY created_at ASC"
+            ).fetchall()
+        return [self._proxy_profile_dict(r, include_raw_url=include_raw_url) for r in rows]
+
+    def get_proxy_profile(self, profile_id: str, *, include_raw_url: bool = False) -> dict[str, Any] | None:
+        pid = str(profile_id or "").strip()
+        if not pid:
+            return None
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, name, proxy_url, note, created_at FROM proxy_profiles WHERE id = ?",
+                (pid,),
+            ).fetchone()
+        return self._proxy_profile_dict(row, include_raw_url=include_raw_url) if row else None
+
+    def save_proxy_profile(self, data: dict[str, Any]) -> dict[str, Any]:
+        name = str(data.get("name") or "").strip()
+        if not name or len(name) > 32:
+            raise ValueError("预设名称长度需在 1–32 个字符之间")
+        raw_url = str(data.get("proxy_url") or "").strip()
+        if not raw_url or raw_url.lower() == "direct":
+            raise ValueError("请提供有效的代理地址（如 http://127.0.0.1:7890 或 socks5://...）")
+        validated = validate_proxy_url(raw_url)
+        note = str(data.get("note") or "").strip()[:120]
+        raw_id = str(data.get("id") or "").strip()
+        now = time.time()
+
+        with self._lock, self._connect() as conn:
+            if raw_id:
+                existing = conn.execute("SELECT id, proxy_url FROM proxy_profiles WHERE id = ?", (raw_id,)).fetchone()
+                if existing:
+                    # Preserve credentials if client echoed back redacted URL unchanged
+                    if "***@" in raw_url and raw_url == redact_proxy_url(str(existing["proxy_url"] or "")):
+                        validated = str(existing["proxy_url"] or "")
+                    conn.execute(
+                        "UPDATE proxy_profiles SET name = ?, proxy_url = ?, note = ? WHERE id = ?",
+                        (name, validated, note, raw_id),
+                    )
+                    conn.commit()
+                    return self.get_proxy_profile(raw_id)  # type: ignore[return-value]
+            pid = raw_id if (raw_id and raw_id.isalnum() and len(raw_id) <= 24) else f"pp{uuid.uuid4().hex[:10]}"
+            conn.execute(
+                "INSERT INTO proxy_profiles (id, name, proxy_url, note, created_at) VALUES (?, ?, ?, ?, ?)",
+                (pid, name, validated, note, now),
+            )
             conn.commit()
+        return self.get_proxy_profile(pid)  # type: ignore[return-value]
+
+    def delete_proxy_profile(self, profile_id: str) -> bool:
+        pid = str(profile_id or "").strip()
+        if not pid:
+            return False
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM proxy_profiles WHERE id = ?", (pid,))
+            conn.execute("UPDATE accounts SET proxy_profile_id = '' WHERE proxy_profile_id = ?", (pid,))
+            conn.commit()
+            return int(cur.rowcount or 0) > 0
+
+    # ── Recent Launches & Usage Tracking (v2.6) ──────────────────────────────
+
+    def touch_launched(self, account_id: str, mode: str = "normal") -> None:
+        now = time.time()
+        clean_mode = str(mode or "normal").strip()[:24] or "normal"
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE accounts
+                SET last_launched_at = ?, last_opened_at = ?, open_count = COALESCE(open_count, 0) + 1
+                WHERE id = ?
+                """,
+                (now, now, account_id),
+            )
+            conn.execute(
+                "INSERT INTO recent_launches (account_id, opened_at, mode) VALUES (?, ?, ?)",
+                (account_id, now, clean_mode),
+            )
+            conn.execute(
+                """
+                DELETE FROM recent_launches
+                WHERE id NOT IN (SELECT id FROM recent_launches ORDER BY opened_at DESC, id DESC LIMIT 100)
+                """
+            )
+            conn.commit()
+
+    def get_recent_accounts(self, days: int = 2) -> dict[str, Any]:
+        """Return recently opened & frequently used isolated windows (zero URLs or secrets)."""
+        d = max(1, min(int(days or 2), 30))
+        now = time.time()
+        cutoff = now - d * 86400.0
+        # Previous calendar day window (local time)
+        lt = time.localtime(now)
+        today_start = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+        yesterday_start = today_start - 86400.0
+
+        accounts = self.list_accounts()
+        acc_map = {a["id"]: a for a in accounts}
+
+        def _brief(acc: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "id": acc["id"],
+                "label": acc["label"],
+                "email": acc["email"],
+                "browser": acc["browser"],
+                "color": acc["color"],
+                "pinned": acc["pinned"],
+                "tags": acc["tags"],
+                "last_opened_at": acc["last_opened_at"],
+                "open_count": acc["open_count"],
+            }
+
+        with self._lock, self._connect() as conn:
+            recent_rows = conn.execute(
+                "SELECT account_id, MAX(opened_at) AS last_at FROM recent_launches WHERE opened_at >= ? GROUP BY account_id ORDER BY last_at DESC LIMIT 8",
+                (cutoff,),
+            ).fetchall()
+            yest_rows = conn.execute(
+                "SELECT account_id, MAX(opened_at) AS last_at FROM recent_launches WHERE opened_at >= ? AND opened_at < ? GROUP BY account_id ORDER BY last_at DESC LIMIT 8",
+                (yesterday_start, today_start),
+            ).fetchall()
+
+        recent_list = [_brief(acc_map[r["account_id"]]) for r in recent_rows if r["account_id"] in acc_map]
+        if not recent_list:
+            # Fallback to any previously opened accounts
+            opened = [a for a in accounts if float(a.get("last_opened_at") or 0) > 0]
+            opened.sort(key=lambda a: -float(a.get("last_opened_at") or 0))
+            recent_list = [_brief(a) for a in opened[:8]]
+
+        yesterday_list = [_brief(acc_map[r["account_id"]]) for r in yest_rows if r["account_id"] in acc_map]
+        if not yesterday_list:
+            yesterday_list = list(recent_list)
+
+        top_candidates = [a for a in accounts if int(a.get("open_count") or 0) > 0]
+        top_candidates.sort(key=lambda a: (-int(a.get("open_count") or 0), -float(a.get("last_opened_at") or 0)))
+        top_used = [_brief(a) for a in top_candidates[:5]]
+
+        return {
+            "days": d,
+            "yesterday": yesterday_list,
+            "recent": recent_list,
+            "top_used": top_used,
+        }
 
     def delete_account(self, account_id: str) -> None:
         with self._lock, self._connect() as conn:

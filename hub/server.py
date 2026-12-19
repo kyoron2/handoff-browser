@@ -81,6 +81,39 @@ def _csv_safe_cell(val: Any) -> str:
     return text
 
 
+def _probe_proxy_tcp(raw_proxy: str, timeout: float = 3.0) -> dict[str, Any]:
+    """Measure TCP handshake reachability and latency without leaking credentials."""
+    safe_proxy = redact_proxy_url(raw_proxy)
+    p_url = urlparse(raw_proxy)
+    host = (p_url.hostname or "").strip()
+    scheme_low = (p_url.scheme or "").lower()
+    port_num = p_url.port or (1080 if scheme_low.startswith("socks") else 8080)
+    if not host or not (1 <= port_num <= 65535):
+        return {
+            "mode": "proxy",
+            "reachable": False,
+            "latency_ms": 0.0,
+            "proxy_display": safe_proxy,
+            "error": "代理地址格式无效",
+        }
+    t0 = time.perf_counter()
+    reachable = False
+    err_msg = ""
+    try:
+        with socket.create_connection((host, port_num), timeout=timeout):
+            reachable = True
+    except OSError as exc:
+        err_msg = redact_proxy_url(str(exc)) or "代理不可达"
+    latency_ms = round((time.perf_counter() - t0) * 1000.0, 1) if reachable else 0.0
+    return {
+        "mode": "proxy",
+        "reachable": reachable,
+        "latency_ms": latency_ms,
+        "proxy_display": safe_proxy,
+        "error": err_msg,
+    }
+
+
 def _send_attachment(
     handler: BaseHTTPRequestHandler,
     data: bytes,
@@ -635,6 +668,22 @@ def make_handler(
                     leases_map = store.get_active_ai_leases()
                     leases_list = list(leases_map.values())
                     self._send_json({"leases": leases_list, "total": len(leases_list)})
+                    return
+
+                if path == "/api/proxy-profiles":
+                    profiles = store.list_proxy_profiles()
+                    self._send_json({"ok": True, "profiles": profiles, "total": len(profiles)})
+                    return
+
+                if path == "/api/accounts/recent":
+                    qs = parse_qs(parsed.query)
+                    raw_days = (qs.get("days") or ["2"])[0]
+                    try:
+                        days_val = int(raw_days)
+                    except ValueError:
+                        days_val = 2
+                    recent_data = store.get_recent_accounts(days=days_val)
+                    self._send_json({"ok": True, **recent_data})
                     return
 
                 if path == "/api/audit-feed":
@@ -1297,6 +1346,49 @@ def make_handler(
                     self._send_json(res)
                     return
 
+                if path == "/api/proxy-profiles":
+                    prof = store.save_proxy_profile(body)
+                    self._send_json({"ok": True, "profile": prof})
+                    return
+
+                if path == "/api/accounts/launch-recent":
+                    raw_days = body.get("days", 2)
+                    try:
+                        days_val = max(1, min(30, int(raw_days)))
+                    except (TypeError, ValueError):
+                        days_val = 2
+                    raw_limit = body.get("limit", 8)
+                    try:
+                        lim = max(1, min(8, int(raw_limit)))
+                    except (TypeError, ValueError):
+                        lim = 8
+                    enable_cdp = bool(body.get("enable_cdp", False))
+                    recent_info = store.get_recent_accounts(days=days_val)
+                    candidates = recent_info.get("yesterday") or recent_info.get("recent") or []
+                    running_set = set(launcher.running_ids())
+                    launched: list[dict[str, Any]] = []
+                    already_running: list[dict[str, Any]] = []
+                    failed: list[dict[str, Any]] = []
+                    for item in candidates[:lim]:
+                        aid = item["id"]
+                        if aid in running_set:
+                            already_running.append({"id": aid, "label": item["label"]})
+                            continue
+                        try:
+                            res = launcher.launch(aid, mode="normal", enable_cdp=enable_cdp)
+                            launched.append({"id": aid, "label": item["label"], "reused": bool(res.get("reused"))})
+                        except Exception as exc:
+                            failed.append({"id": aid, "label": item["label"], "error": redact_proxy_url(str(exc))})
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "launched": launched,
+                            "already_running": already_running,
+                            "failed": failed,
+                        }
+                    )
+                    return
+
                 if path == "/api/accounts/batch":
                     raw_ids = body.get("account_ids")
                     if not isinstance(raw_ids, list):
@@ -1361,6 +1453,16 @@ def make_handler(
                     return
 
                 parts = path.strip("/").split("/")
+                if len(parts) == 4 and parts[0] == "api" and parts[1] == "proxy-profiles" and parts[3] == "test":
+                    pid = parts[2]
+                    prof = store.get_proxy_profile(pid, include_raw_url=True)
+                    if not prof:
+                        self._send_json({"error": "代理预设不存在"}, status=404)
+                        return
+                    probe = _probe_proxy_tcp(str(prof.get("proxy_url") or ""), timeout=3.0)
+                    self._send_json({"ok": True, "id": pid, "name": prof["name"], **probe})
+                    return
+
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "accounts":
                     acc_id, action = parts[2], parts[3]
 
@@ -1450,8 +1552,15 @@ def make_handler(
                         acc = store.get_account(acc_id)
                         if not acc:
                             raise KeyError("账号不存在")
-                        raw_proxy = str(acc.get("proxy_url") or "").strip()
+                        raw_proxy = ""
+                        prof_id = str(acc.get("proxy_profile_id") or "").strip()
+                        if prof_id:
+                            prof = store.get_proxy_profile(prof_id, include_raw_url=True)
+                            if prof:
+                                raw_proxy = str(prof.get("proxy_url") or "").strip()
                         if not raw_proxy:
+                            raw_proxy = str(acc.get("proxy_url") or "").strip()
+                        if not raw_proxy or raw_proxy.lower() == "direct":
                             self._send_json(
                                 {
                                     "ok": True,
@@ -1466,45 +1575,8 @@ def make_handler(
                             )
                             return
 
-                        safe_proxy = redact_proxy_url(raw_proxy)
-                        p_url = urlparse(raw_proxy)
-                        host = (p_url.hostname or "").strip()
-                        scheme_low = (p_url.scheme or "").lower()
-                        port_num = p_url.port or (1080 if scheme_low.startswith("socks") else 8080)
-                        if not host or not (1 <= port_num <= 65535):
-                            self._send_json(
-                                {
-                                    "ok": True,
-                                    "account_id": acc_id,
-                                    "mode": "proxy",
-                                    "reachable": False,
-                                    "latency_ms": 0.0,
-                                    "proxy_display": safe_proxy,
-                                    "error": "代理地址格式无效",
-                                }
-                            )
-                            return
-
-                        t0 = time.perf_counter()
-                        reachable = False
-                        err_msg = ""
-                        try:
-                            with socket.create_connection((host, port_num), timeout=3.0):
-                                reachable = True
-                        except OSError as exc:
-                            err_msg = redact_proxy_url(str(exc)) or "代理不可达"
-                        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1) if reachable else 0.0
-                        self._send_json(
-                            {
-                                "ok": True,
-                                "account_id": acc_id,
-                                "mode": "proxy",
-                                "reachable": reachable,
-                                "latency_ms": latency_ms,
-                                "proxy_display": safe_proxy,
-                                "error": err_msg,
-                            }
-                        )
+                        probe = _probe_proxy_tcp(raw_proxy, timeout=3.0)
+                        self._send_json({"ok": True, "account_id": acc_id, **probe})
                         return
 
                     if action == "stop":
@@ -1700,6 +1772,13 @@ def make_handler(
                 if parsed.path == "/api/audit-feed":
                     deleted = store.clear_audit_events()
                     self._send_json({"ok": True, "deleted": deleted})
+                    return
+                if len(parts) == 3 and parts[0] == "api" and parts[1] == "proxy-profiles":
+                    deleted = store.delete_proxy_profile(parts[2])
+                    if not deleted:
+                        self._send_json({"error": "代理预设不存在"}, status=404)
+                        return
+                    self._send_json({"ok": True, "deleted": True, "id": parts[2]})
                     return
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "accounts" and parts[3] == "ai-lease":
                     acc_id = parts[2]

@@ -13,6 +13,7 @@ export const CACHED_ACCOUNT_FIELDS = [
   'id', 'label', 'color', 'pinned', 'running', 'tags', 'browser',
   'has_totp', 'has_password', 'has_backup_codes', 'has_extra_keys',
   'playbooks_count', 'size_mb', 'quick_urls',
+  'proxy_profile_id', 'last_opened_at', 'open_count',
 ];
 export const CACHED_SETTING_FIELDS = ['flclash_host', 'flclash_port', 'default_browser'];
 
@@ -64,11 +65,12 @@ export const store = {
   accountsSortBy: (() => {
     try {
       const s = localStorage.getItem('handoff_accounts_sort');
-      return ['pinned', 'running', 'recent', 'name'].includes(s) ? s : 'pinned';
+      return ['pinned', 'running', 'recent', 'frequency', 'name'].includes(s) ? s : 'pinned';
     } catch {
       return 'pinned';
     }
   })(),
+  proxyProfiles: [],
   accountsViewMode: (() => {
     try {
       const v = localStorage.getItem('handoff_accounts_view');

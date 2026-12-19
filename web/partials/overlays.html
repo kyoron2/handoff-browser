@@ -231,6 +231,13 @@
               <button class="proxy-mode-btn" type="button" role="radio" aria-checked="false" data-proxy-mode="custom" data-i18n="drawer.proxy_mode_custom">独立代理 (HTTP / SOCKS5)</button>
             </div>
 
+            <label class="field" style="margin-top:10px">
+              <span class="field-label">快捷绑定代理预设 <span class="field-hint">（可选，优先于上方默认配置）</span></span>
+              <select class="input" id="accProxyProfileId">
+                <option value="">不绑定预设（按上方模式）</option>
+              </select>
+            </label>
+
             <div class="proxy-mode-hint" id="drawerProxyModeHint"></div>
 
             <div class="proxy-custom-wrap" id="accProxyCustomWrap" hidden>
