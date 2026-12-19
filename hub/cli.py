@@ -76,13 +76,19 @@ def _detect_brave_executable() -> str | None:
     return shutil.which("brave") or shutil.which("brave-browser")
 
 
-def _cmd_doctor(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
-    del launcher
+def collect_doctor_report(
+    store: VaultStore,
+    launcher: BrowserLauncher | None = None,
+    *,
+    port: int = 0,
+    probe_port: bool = True,
+) -> dict[str, Any]:
+    """Build a strictly read-only, sanitized environment diagnostics report (shared by CLI & Web API)."""
     settings = store.get_settings()
     try:
-        port = int(getattr(args, "port", 0) or settings.get("port", 18420) or 18420)
+        resolved_port = int(port or settings.get("port", 18420) or 18420)
     except (TypeError, ValueError):
-        port = 18420
+        resolved_port = 18420
 
     detected = detect_browsers()
     edge_exe = detected.get("edge")
@@ -104,9 +110,19 @@ def _cmd_doctor(args: argparse.Namespace, store: VaultStore, launcher: BrowserLa
     accounts = store.list_accounts()
     proxy_profiles = store.list_proxy_profiles(include_raw_url=False)
     workspace_sets = store.list_workspace_sets()
-    port_listening = _probe_local_port(port)
 
-    report: dict[str, Any] = {
+    total_storage_mb = 0.0
+    if launcher is not None:
+        for acc in accounts:
+            try:
+                total_storage_mb += float(launcher.profile_size_mb(acc["id"]))
+            except Exception:
+                pass
+    total_storage_mb = round(total_storage_mb, 1)
+
+    port_listening = _probe_local_port(resolved_port) if probe_port else True
+
+    return {
         "ok": has_any_browser and data_dir.is_dir(),
         "version": __version__,
         "python": {
@@ -131,32 +147,48 @@ def _cmd_doctor(args: argparse.Namespace, store: VaultStore, launcher: BrowserLa
             "proxy_profiles_count": len(proxy_profiles),
             "workspace_sets_count": len(workspace_sets),
         },
+        "storage": {
+            "total_mb": total_storage_mb,
+        },
         "service": {
-            "port": port,
+            "port": resolved_port,
             "listening": port_listening,
-            "url": f"http://127.0.0.1:{port}/",
+            "url": f"http://127.0.0.1:{resolved_port}/",
         },
     }
+
+
+def _cmd_doctor(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
+    report = collect_doctor_report(
+        store,
+        launcher=launcher,
+        port=int(getattr(args, "port", 0) or 0),
+        probe_port=True,
+    )
 
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0
 
+    browsers = report["browsers"]
+    inv = report["inventory"]
+    svc = report["service"]
     print(f"Handoff Doctor (v{__version__})")
     print("-" * 48)
     print(f"[Python]         {report['python']['version']} ({platform.system()})")
     print(f"[Edge]           {browsers['edge'] or '未检测到'}")
     print(f"[Chrome]         {browsers['chrome'] or '未检测到'}")
     print(f"[Brave]          {browsers['brave'] or '未检测到'}")
-    print(f"[Playwright MCP] {'可用' if playwright_mcp_ready else '未检测到 Node/npx（MCP 网页操控需要 Node.js）'}")
-    print(f"[数据目录]       {data_dir} ({'正常' if store.db_path.is_file() else '待初始化'})")
+    print(f"[Playwright MCP] {'可用' if report['playwright_mcp']['available'] else '未检测到 Node/npx（MCP 网页操控需要 Node.js）'}")
+    print(f"[数据目录]       {report['data_dir']['path']} ({'正常' if report['data_dir']['vault_db_exists'] else '待初始化'})")
     print(
-        f"[本地资产]       {len(accounts)} 个独立窗口 · "
-        f"{len(proxy_profiles)} 个代理预设 · {len(workspace_sets)} 个情景组"
+        f"[本地资产]       {inv['accounts_count']} 个独立窗口 · "
+        f"{inv['proxy_profiles_count']} 个代理预设 · {inv['workspace_sets_count']} 个情景组 · "
+        f"存储 {report['storage']['total_mb']} MB"
     )
     print(
-        f"[桌面服务端口]   127.0.0.1:{port} "
-        f"({'运行中' if port_listening else '未监听（可运行 handoff ui 启动）'})"
+        f"[桌面服务端口]   127.0.0.1:{svc['port']} "
+        f"({'运行中' if svc['listening'] else '未监听（可运行 handoff ui 启动）'})"
     )
     return 0
 

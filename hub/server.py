@@ -670,6 +670,19 @@ def make_handler(
                     self._send_json({"leases": leases_list, "total": len(leases_list)})
                     return
 
+                if path == "/api/doctor":
+                    from hub.cli import collect_doctor_report
+
+                    srv_port = int(getattr(self.server, "server_port", 0) or 0)
+                    report = collect_doctor_report(
+                        store,
+                        launcher=launcher,
+                        port=srv_port,
+                        probe_port=False,
+                    )
+                    self._send_json(report)
+                    return
+
                 if path == "/api/workspace-sets":
                     sets = store.list_workspace_sets()
                     self._send_json({"ok": True, "sets": sets, "total": len(sets)})

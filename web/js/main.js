@@ -142,6 +142,8 @@ import {
   deleteProxyProfile,
   exportRedactedInventory,
   importRedactedInventoryFile,
+  runDoctorCheck,
+  copyDoctorSummary,
 } from './views/settings.js';
 import {
   refreshDrawerDynamicMeta,
@@ -339,6 +341,7 @@ function switchView(name) {
   }
   if (name === 'settings') {
     loadProxyProfiles();
+    runDoctorCheck();
   }
 }
 
@@ -618,6 +621,8 @@ function bindEvents() {
   if ($('wsCloseBtn')) $('wsCloseBtn').addEventListener('click', closeWorkspaceSetModal);
   if ($('wsCancelBtn')) $('wsCancelBtn').addEventListener('click', closeWorkspaceSetModal);
   if ($('wsSaveBtn')) $('wsSaveBtn').addEventListener('click', (e) => saveWorkspaceSet(e.currentTarget));
+  if ($('doctorRefreshBtn')) $('doctorRefreshBtn').addEventListener('click', (e) => runDoctorCheck(e.currentTarget));
+  if ($('doctorCopyBtn')) $('doctorCopyBtn').addEventListener('click', copyDoctorSummary);
 
   const tagManagerModal = $('tagManagerModal');
   if (tagManagerModal) {

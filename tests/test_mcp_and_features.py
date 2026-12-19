@@ -3743,6 +3743,57 @@ class TestV214DoctorCLI(unittest.TestCase):
                 cli_mod.VaultStore = orig_vault_cls  # type: ignore[assignment]
                 del store_mod
 
+    def test_v215_api_doctor_endpoint(self) -> None:
+        """GET /api/doctor returns sanitized diagnostics including browsers, MCP readiness, inventory & storage."""
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.launcher import BrowserLauncher
+        from hub.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            acc = store.create_account(
+                {
+                    "label": "DocApiWin",
+                    "email": "docapi@example.com",
+                    "password": "NeverLeakDocPassword!999",
+                }
+            )
+            store.save_proxy_profile({"name": "Tokyo", "proxy_url": "http://u:TokyoSecret!777@127.0.0.1:7890"})
+            store.save_workspace_set({"name": "日常组", "account_ids": [acc["id"]]})
+
+            launcher = BrowserLauncher(store)
+            launcher.running_ids = lambda: []  # type: ignore[method-assign]
+            handler_cls = make_handler(store, launcher, api_token="v215-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/doctor",
+                    headers={"X-Handoff-Token": "v215-tok"},
+                    method="GET",
+                )
+                with opener.open(req, timeout=5) as resp:
+                    raw = resp.read().decode("utf-8")
+                data = json.loads(raw)
+                self.assertIn("browsers", data)
+                self.assertIn("playwright_mcp", data)
+                self.assertIn("storage", data)
+                self.assertEqual(data["inventory"]["accounts_count"], 1)
+                self.assertEqual(data["inventory"]["proxy_profiles_count"], 1)
+                self.assertEqual(data["inventory"]["workspace_sets_count"], 1)
+                self.assertEqual(data["service"]["port"], port)
+                self.assertTrue(data["service"]["listening"])
+                # Zero credentials in doctor output
+                self.assertNotIn("NeverLeakDocPassword!999", raw)
+                self.assertNotIn("TokyoSecret!777", raw)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

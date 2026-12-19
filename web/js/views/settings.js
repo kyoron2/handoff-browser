@@ -654,3 +654,119 @@ export async function importRedactedInventoryFile(file) {
     toast(`导入脱敏模板失败：${e.message}`, 'error');
   }
 }
+
+/* ==========================================================================
+   Environment Doctor Card (v2.15)
+   ========================================================================== */
+
+let latestDoctorData = null;
+
+function formatDoctorPlainSummary(d) {
+  if (!d) return '';
+  const browsers = d.browsers || {};
+  const bList = ['edge', 'chrome', 'brave']
+    .map((k) => {
+      const info = browsers[k];
+      const ok = typeof info === 'boolean' ? info : Boolean(info && (info.available || info.found || info.path));
+      return `${k}: ${ok ? 'ready' : 'not found'}`;
+    })
+    .join(', ');
+  const mcp = d.mcp || d.mcp_runtime || {};
+  const mcpState = mcp.ready || mcp.playwright_ready || mcp.mode === 'ready' ? 'ready' : (mcp.mode || 'needs check');
+  const counts = d.counts || {};
+  const accCount = counts.accounts ?? d.accounts_count ?? (store.state.accounts || []).length;
+  const ppCount = counts.proxy_profiles ?? d.proxy_profiles_count ?? (store.proxyProfiles || []).length;
+  const wsCount = counts.workspace_sets ?? d.workspace_sets_count ?? (store.workspaceSets || []).length;
+
+  return [
+    'Handoff Environment Diagnostics (Redacted)',
+    `- Version: ${d.version || d.app_version || 'unknown'}`,
+    `- OS / Python: ${d.os || d.platform || 'unknown'} / ${d.python_version || 'unknown'}`,
+    `- Browsers: ${bList}`,
+    `- Playwright MCP: ${mcpState}${mcp.node_version ? ` (Node ${mcp.node_version})` : ''}`,
+    `- Assets: ${accCount} isolated windows, ${ppCount} proxy profiles, ${wsCount} workspace sets`,
+  ].join('\n');
+}
+
+export function renderDoctorCard(data) {
+  const grid = $('doctorResultGrid');
+  if (!grid) return;
+  if (!data) {
+    grid.innerHTML = '<div class="pp-empty">暂未获取到诊断数据，请点击「重新体检」。</div>';
+    return;
+  }
+
+  const browsers = data.browsers || {};
+  const browserPills = [
+    { key: 'edge', label: 'Edge' },
+    { key: 'chrome', label: 'Chrome' },
+    { key: 'brave', label: 'Brave' },
+  ]
+    .map(({ key, label }) => {
+      const info = browsers[key];
+      const ok = typeof info === 'boolean' ? info : Boolean(info && (info.available || info.found || info.path));
+      return `<span class="doctor-pill"><span class="status-dot ${ok ? 'online' : ''}"></span>${esc(label)}</span>`;
+    })
+    .join('');
+
+  const mcp = data.mcp || data.mcp_runtime || {};
+  const mcpReady = Boolean(mcp.ready || mcp.playwright_ready || mcp.mode === 'ready');
+  const mcpLabel = mcpReady
+    ? `已就绪${mcp.node_version ? ` (${mcp.node_version})` : ''}`
+    : (mcp.message || mcp.mode || '需预热或检查 Node.js');
+
+  const counts = data.counts || {};
+  const accCount = counts.accounts ?? data.accounts_count ?? (store.state.accounts || []).length;
+  const ppCount = counts.proxy_profiles ?? data.proxy_profiles_count ?? (store.proxyProfiles || []).length;
+  const wsCount = counts.workspace_sets ?? data.workspace_sets_count ?? (store.workspaceSets || []).length;
+
+  grid.innerHTML = `
+    <div class="doctor-tile">
+      <div class="doctor-tile-label">本机浏览器内核</div>
+      <div class="doctor-pills-row">${browserPills}</div>
+    </div>
+    <div class="doctor-tile">
+      <div class="doctor-tile-label">Playwright MCP 运行环境</div>
+      <div class="doctor-tile-val">
+        <span class="status-dot ${mcpReady ? 'online' : 'warn'}"></span>
+        <span>${esc(mcpLabel)}</span>
+      </div>
+    </div>
+    <div class="doctor-tile">
+      <div class="doctor-tile-label">本地资产统计</div>
+      <div class="doctor-tile-val">
+        <span><strong>${accCount}</strong> 独立窗口 · <strong>${ppCount}</strong> 代理预设 · <strong>${wsCount}</strong> 情景组</span>
+      </div>
+    </div>`;
+}
+
+export async function runDoctorCheck(btn = null) {
+  const run = async () => {
+    try {
+      const res = await api('/api/doctor');
+      latestDoctorData = res;
+      renderDoctorCard(res);
+      if (btn) toast('环境体检完成', 'success');
+    } catch (e) {
+      renderDoctorCard(null);
+      if (btn) toast(`环境体检失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '体检中...', run);
+  return run();
+}
+
+export function copyDoctorSummary() {
+  if (!latestDoctorData) {
+    toast('请先点击「重新体检」获取诊断数据', 'info');
+    return;
+  }
+  const text = formatDoctorPlainSummary(latestDoctorData);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => toast('已复制脱敏诊断摘要，可直接粘贴到 GitHub Issue', 'success'))
+      .catch(() => toast('复制失败，请检查剪贴板权限', 'error'));
+  } else {
+    toast('当前环境不支持直接写入剪贴板', 'info');
+  }
+}

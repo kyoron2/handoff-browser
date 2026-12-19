@@ -118,6 +118,22 @@
         <a class="btn btn-sm btn-ghost" id="updateReleaseLink" href="https://github.com/kyoron2/handoff-browser/releases" target="_blank" rel="noopener noreferrer" style="display:none" data-i18n="settings.update_release_link">查看更新日志</a>
       </div>
     </div>
+
+    <div class="panel-card" id="doctorPanelCard">
+      <div class="panel-head">
+        <div>
+          <h3>环境自检（Doctor）</h3>
+          <p>只读检查本机浏览器内核、Playwright MCP 运行环境与独立窗口资产计数，方便快速排查问题。</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-shrink:0">
+          <button class="btn btn-sm" id="doctorRefreshBtn" type="button">重新体检</button>
+          <button class="btn btn-sm btn-ghost" id="doctorCopyBtn" type="button">复制诊断摘要</button>
+        </div>
+      </div>
+      <div id="doctorResultGrid" class="doctor-grid">
+        <div class="pp-empty">点击「重新体检」或切换到设置页自动加载本机诊断信息。</div>
+      </div>
+    </div>
   </div>
 
   <!-- Pane: Network & Proxy (generic proxy first, FlClash / Mihomo as advanced preset) -->
