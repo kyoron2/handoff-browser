@@ -39,7 +39,24 @@ function buildItems(rawQuery) {
     }
   }
 
-  // 2. Tag bundles
+  // 2. Workspace Sets (情景组)
+  const workspaceSets = Array.isArray(store.workspaceSets) ? store.workspaceSets : [];
+  for (const ws of workspaceSets) {
+    const wsName = ws.name || ws.id;
+    const count = Array.isArray(ws.account_ids) ? ws.account_ids.length : 0;
+    const hay = `${wsName} 情景组 workspace set 一键全开 齐开`.toLowerCase();
+    if (!q || hay.includes(q)) {
+      items.push({
+        group: '情景组',
+        title: `一键全开情景组：${wsName}`,
+        subtitle: `批量启动该情景组包含的 ${count} 个独立窗口`,
+        badge: `${count} 个`,
+        run: () => paletteHandlers && paletteHandlers.launchWorkspaceSet && paletteHandlers.launchWorkspaceSet(ws.id),
+      });
+    }
+  }
+
+  // 3. Tag bundles
   const tagMap = new Map();
   for (const a of accounts) {
     for (const tg of (Array.isArray(a.tags) ? a.tags : [])) {

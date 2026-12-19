@@ -443,6 +443,7 @@ function bindEvents() {
   // Register Ctrl/Cmd+K Palette handlers
   registerPaletteHandlers({
     launchAccount: (id) => launchAccount(id, 'normal'),
+    launchWorkspaceSet: (id) => launchWorkspaceSet(id),
     launchBundle: (tag) => runBundleAction('launch', tag),
     openCockpit: openCockpitDrawer,
     openPlaybooks: openPlaybooksDrawer,

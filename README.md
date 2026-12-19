@@ -49,9 +49,9 @@ Clean, calm local desktop UI (light & dark themes) built for managing isolated b
 | :---: | :---: |
 | ![Isolated Windows Light](docs/screenshots/hf_v213_01_clean_cards_alt1.png) | ![Isolated Windows Dark](docs/screenshots/hf_v29_02_dark_aligned.png) |
 
-| AI Cockpit, Live Audit Feed & Global Pause | Tag Manager & Batch Governance (Dark) |
+| AI Cockpit, Time-Range Audit & Global Pause (Dark) | Tag Manager & Batch Governance (Dark) |
 | :---: | :---: |
-| ![AI Cockpit Global Pause](docs/screenshots/hf_v28_03_cockpit_global_pause.png) | ![Tag Manager Dark](docs/screenshots/hf_v213_02_manage_tags_dark.png) |
+| ![AI Cockpit Dark v2.18](docs/screenshots/hf_v218_02_cockpit_dark_v218.png) | ![Tag Manager Dark](docs/screenshots/hf_v213_02_manage_tags_dark.png) |
 
 ---
 
