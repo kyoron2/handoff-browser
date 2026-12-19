@@ -1823,6 +1823,17 @@ def make_handler(
                         self._send_json(res)
                         return
 
+                    if action == "duplicate":
+                        if not store.get_account(acc_id):
+                            self._send_json({"error": "账号不存在"}, status=404)
+                            return
+                        duplicated = store.duplicate_account(acc_id)
+                        store.maybe_auto_sync_push()
+                        if on_accounts_changed:
+                            on_accounts_changed()
+                        self._send_json({"ok": True, "account": sanitize_account_proxy_fields(duplicated)})
+                        return
+
                     if action == "test-proxy":
                         acc = store.get_account(acc_id)
                         if not acc:

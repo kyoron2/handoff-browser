@@ -717,6 +717,48 @@ class VaultStore:
         (self.db_path.parent / "profiles" / acc_id).mkdir(parents=True, exist_ok=True)
         return self.get_account(acc_id)  # type: ignore[return-value]
 
+    def duplicate_account(self, account_id: str) -> dict[str, Any]:
+        """Clone ONLY non-sensitive metadata into a fresh isolated window.
+
+        NEVER copies email, password, TOTP secret, backup/extra keys, cookies,
+        or any files from the source browser profile directory.
+        """
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            if not row:
+                raise KeyError("账号不存在")
+            cols = set(row.keys())
+            base_label = str(row["label"] or "").strip() or "未命名窗口"
+            clone_payload: dict[str, Any] = {
+                "label": f"{base_label} (副本)",
+                "email": "",
+                "tier": "hot" if row["tier"] == "hot" else "cold",
+                "browser": "chrome" if row["browser"] == "chrome" else "edge",
+                "proxy_url": str(row["proxy_url"] or "").strip(),
+                "proxy_profile_id": str(row["proxy_profile_id"] or "").strip() if "proxy_profile_id" in cols else "",
+                "app_url": str(row["app_url"] or "https://mail.google.com").strip() or "https://mail.google.com",
+                "color": str(row["color"] or "#3b82f6").strip(),
+                "notes": str(row["notes"] or "").strip(),
+                "pinned": False,
+                "tags": _parse_tags_json(row["tags"]) if "tags" in cols else [],
+                "quick_urls": _parse_quick_urls_json(row["quick_urls"]) if "quick_urls" in cols else [],
+                "password": "",
+                "totp_secret": "",
+                "backup_codes": "",
+                "extra_keys": "",
+            }
+            ai_readonly = bool(row["ai_readonly"]) if "ai_readonly" in cols else False
+            ai_allowed_domains = str(row["ai_allowed_domains"] or "") if "ai_allowed_domains" in cols else ""
+
+        created = self.create_account(clone_payload)
+        if ai_readonly or ai_allowed_domains:
+            created = self.set_ai_guard(
+                created["id"],
+                ai_readonly=ai_readonly,
+                ai_allowed_domains=ai_allowed_domains,
+            )
+        return created
+
     def update_account(self, account_id: str, data: dict[str, Any]) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
             row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()

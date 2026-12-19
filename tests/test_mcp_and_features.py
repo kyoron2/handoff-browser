@@ -3922,5 +3922,111 @@ class TestV216AuditSinceHours(unittest.TestCase):
                 srv.server_close()
 
 
+class TestV220DuplicateAccount(unittest.TestCase):
+    def test_v220_duplicate_clones_only_non_sensitive_metadata_never_secrets_or_profile(self) -> None:
+        """POST /api/accounts/{id}/duplicate clones metadata only, never password/TOTP/cookies/profile files."""
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.launcher import BrowserLauncher
+        from hub.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            prof = store.save_proxy_profile({"name": "SG-Node", "proxy_url": "socks5://127.0.0.1:1080"})
+            src = store.create_account(
+                {
+                    "label": "ProdGitHub",
+                    "email": "prod@example.com",
+                    "browser": "chrome",
+                    "color": "#10b981",
+                    "tags": ["工作", "AI"],
+                    "proxy_url": "http://u:SecretProxy!777@127.0.0.1:7890",
+                    "proxy_profile_id": prof["id"],
+                    "quick_urls": [{"label": "PRs", "url": "https://github.com/pulls"}],
+                    "notes": "主开发窗口",
+                    "pinned": True,
+                    "password": "SuperSecretPwd!999",
+                    "totp_secret": "JBSWY3DPEHPK3PXP",
+                    "backup_codes": "1111-2222",
+                    "extra_keys": "sk-secret-key",
+                }
+            )
+            store.set_ai_guard(src["id"], ai_readonly=True, ai_allowed_domains="github.com, docs.python.org")
+
+            # Seed fake browser session files in source profile directory
+            src_default = Path(tmp) / "profiles" / src["id"] / "Default"
+            src_default.mkdir(parents=True, exist_ok=True)
+            (src_default / "Cookies").write_bytes(b"fake-cookie-db")
+            (src_default / "Login Data").write_bytes(b"fake-login-db")
+
+            launcher = BrowserLauncher(store)
+            launcher.running_ids = lambda: []  # type: ignore[method-assign]
+            handler_cls = make_handler(store, launcher, api_token="v220-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/accounts/{src['id']}/duplicate",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", "X-Handoff-Token": "v220-tok"},
+                    method="POST",
+                )
+                with opener.open(req, timeout=5) as resp:
+                    raw = resp.read().decode("utf-8")
+                body = json.loads(raw)
+                self.assertTrue(body["ok"])
+                dup = body["account"]
+                self.assertNotEqual(dup["id"], src["id"])
+                self.assertEqual(dup["label"], "ProdGitHub (副本)")
+                self.assertEqual(dup["email"], "")
+                self.assertEqual(dup["browser"], "chrome")
+                self.assertEqual(dup["color"], "#10b981")
+                self.assertEqual(dup["tags"], ["工作", "AI"])
+                self.assertEqual(dup["proxy_profile_id"], prof["id"])
+                self.assertTrue(dup["ai_readonly"])
+                self.assertEqual(dup["ai_allowed_domains_list"], ["github.com", "docs.python.org"])
+                self.assertEqual(dup["quick_urls"], [{"label": "PRs", "url": "https://github.com/pulls"}])
+                self.assertEqual(dup["notes"], "主开发窗口")
+                self.assertFalse(dup["pinned"])
+                self.assertFalse(dup["has_password"])
+                self.assertFalse(dup["has_totp"])
+
+                # Response must never leak raw secrets
+                self.assertNotIn("SuperSecretPwd!999", raw)
+                self.assertNotIn("JBSWY3DPEHPK3PXP", raw)
+                self.assertNotIn("SecretProxy!777", raw)
+
+                # Vault secrets of duplicate must be completely empty
+                dup_secrets = store.get_account_secrets(dup["id"])
+                self.assertEqual(dup_secrets["email"], "")
+                self.assertEqual(dup_secrets["password"], "")
+                self.assertEqual(dup_secrets["totp_secret"], "")
+                self.assertEqual(dup_secrets["backup_codes"], "")
+                self.assertEqual(dup_secrets["extra_keys"], "")
+
+                # Browser profile directory must be clean & empty (zero cookies/Login Data copied)
+                dup_profile = Path(tmp) / "profiles" / dup["id"]
+                self.assertTrue(dup_profile.is_dir())
+                self.assertEqual(list(dup_profile.rglob("*")), [])
+
+                # Missing account returns 404
+                req_404 = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/accounts/nonexistent999/duplicate",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", "X-Handoff-Token": "v220-tok"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    opener.open(req_404, timeout=5)
+                self.assertEqual(ctx.exception.code, 404)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -31,6 +31,7 @@ import {
   reauthAccount,
   copyAccountSecret,
   createShortcut,
+  duplicateAccount,
   clearCache,
   clearAllIdleCaches,
   deleteAccount,
@@ -387,6 +388,16 @@ function bindEvents() {
   if (openShortcutsBtn) {
     openShortcutsBtn.addEventListener('click', () => toggleShortcutsModal(true));
   }
+  const scrollContainer = document.querySelector('.content-scroll');
+  const scrollTopBtn = $('scrollTopBtn');
+  if (scrollContainer && scrollTopBtn) {
+    scrollContainer.addEventListener('scroll', () => {
+      scrollTopBtn.classList.toggle('visible', scrollContainer.scrollTop > 360);
+    }, { passive: true });
+    scrollTopBtn.addEventListener('click', () => {
+      scrollContainer.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }
   const shortcutsCloseBtn = $('shortcutsCloseBtn');
   if (shortcutsCloseBtn) {
     shortcutsCloseBtn.addEventListener('click', () => toggleShortcutsModal(false));
@@ -408,16 +419,41 @@ function bindEvents() {
         toggleShortcutsModal(false);
         return;
       }
+      const tmM = $('tagManagerModal');
+      if (tmM && tmM.classList.contains('open')) {
+        e.preventDefault();
+        closeTagManagerModal();
+        return;
+      }
       const wsM = $('workspaceSetModal');
       if (wsM && wsM.classList.contains('open')) {
         e.preventDefault();
         closeWorkspaceSetModal();
         return;
       }
-      const tmM = $('tagManagerModal');
-      if (tmM && tmM.classList.contains('open')) {
+      const dgM = $('domainGuardModal');
+      if (dgM && dgM.classList.contains('open')) {
         e.preventDefault();
-        closeTagManagerModal();
+        closeDomainGuardModal();
+        return;
+      }
+      if (store.openGuardAccId || store.openMenuAccId) {
+        e.preventDefault();
+        store.openGuardAccId = null;
+        store.openMenuAccId = null;
+        renderAccounts();
+        return;
+      }
+      const cpD = $('cockpitDrawer');
+      if (cpD && cpD.classList.contains('open')) {
+        e.preventDefault();
+        closeCockpitDrawer();
+        return;
+      }
+      const pbD = $('playbooksDrawer');
+      if (pbD && pbD.classList.contains('open')) {
+        e.preventDefault();
+        closePlaybooksDrawer();
         return;
       }
     }
@@ -901,6 +937,7 @@ function bindEvents() {
     }
     if (action === 'copy-email') return copyPlainText(btn.dataset.email, t('toast.copied_email'));
     if (action === 'shortcut') return createShortcut(id);
+    if (action === 'duplicate-account') return duplicateAccount(id);
     if (action === 'clear-cache') return clearCache(id);
     if (action === 'delete') return deleteAccount(id, btn.dataset.label || '');
     if (action === 'open-edit') {

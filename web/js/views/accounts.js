@@ -554,6 +554,10 @@ export function renderAccounts() {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
           <span>${esc(t('card.menu_cdp'))}</span>
         </button>
+        <button class="menu-item" type="button" data-action="duplicate-account" data-id="${esc(a.id)}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          <span>复制为新独立窗口</span>
+        </button>
         <button class="menu-item" type="button" data-action="clear-cache" data-id="${esc(a.id)}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="m19 6-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>
           <span>清理缓存（不掉登录）</span>
@@ -972,6 +976,16 @@ export async function createShortcut(id) {
     toast(t('toast.shortcut_ok', { path: res.path }), 'success');
   } catch (e) {
     toast(e.message, 'error');
+  }
+}
+
+export async function duplicateAccount(id) {
+  try {
+    await api(`/api/accounts/${id}/duplicate`, { method: 'POST', body: JSON.stringify({}) });
+    toast('已复制独立窗口配置（不含密码与登录态），可按需修改名称后登录', 'success');
+    refreshState();
+  } catch (e) {
+    toast(`复制独立窗口失败：${e.message}`, 'error');
   }
 }
 
