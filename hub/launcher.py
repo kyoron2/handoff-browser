@@ -929,8 +929,19 @@ class BrowserLauncher:
 
         if mode == "reauth":
             args.append("--new-window")
-            email_q = quote(account["email"], safe="")
-            url = f"https://accounts.google.com/ServiceLogin?Email={email_q}&continue=https%3A%2F%2Fmyaccount.google.com%2F"
+            explicit_url = (target_url or "").strip()
+            acc_app_url = (account.get("app_url") or "").strip()
+            if explicit_url:
+                url = validate_browser_url(explicit_url)
+            elif acc_app_url:
+                url = validate_browser_url(acc_app_url)
+            else:
+                email_val = (account.get("email") or "").strip()
+                if email_val.lower().endswith(("@gmail.com", "@googlemail.com")):
+                    email_q = quote(email_val, safe="")
+                    url = f"https://accounts.google.com/ServiceLogin?Email={email_q}&continue=https%3A%2F%2Fmyaccount.google.com%2F"
+                else:
+                    url = "about:blank"
             # "--" ends Chromium switch parsing so the URL can never be interpreted as a flag.
             args.extend(["--", url])
         elif mode == "app":

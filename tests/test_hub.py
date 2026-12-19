@@ -1372,6 +1372,53 @@ def test_proxy_connectivity_and_api_endpoint() -> None:
         target_srv.shutdown()
 
 
+def test_reauth_prefers_account_app_url() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        store = VaultStore(db_path=Path(tmp) / "vault.db")
+        launcher = BrowserLauncher(store)
+        orig_detect = launcher_mod.detect_browsers
+        launcher_mod.detect_browsers = lambda: {"edge": r"C:\fake\msedge.exe", "chrome": r"C:\fake\chrome.exe"}
+        try:
+            # 1. Account with custom app_url -> reauth opens app_url (not Google ServiceLogin)
+            acc_gh = {
+                "id": "reauth-gh",
+                "email": "dev@example.com",
+                "browser": "edge",
+                "proxy_url": "",
+                "app_url": "https://github.com/login",
+            }
+            args_gh = launcher._build_args(acc_gh, mode="reauth")
+            assert args_gh[-2:] == ["--", "https://github.com/login"], args_gh
+
+            # 2. Explicit target_url overrides app_url
+            args_override = launcher._build_args(acc_gh, mode="reauth", target_url="https://x.com/i/flow/login")
+            assert args_override[-2:] == ["--", "https://x.com/i/flow/login"], args_override
+
+            # 3. Empty app_url + Gmail -> falls back to Google ServiceLogin
+            acc_gmail = {
+                "id": "reauth-gmail",
+                "email": "alice@gmail.com",
+                "browser": "edge",
+                "proxy_url": "",
+                "app_url": "",
+            }
+            args_gmail = launcher._build_args(acc_gmail, mode="reauth")
+            assert args_gmail[-1].startswith("https://accounts.google.com/ServiceLogin?Email=alice%40gmail.com"), args_gmail
+
+            # 4. Empty app_url + non-Gmail -> falls back to about:blank
+            acc_other = {
+                "id": "reauth-other",
+                "email": "bob@company.io",
+                "browser": "edge",
+                "proxy_url": "",
+                "app_url": "",
+            }
+            args_other = launcher._build_args(acc_other, mode="reauth")
+            assert args_other[-2:] == ["--", "about:blank"], args_other
+        finally:
+            launcher_mod.detect_browsers = orig_detect
+
+
 _ALL_TESTS = (
     test_dpapi_and_portable,
     test_totp,
@@ -1389,6 +1436,7 @@ _ALL_TESTS = (
     test_proxy_validation_and_chromium_normalization,
     test_proxy_crud_credential_preservation_and_http_redaction,
     test_proxy_connectivity_and_api_endpoint,
+    test_reauth_prefers_account_app_url,
 )
 
 
