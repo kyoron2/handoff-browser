@@ -40,6 +40,7 @@ import {
   runBatchHealthCheck,
   runBatchAccountsAction,
   saveInlineAccountNote,
+  testAccountProxyLatency,
   openDomainGuardModal,
   closeDomainGuardModal,
   saveDomainGuard,
@@ -553,6 +554,19 @@ function bindEvents() {
     const chip = e.target.closest('[data-filter]');
     if (!chip) return;
     store.activeFilter = chip.dataset.filter || 'all';
+    try {
+      localStorage.setItem('handoff_accounts_filter', store.activeFilter);
+    } catch {}
+    renderAccounts();
+  });
+  $('accountFilterBar').addEventListener('change', (e) => {
+    const sel = e.target.closest('[data-sort-select]');
+    if (!sel) return;
+    store.accountsSortBy = sel.value || 'pinned';
+    try {
+      localStorage.setItem('handoff_accounts_sort', store.accountsSortBy);
+    } catch {}
+    store.lastAccountsHtml = null;
     renderAccounts();
   });
 
@@ -654,6 +668,7 @@ function bindEvents() {
     if (action === 'edit-domains') return openDomainGuardModal(id);
     if (action === 'release-ai-lease') return releaseAiLease(id, btn);
     if (action === 'check-health') return checkAccountHealth(id, btn);
+    if (action === 'test-proxy-speed') return testAccountProxyLatency(id, btn);
     if (action === 'launch') return launchAccount(id, btn.dataset.mode || 'normal', btn);
     if (action === 'launch-url') return launchAccount(id, 'normal', btn, btn.dataset.url || '');
     if (action === 'reauth') return reauthAccount(id, btn);

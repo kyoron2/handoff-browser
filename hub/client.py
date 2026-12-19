@@ -249,6 +249,11 @@ class HandoffClient:
         leases = res.get("leases")
         return list(leases) if isinstance(leases, list) else []
 
+    def test_proxy(self, account: str) -> dict[str, Any]:
+        """Measure TCP reachability and handshake latency for an isolated window's configured proxy."""
+        acc = self._resolve_account(account)
+        return self._request("POST", f"/api/accounts/{acc['id']}/test-proxy", {})
+
     def release_ai_lease(self, account: str) -> dict[str, Any]:
         acc = self._resolve_account(account)
         return self._request("DELETE", f"/api/accounts/{acc['id']}/ai-lease")

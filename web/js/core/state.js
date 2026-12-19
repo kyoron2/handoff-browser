@@ -54,7 +54,21 @@ export const store = {
   flclashRulesLoaded: false,
 
   activeView: 'accounts',
-  activeFilter: 'all', // 'all' | 'running' | 'pinned' | 'tag:<name>'
+  activeFilter: (() => {
+    try {
+      return localStorage.getItem('handoff_accounts_filter') || 'all';
+    } catch {
+      return 'all';
+    }
+  })(), // 'all' | 'running' | 'pinned' | 'tag:<name>'
+  accountsSortBy: (() => {
+    try {
+      const s = localStorage.getItem('handoff_accounts_sort');
+      return ['pinned', 'running', 'recent', 'name'].includes(s) ? s : 'pinned';
+    } catch {
+      return 'pinned';
+    }
+  })(),
   accountsViewMode: (() => {
     try {
       const v = localStorage.getItem('handoff_accounts_view');

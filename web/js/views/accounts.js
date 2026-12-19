@@ -25,8 +25,9 @@ import {
 } from '../core/utils.js';
 import { closeDrawer } from '../components/drawer.js';
 
-// In-memory cache of latest zero-cookie login health check per account
+// In-memory cache of latest zero-cookie login health check & proxy speed test per account
 const loginHealthCache = new Map();
+const proxyLatencyCache = new Map();
 
 export function renderFilterBar(all) {
   const bar = $('accountFilterBar');
@@ -77,6 +78,14 @@ export function renderFilterBar(all) {
   }
 
   const viewMode = store.accountsViewMode === 'list' ? 'list' : 'card';
+  const sortBy = store.accountsSortBy || 'pinned';
+  const sortSelectHtml = `
+    <select class="input filter-sort-select" data-sort-select aria-label="排序方式" title="排序方式">
+      <option value="pinned" ${sortBy === 'pinned' ? 'selected' : ''}>置顶优先</option>
+      <option value="running" ${sortBy === 'running' ? 'selected' : ''}>运行中优先</option>
+      <option value="recent" ${sortBy === 'recent' ? 'selected' : ''}>最近使用</option>
+      <option value="name" ${sortBy === 'name' ? 'selected' : ''}>名称 A-Z</option>
+    </select>`;
   const runningActionHtml = runningCount > 0
     ? `<button type="button" class="btn btn-sm" data-bar-action="batch-health-check" title="零 Cookie 批量巡检所有运行中独立窗口的登录态">一键巡检运行中 (${runningCount})</button>`
     : '';
@@ -93,7 +102,7 @@ export function renderFilterBar(all) {
       </button>
     </div>`;
 
-  const html = `<div class="filter-chips-group">${chipsHtml}</div><div class="filter-right-group">${bundleActionsHtml}${runningActionHtml}${multiSelectBtnHtml}${viewSwitchHtml}</div>`;
+  const html = `<div class="filter-chips-group">${chipsHtml}</div><div class="filter-right-group">${bundleActionsHtml}${runningActionHtml}${sortSelectHtml}${multiSelectBtnHtml}${viewSwitchHtml}</div>`;
 
   if (html !== store.lastFilterBarHtml) {
     bar.innerHTML = html;
@@ -286,12 +295,29 @@ export function renderAccounts() {
   }
 
   const indexed = filtered.map((a, idx) => ({ a, idx }));
+  const sortMode = store.accountsSortBy || 'pinned';
   indexed.sort((x, y) => {
     const px = x.a.pinned ? 1 : 0;
     const py = y.a.pinned ? 1 : 0;
-    if (px !== py) return py - px;
     const rx = (x.a.running || x.a.cdp_port) ? 1 : 0;
     const ry = (y.a.running || y.a.cdp_port) ? 1 : 0;
+    if (sortMode === 'running') {
+      if (rx !== ry) return ry - rx;
+      if (px !== py) return py - px;
+      return x.idx - y.idx;
+    }
+    if (sortMode === 'name') {
+      return String(x.a.label || '').localeCompare(String(y.a.label || ''), 'zh-CN');
+    }
+    if (sortMode === 'recent') {
+      const tx = Number(x.a.last_used_at || x.a.updated_at || 0);
+      const ty = Number(y.a.last_used_at || y.a.updated_at || 0);
+      if (tx !== ty) return ty - tx;
+      if (rx !== ry) return ry - rx;
+      return x.idx - y.idx;
+    }
+    // default: pinned first
+    if (px !== py) return py - px;
     if (rx !== ry) return ry - rx;
     return x.idx - y.idx;
   });
@@ -492,6 +518,17 @@ export function renderAccounts() {
       </div>
     </div>`;
 
+  const renderProxySpeedInline = (a, proxyChip) => {
+    if (proxyChip.cls === 'is-direct') return '';
+    const cached = proxyLatencyCache.get(a.id);
+    const badgeHtml = cached
+      ? cached.reachable
+        ? `<span class="proxy-latency-badge is-ok" title="最近 TCP 握手延迟">${Math.round(Number(cached.latency_ms || 0))} ms</span>`
+        : `<span class="proxy-latency-badge is-fail" title="${esc(cached.error || '代理端口无法连通')}">代理不可达</span>`
+      : '';
+    return `${badgeHtml}<button class="meta-speed-btn" type="button" data-action="test-proxy-speed" data-id="${esc(a.id)}" title="测试当前独立窗口代理的 TCP 连通延迟">测速</button>`;
+  };
+
   const renderCard = (a) => {
     const initial = esc(initialOf(a.label, a.email, 'H'));
     const avatarColor = resolveAccountAvatarColor(a, avatarColorMap);
@@ -556,6 +593,7 @@ export function renderAccounts() {
           <span>${esc(browserLabel)}</span>
           <span class="meta-dot">·</span>
           <button class="meta-inline-link ${proxyChip.cls}" type="button" data-action="open-proxy-edit" data-id="${esc(a.id)}" title="${esc(proxyChip.title)}">${esc(proxyChip.label)}</button>
+          ${renderProxySpeedInline(a, proxyChip)}
           <span class="meta-dot">·</span>
           <span>${a.size_mb ?? 0} MB</span>
           ${a.playbooks_count > 0 ? `<span class="meta-dot">·</span><button class="meta-inline-link" type="button" data-action="open-playbooks" data-id="${esc(a.id)}" title="${esc(t('pb.card_badge_title'))}">${a.playbooks_count} 剧本</button>` : ''}
@@ -580,38 +618,40 @@ export function renderAccounts() {
           <button class="lease-release-btn" type="button" data-action="release-ai-lease" data-id="${esc(a.id)}">释放</button>
         </div>` : ''}
 
-        <div class="card-actions card-actions-v2">
-          ${a.running ? `
-            <div class="running-cta-group">
-              <span class="running-status-pill"><span class="running-pulse-dot"></span>运行中</span>
-              <div class="running-cta-btns">
-                <button class="btn btn-sm btn-card-focus-ghost" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">聚焦</button>
-                <button class="btn btn-sm btn-card-stop-ghost" type="button" data-action="stop" data-id="${esc(a.id)}" title="${esc(t('card.stop_title'))}">关闭</button>
+        <div class="card-footer-stack">
+          <div class="card-actions card-actions-v2">
+            ${a.running ? `
+              <div class="running-cta-group">
+                <span class="running-status-pill"><span class="running-pulse-dot"></span>运行中</span>
+                <div class="running-cta-btns">
+                  <button class="btn btn-sm btn-card-focus-ghost" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">聚焦</button>
+                  <button class="btn btn-sm btn-card-stop-ghost" type="button" data-action="stop" data-id="${esc(a.id)}" title="${esc(t('card.stop_title'))}">关闭</button>
+                </div>
               </div>
-            </div>
-          ` : `
-            <button class="btn btn-card-launch-clean" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
-              <span>打开窗口</span>
-            </button>
-          `}
+            ` : `
+              <button class="btn btn-card-launch-clean" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+                <span>打开窗口</span>
+              </button>
+            `}
+          </div>
+
+          ${quickUrls.length > 0 ? `
+          <div class="quick-launch-row">
+            ${quickUrls.map((q) => `
+              <button class="quick-launch-chip" type="button" data-action="launch-url" data-id="${esc(a.id)}" data-url="${esc(q.url)}" title="在独立窗口直达：${esc(q.url)}">
+                <span>${esc(q.label || q.url)}</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg>
+              </button>
+            `).join('')}
+          </div>` : ''}
+
+          ${a.cdp_port ? `
+          <button class="card-cdp-line" type="button" data-action="open-cdp" data-id="${esc(a.id)}" title="${esc(t('card.cdp_bar_title'))}">
+            <span>${esc(t('card.cdp_bar'))}</span>
+            <code>127.0.0.1:${esc(a.cdp_port)}</code>
+          </button>` : ''}
         </div>
-
-        ${quickUrls.length > 0 ? `
-        <div class="quick-launch-row">
-          ${quickUrls.map((q) => `
-            <button class="quick-launch-chip" type="button" data-action="launch-url" data-id="${esc(a.id)}" data-url="${esc(q.url)}" title="在独立窗口直达：${esc(q.url)}">
-              <span>${esc(q.label || q.url)}</span>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg>
-            </button>
-          `).join('')}
-        </div>` : ''}
-
-        ${a.cdp_port ? `
-        <button class="card-cdp-line" type="button" data-action="open-cdp" data-id="${esc(a.id)}" title="${esc(t('card.cdp_bar_title'))}">
-          <span>${esc(t('card.cdp_bar'))}</span>
-          <code>127.0.0.1:${esc(a.cdp_port)}</code>
-        </button>` : ''}
       </article>`;
   };
 
@@ -1119,4 +1159,32 @@ export async function saveInlineAccountNote(id, nextNote) {
     toast(`保存备注失败：${e.message}`, 'error');
     renderAccounts();
   }
+}
+
+export async function testAccountProxyLatency(id, btn = null) {
+  const run = async () => {
+    try {
+      const res = await api(`/api/accounts/${id}/test-proxy`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      proxyLatencyCache.set(id, res);
+      store.lastAccountsHtml = null;
+      renderAccounts();
+      if (res.mode === 'direct') {
+        toast(res.message || '当前为直连模式', 'info');
+      } else if (res.reachable) {
+        toast(`代理连通正常：${Math.round(Number(res.latency_ms || 0))} ms`, 'success');
+      } else {
+        toast(`代理不可达：${res.error || '连接超时或被拒绝'}`, 'error');
+      }
+    } catch (e) {
+      proxyLatencyCache.set(id, { reachable: false, error: e.message });
+      store.lastAccountsHtml = null;
+      renderAccounts();
+      toast(`代理测速失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '测速中', run);
+  return run();
 }

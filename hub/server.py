@@ -11,8 +11,10 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
+import time
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1442,6 +1444,67 @@ def make_handler(
                             raise KeyError("账号不存在")
                         res = launcher.check_login_health(acc_id)
                         self._send_json({"ok": True, "account_id": acc_id, **res})
+                        return
+
+                    if action == "test-proxy":
+                        acc = store.get_account(acc_id)
+                        if not acc:
+                            raise KeyError("账号不存在")
+                        raw_proxy = str(acc.get("proxy_url") or "").strip()
+                        if not raw_proxy:
+                            self._send_json(
+                                {
+                                    "ok": True,
+                                    "account_id": acc_id,
+                                    "mode": "direct",
+                                    "reachable": True,
+                                    "latency_ms": 0.0,
+                                    "proxy_display": "直连",
+                                    "error": "",
+                                    "message": "当前为直连模式",
+                                }
+                            )
+                            return
+
+                        safe_proxy = redact_proxy_url(raw_proxy)
+                        p_url = urlparse(raw_proxy)
+                        host = (p_url.hostname or "").strip()
+                        scheme_low = (p_url.scheme or "").lower()
+                        port_num = p_url.port or (1080 if scheme_low.startswith("socks") else 8080)
+                        if not host or not (1 <= port_num <= 65535):
+                            self._send_json(
+                                {
+                                    "ok": True,
+                                    "account_id": acc_id,
+                                    "mode": "proxy",
+                                    "reachable": False,
+                                    "latency_ms": 0.0,
+                                    "proxy_display": safe_proxy,
+                                    "error": "代理地址格式无效",
+                                }
+                            )
+                            return
+
+                        t0 = time.perf_counter()
+                        reachable = False
+                        err_msg = ""
+                        try:
+                            with socket.create_connection((host, port_num), timeout=3.0):
+                                reachable = True
+                        except OSError as exc:
+                            err_msg = redact_proxy_url(str(exc)) or "代理不可达"
+                        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1) if reachable else 0.0
+                        self._send_json(
+                            {
+                                "ok": True,
+                                "account_id": acc_id,
+                                "mode": "proxy",
+                                "reachable": reachable,
+                                "latency_ms": latency_ms,
+                                "proxy_display": safe_proxy,
+                                "error": err_msg,
+                            }
+                        )
                         return
 
                     if action == "stop":

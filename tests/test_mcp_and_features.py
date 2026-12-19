@@ -3046,5 +3046,85 @@ class TestV24Features(unittest.TestCase):
                 srv.server_close()
 
 
+class TestV25ProxySpeedTest(unittest.TestCase):
+    def test_v25_proxy_tcp_speed_test_and_sdk_redaction(self) -> None:
+        """POST /api/accounts/{id}/test-proxy + HandoffClient.test_proxy: direct, live TCP proxy, unreachable."""
+        import socket
+        from http.server import ThreadingHTTPServer
+        from hub.client import HandoffClient
+        from hub.server import make_handler
+
+        # Start a local ephemeral TCP listener simulating a reachable proxy
+        proxy_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        proxy_sock.bind(("127.0.0.1", 0))
+        proxy_sock.listen(5)
+        proxy_port = proxy_sock.getsockname()[1]
+
+        # Reserve a guaranteed-closed ephemeral port for unreachable test
+        closed_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        closed_sock.bind(("127.0.0.1", 0))
+        closed_port = closed_sock.getsockname()[1]
+        closed_sock.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            a_direct = store.create_account({"label": "DirectWin", "email": "d@example.com"})
+            a_ok = store.create_account(
+                {
+                    "label": "LiveProxyWin",
+                    "email": "p1@example.com",
+                    "proxy_url": f"http://secretuser:SuperSecretPass99@127.0.0.1:{proxy_port}",
+                }
+            )
+            a_dead = store.create_account(
+                {
+                    "label": "DeadProxyWin",
+                    "email": "p2@example.com",
+                    "proxy_url": f"socks5://secretuser:DeadSecretPass88@127.0.0.1:{closed_port}",
+                }
+            )
+
+            from hub.launcher import BrowserLauncher
+
+            launcher = BrowserLauncher(store)
+            launcher.running_ids = lambda: []  # type: ignore[method-assign]
+            launcher.running_cdp_ports = lambda: {}  # type: ignore[method-assign]
+            handler_cls = make_handler(store, launcher, api_token="v25-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                client = HandoffClient(base_url=f"http://127.0.0.1:{port}", token="v25-tok")
+
+                # 1. Direct mode
+                r_dir = client.test_proxy(a_direct["id"])
+                self.assertTrue(r_dir["ok"])
+                self.assertEqual(r_dir["mode"], "direct")
+                self.assertTrue(r_dir["reachable"])
+                self.assertEqual(r_dir["latency_ms"], 0.0)
+
+                # 2. Reachable proxy -> latency >= 0, password redacted
+                r_ok = client.test_proxy("LiveProxyWin")
+                self.assertTrue(r_ok["ok"])
+                self.assertEqual(r_ok["mode"], "proxy")
+                self.assertTrue(r_ok["reachable"])
+                self.assertGreaterEqual(r_ok["latency_ms"], 0.0)
+                self.assertNotIn("SuperSecretPass99", json.dumps(r_ok, ensure_ascii=False))
+                self.assertIn("***@", r_ok["proxy_display"])
+
+                # 3. Unreachable proxy -> reachable=False gracefully, password redacted
+                r_dead = client.test_proxy(a_dead["id"])
+                self.assertTrue(r_dead["ok"])
+                self.assertEqual(r_dead["mode"], "proxy")
+                self.assertFalse(r_dead["reachable"])
+                self.assertTrue(bool(r_dead["error"]))
+                self.assertNotIn("DeadSecretPass88", json.dumps(r_dead, ensure_ascii=False))
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                proxy_sock.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
