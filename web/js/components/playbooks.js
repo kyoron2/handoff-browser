@@ -9,6 +9,67 @@ import { $, esc, toast, withButtonBusy } from '../core/utils.js';
 let pbSearchQuery = '';
 let pbLoading = false;
 let pbEditing = null; // { isNew, site, slug }
+let pbTemplatesCache = null;
+
+const BUILTIN_PLAYBOOK_TEMPLATES = [
+  {
+    site: 'github.com',
+    slug: 'github-weekly-issues',
+    name: 'GitHub 汇总本周 Issue 与 PR',
+    description: '只读拉取仓库本周新开 Issue 与待评审 PR 清单',
+    content: '1. 打开目标仓库的 Issues 页面（按 created 降序）\n2. 读取最近 7 天内新开 Issue 的标题、标签与作者\n3. 切换到 Pull Requests 页面汇总待 Review 列表\n4. 仅做只读整理，不执行关闭或合并操作',
+  },
+  {
+    site: 'mail.google.com',
+    slug: 'gmail-unread-digest',
+    name: 'Gmail 筛查重要未读邮件',
+    description: '按关键词检索未读邮件并生成每日待办摘要',
+    content: '1. 打开 Gmail 收件箱并筛选 `is:unread`\n2. 提取近 24 小时内来自重要发件人的主题与发件时间\n3. 按「需回复 / 仅知会」分类输出摘要\n4. 禁止自动发送或删除邮件，草稿由人工确认',
+  },
+  {
+    site: 'x.com',
+    slug: 'x-topic-digest',
+    name: 'X / Twitter 收集行业动态',
+    description: '浏览指定列表或关键词，提炼高价值帖子与链接',
+    content: '1. 打开已保存的行业 List 或搜索目标关键词（Latest）\n2. 采集前 20 条高互动帖子摘要与原文链接\n3. 去重后按主题归纳要点\n4. 仅浏览与读取，不执行点赞、转发或发帖',
+  },
+];
+
+async function loadPlaybookTemplates() {
+  if (pbTemplatesCache) return pbTemplatesCache;
+  try {
+    const res = await api('/api/playbooks/templates');
+    const list = Array.isArray(res) ? res : (res && Array.isArray(res.templates) ? res.templates : []);
+    pbTemplatesCache = list.length > 0 ? list : BUILTIN_PLAYBOOK_TEMPLATES;
+  } catch {
+    pbTemplatesCache = BUILTIN_PLAYBOOK_TEMPLATES;
+  }
+  return pbTemplatesCache;
+}
+
+function renderTemplateChips(templates) {
+  const wrap = $('pbTemplateChips');
+  if (!wrap) return;
+  wrap.innerHTML = (templates || [])
+    .map(
+      (tpl, idx) =>
+        `<button class="pb-template-chip" type="button" data-pb-apply-tpl="${idx}" title="${esc(tpl.description || tpl.name)}">+ ${esc(tpl.name)}</button>`
+    )
+    .join('');
+}
+
+export function applyPlaybookTemplate(idx) {
+  const templates = pbTemplatesCache || BUILTIN_PLAYBOOK_TEMPLATES;
+  const tpl = templates[idx];
+  if (!tpl) return;
+  openGlobalPlaybookNew();
+  $('pbEdSite').value = tpl.site || '';
+  $('pbEdSlug').value = tpl.slug || '';
+  $('pbEdName').value = tpl.name || '';
+  $('pbEdDesc').value = tpl.description || '';
+  $('pbEdContent').value = tpl.content || '';
+  toast(`已套用模板「${tpl.name}」，可微调后保存`, 'info');
+}
 
 function renderPlaybookList(items) {
   const listEl = $('pbGlobalList');
@@ -80,6 +141,7 @@ export function openPlaybooksDrawer() {
   if (!drawer) return;
   closeGlobalPlaybookEditor();
   drawer.classList.add('open');
+  loadPlaybookTemplates().then(renderTemplateChips);
   refreshPlaybooksDrawer();
 }
 

@@ -171,6 +171,76 @@ export async function testDrawerProxy(btn) {
   });
 }
 
+export function renderQuickUrlsEditor(items = []) {
+  const listEl = $('accQuickUrlsList');
+  if (!listEl) return;
+  const rows = Array.isArray(items) ? items.slice(0, 3) : [];
+  listEl.innerHTML = rows
+    .map(
+      (item, idx) => `
+      <div class="quick-url-row" data-qurl-idx="${idx}">
+        <input class="input quick-url-label" type="text" value="${esc(item.label || '')}" placeholder="名称（如 GitHub）" />
+        <input class="input quick-url-href" type="url" value="${esc(item.url || '')}" placeholder="https://github.com" />
+        <button class="btn btn-ghost btn-icon" type="button" data-qurl-remove="${idx}" aria-label="删除链接">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>`
+    )
+    .join('');
+  const addBtn = $('accAddQuickUrlBtn');
+  if (addBtn) addBtn.disabled = rows.length >= 3;
+}
+
+export function collectQuickUrlsFromEditor() {
+  const listEl = $('accQuickUrlsList');
+  if (!listEl) return [];
+  const res = [];
+  listEl.querySelectorAll('.quick-url-row').forEach((row) => {
+    const label = (row.querySelector('.quick-url-label')?.value || '').trim();
+    const url = (row.querySelector('.quick-url-href')?.value || '').trim();
+    if (url) {
+      res.push({ label: label || url.replace(/^https?:\/\//i, '').split('/')[0], url });
+    }
+  });
+  return res.slice(0, 3);
+}
+
+export function addQuickUrlRow() {
+  const current = collectQuickUrlsFromEditor();
+  const listEl = $('accQuickUrlsList');
+  const existingCount = listEl ? listEl.querySelectorAll('.quick-url-row').length : current.length;
+  if (existingCount >= 3) {
+    toast('每个独立窗口最多配置 3 个常用直达链接', 'info');
+    return;
+  }
+  const rows = [];
+  if (listEl) {
+    listEl.querySelectorAll('.quick-url-row').forEach((row) => {
+      rows.push({
+        label: row.querySelector('.quick-url-label')?.value || '',
+        url: row.querySelector('.quick-url-href')?.value || '',
+      });
+    });
+  }
+  rows.push({ label: '', url: '' });
+  renderQuickUrlsEditor(rows);
+}
+
+export function removeQuickUrlRow(idx) {
+  const listEl = $('accQuickUrlsList');
+  if (!listEl) return;
+  const rows = [];
+  listEl.querySelectorAll('.quick-url-row').forEach((row, i) => {
+    if (i !== idx) {
+      rows.push({
+        label: row.querySelector('.quick-url-label')?.value || '',
+        url: row.querySelector('.quick-url-href')?.value || '',
+      });
+    }
+  });
+  renderQuickUrlsEditor(rows);
+}
+
 export function populateEditForm(acc) {
   $('accId').value = acc ? acc.id : '';
   $('accLabel').value = acc ? acc.label : '';
@@ -184,6 +254,7 @@ export function populateEditForm(acc) {
   $('accBackup').value = '';
   $('accExtra').value = '';
   renderColorSwatches(acc ? acc.color : '#2563eb');
+  renderQuickUrlsEditor(acc && Array.isArray(acc.quick_urls) ? acc.quick_urls : []);
 
   const rawProxy = ((acc && acc.proxy_url) || '').trim();
   store.drawerProxyHasAuth = Boolean(acc && acc.proxy_has_auth);
@@ -542,6 +613,7 @@ export async function saveDrawerAccount() {
     browser: $('accBrowser').value,
     proxy_url: proxyUrl,
     app_url: $('accUrl').value.trim(),
+    quick_urls: collectQuickUrlsFromEditor(),
     color: $('accColor').value,
     notes: $('accNotes').value.trim(),
   };

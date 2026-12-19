@@ -2748,6 +2748,303 @@ class TestV2AICockpitBundlesAndSDK(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_v23_quick_urls_and_playbook_templates(self) -> None:
+        """Verify quick_urls CRUD/validation and GET /api/playbooks/templates on temp port 18429."""
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.server import make_handler
+        from hub.store import normalize_quick_urls
+
+        # Validation: rejects non-http(s) and >6 items
+        with self.assertRaises(ValueError):
+            normalize_quick_urls([{"label": "Bad", "url": "javascript:alert(1)"}])
+        with self.assertRaises(ValueError):
+            normalize_quick_urls([{"label": "Bad", "url": "file:///etc/passwd"}])
+        with self.assertRaises(ValueError):
+            normalize_quick_urls([{"label": f"L{i}", "url": f"https://example.com/{i}"} for i in range(7)])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            acc = store.create_account(
+                {
+                    "label": "QuickAcc",
+                    "email": "q@example.com",
+                    "quick_urls": [
+                        {"label": "GitHub", "url": "https://github.com"},
+                        {"label": "", "url": "https://www.gmail.com/mail"},
+                    ],
+                }
+            )
+            self.assertEqual(len(acc["quick_urls"]), 2)
+            self.assertEqual(acc["quick_urls"][0]["label"], "GitHub")
+            self.assertEqual(acc["quick_urls"][1]["label"], "gmail.com")
+
+            updated = store.update_account(
+                acc["id"],
+                {"quick_urls": [{"label": "Docs", "url": "https://docs.github.com"}]},
+            )
+            self.assertEqual(updated["quick_urls"], [{"label": "Docs", "url": "https://docs.github.com"}])
+
+            launcher = _FakeLauncher(store)
+            handler_cls = make_handler(store, launcher, api_token="v23-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 18429), handler_cls)
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                req = urllib.request.Request(
+                    "http://127.0.0.1:18429/api/playbooks/templates",
+                    headers={"X-Handoff-Token": "v23-tok"},
+                    method="GET",
+                )
+                with opener.open(req, timeout=5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(data["ok"])
+                self.assertEqual(len(data["templates"]), 3)
+                self.assertEqual(data["templates"][0]["site"], "github.com")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
+class TestV24Features(unittest.TestCase):
+    def test_v24_batch_tags_pin_preserves_secrets(self) -> None:
+        """POST /api/accounts/batch updates only tags/pinned and never touches encrypted credentials."""
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            a1 = store.create_account(
+                {
+                    "label": "Work-1",
+                    "email": "w1@example.com",
+                    "password": "SecretPassword!123",
+                    "tags": ["dev"],
+                }
+            )
+            a2 = store.create_account(
+                {
+                    "label": "Work-2",
+                    "email": "w2@example.com",
+                    "password": "SecretPassword!456",
+                    "tags": ["ops"],
+                }
+            )
+            launcher = _FakeLauncher(store)
+            handler_cls = make_handler(store, launcher, api_token="v24-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+            def _post(path: str, payload: dict) -> dict:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Handoff-Token": "v24-tok"},
+                    method="POST",
+                )
+                with opener.open(req, timeout=5) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            try:
+                # add_tags
+                res_add = _post(
+                    "/api/accounts/batch",
+                    {"account_ids": [a1["id"], a2["id"]], "action": "add_tags", "tags": ["batch-tag", "ai"]},
+                )
+                self.assertTrue(res_add["ok"])
+                self.assertEqual(res_add["updated_count"], 2)
+                self.assertIn("batch-tag", store.get_account(a1["id"])["tags"])
+                self.assertIn("ai", store.get_account(a2["id"])["tags"])
+
+                # remove_tags
+                res_rm = _post(
+                    "/api/accounts/batch",
+                    {"account_ids": [a1["id"]], "action": "remove_tags", "tags": ["batch-tag"]},
+                )
+                self.assertEqual(res_rm["updated_count"], 1)
+                self.assertNotIn("batch-tag", store.get_account(a1["id"])["tags"])
+                self.assertIn("dev", store.get_account(a1["id"])["tags"])
+
+                # pin & unpin
+                _post("/api/accounts/batch", {"account_ids": [a1["id"], a2["id"]], "action": "pin"})
+                self.assertTrue(store.get_account(a1["id"])["pinned"])
+                self.assertTrue(store.get_account(a2["id"])["pinned"])
+                _post("/api/accounts/batch", {"account_ids": [a2["id"]], "action": "unpin"})
+                self.assertFalse(store.get_account(a2["id"])["pinned"])
+
+                # Encrypted passwords must remain completely intact
+                self.assertEqual(store.get_account_secrets(a1["id"])["password"], "SecretPassword!123")
+                self.assertEqual(store.get_account_secrets(a2["id"])["password"], "SecretPassword!456")
+
+                # Invalid action -> 400
+                bad_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/accounts/batch",
+                    data=json.dumps({"account_ids": [a1["id"]], "action": "delete_all"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Handoff-Token": "v24-tok"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    opener.open(bad_req, timeout=5)
+                self.assertEqual(ctx.exception.code, 400)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_v24_batch_health_sweep_and_audit_filter_export(self) -> None:
+        """POST /api/accounts/health/batch + GET /api/audit-feed filters + CSV/JSON export with formula guard."""
+        import csv
+        import io
+        import urllib.parse
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.launcher import BrowserLauncher
+        from hub.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            a1 = store.create_account({"label": "HealthyWin", "email": "h1@example.com"})
+            a2 = store.create_account({"label": "ExpiredWin", "email": "h2@example.com"})
+
+            # Seed audit events including formula-injection payload & blocked_* variants
+            store.append_audit_event(
+                account_id=a1["id"],
+                account_label=a1["label"],
+                tool_name="browser_navigate",
+                action_type="read",
+                status="ok",
+                detail="navigated to https://github.com",
+                duration_ms=42.5,
+            )
+            store.append_audit_event(
+                account_id=a2["id"],
+                account_label=a2["label"],
+                tool_name="browser_click",
+                action_type="write",
+                status="blocked_readonly",
+                detail="=CMD|' /C calc'!A0 blocked click",
+                duration_ms=1.2,
+            )
+            store.append_audit_event(
+                account_id=a2["id"],
+                account_label=a2["label"],
+                tool_name="browser_type",
+                action_type="write",
+                status="blocked_paused",
+                detail="+SUM(1,2) emergency stop active",
+                duration_ms=0.8,
+            )
+
+            launcher = BrowserLauncher(store)
+            launcher.running_ids = lambda: [a1["id"], a2["id"]]  # type: ignore[method-assign]
+            launcher.get_cdp_info = lambda aid: {"cdp_port": 19991}  # type: ignore[method-assign]
+
+            def _mock_health(aid: str, timeout: float = 5.0) -> dict:
+                if aid == a1["id"]:
+                    return {
+                        "status": "healthy",
+                        "reason": "登录状态正常",
+                        "tabs_checked": 2,
+                        "matched_url": "",
+                        "matched_title": "",
+                        "checked_at": 1700000000.0,
+                    }
+                return {
+                    "status": "needs_login",
+                    "reason": "检测到登录页面",
+                    "tabs_checked": 1,
+                    "matched_url": "https://accounts.google.com/v3/signin",
+                    "matched_title": "Sign in",
+                    "checked_at": 1700000000.0,
+                }
+
+            launcher.check_login_health = _mock_health  # type: ignore[method-assign]
+
+            handler_cls = make_handler(store, launcher, api_token="v24-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                # 1. Batch health sweep (scope="running")
+                req_hb = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/accounts/health/batch",
+                    data=json.dumps({"scope": "running"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Handoff-Token": "v24-tok"},
+                    method="POST",
+                )
+                with opener.open(req_hb, timeout=5) as resp:
+                    hb = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(hb["ok"])
+                self.assertEqual(hb["checked"], 2)
+                self.assertEqual(hb["healthy"], 1)
+                self.assertEqual(hb["needs_login"], 1)
+                by_id = {r["account_id"]: r for r in hb["results"]}
+                self.assertEqual(by_id[a1["id"]]["label"], "HealthyWin")
+                self.assertEqual(by_id[a2["id"]]["url"], "https://accounts.google.com/v3/signin")
+
+                # 2. Multi-field audit-feed filter: status=blocked matches both blocked_readonly & blocked_paused
+                req_blk = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/audit-feed?status=blocked",
+                    headers={"X-Handoff-Token": "v24-tok"},
+                    method="GET",
+                )
+                with opener.open(req_blk, timeout=5) as resp:
+                    blk = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(blk["total"], 2)
+
+                # Filter by tool + q
+                q_str = urllib.parse.urlencode({"tool": "browser_click", "q": "calc"})
+                req_q = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/audit-feed?{q_str}",
+                    headers={"X-Handoff-Token": "v24-tok"},
+                    method="GET",
+                )
+                with opener.open(req_q, timeout=5) as resp:
+                    q_res = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(q_res["total"], 1)
+                self.assertEqual(q_res["events"][0]["tool_name"], "browser_click")
+
+                # 3. Export CSV -> verify attachment header & formula injection neutralization
+                req_csv = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/audit-feed/export?format=csv&status=blocked",
+                    headers={"X-Handoff-Token": "v24-tok"},
+                    method="GET",
+                )
+                with opener.open(req_csv, timeout=5) as resp:
+                    cd = resp.headers.get("Content-Disposition", "")
+                    self.assertIn("attachment", cd)
+                    self.assertIn(".csv", cd)
+                    csv_text = resp.read().decode("utf-8-sig")
+                rows = list(csv.DictReader(io.StringIO(csv_text)))
+                self.assertEqual(len(rows), 2)
+                details = [r["detail"] for r in rows]
+                self.assertTrue(any(d.startswith("'=CMD|") for d in details))
+                self.assertTrue(any(d.startswith("'+SUM(1,2)") for d in details))
+
+                # 4. Export JSON -> verify attachment header & payload
+                req_json = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/audit-feed/export?format=json&account_id={a1['id']}",
+                    headers={"X-Handoff-Token": "v24-tok"},
+                    method="GET",
+                )
+                with opener.open(req_json, timeout=5) as resp:
+                    cd = resp.headers.get("Content-Disposition", "")
+                    self.assertIn("attachment", cd)
+                    self.assertIn(".json", cd)
+                    exp = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(exp["total"], 1)
+                self.assertEqual(exp["events"][0]["account_label"], "HealthyWin")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -76,7 +76,24 @@ export function renderFilterBar(all) {
       </div>`;
   }
 
-  const html = `<div class="filter-chips-group">${chipsHtml}</div>${bundleActionsHtml}`;
+  const viewMode = store.accountsViewMode === 'list' ? 'list' : 'card';
+  const runningActionHtml = runningCount > 0
+    ? `<button type="button" class="btn btn-sm" data-bar-action="batch-health-check" title="零 Cookie 批量巡检所有运行中独立窗口的登录态">一键巡检运行中 (${runningCount})</button>`
+    : '';
+  const multiSelectBtnHtml = `<button type="button" class="btn btn-sm ${store.multiSelectMode ? 'btn-primary' : ''}" data-bar-action="toggle-multiselect">${store.multiSelectMode ? '退出多选' : '多选'}</button>`;
+  const viewSwitchHtml = `
+    <div class="view-mode-switch" role="group" aria-label="视图切换">
+      <button type="button" class="view-mode-btn ${viewMode === 'card' ? 'active' : ''}" data-view-mode="card" title="卡片视图">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>卡片</span>
+      </button>
+      <button type="button" class="view-mode-btn ${viewMode === 'list' ? 'active' : ''}" data-view-mode="list" title="紧凑列表视图">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+        <span>列表</span>
+      </button>
+    </div>`;
+
+  const html = `<div class="filter-chips-group">${chipsHtml}</div><div class="filter-right-group">${bundleActionsHtml}${runningActionHtml}${multiSelectBtnHtml}${viewSwitchHtml}</div>`;
 
   if (html !== store.lastFilterBarHtml) {
     bar.innerHTML = html;
@@ -314,12 +331,8 @@ export function renderAccounts() {
             <button class="cred-copy" type="button" data-action="copy-secret" data-id="${esc(a.id)}" data-field="password" title="${esc(t('card.menu_copy_pass'))}" aria-label="${esc(t('card.menu_copy_pass'))}">${ICON_COPY}</button>
           </div>`);
     }
-    const adds = [];
-    if (!a.has_totp) adds.push(`<button class="cred-add" type="button" data-action="add-cred" data-id="${esc(a.id)}" data-field="totp">+ ${esc(t('card.cred_totp'))}</button>`);
-    if (!a.has_password) adds.push(`<button class="cred-add" type="button" data-action="add-cred" data-id="${esc(a.id)}" data-field="password">+ ${esc(t('card.cred_pass'))}</button>`);
-    const addLine = adds.length ? `<div class="cred-add-line">${adds.join('')}</div>` : '';
-    if (!rows.length) return addLine;
-    return `<div class="cred-strip">${rows.join('')}${addLine}</div>`;
+    if (!rows.length) return '';
+    return `<div class="cred-strip">${rows.join('')}</div>`;
   };
 
   const avatarColorMap = buildAvatarColorMap(all);
@@ -372,22 +385,141 @@ export function renderAccounts() {
     };
   };
 
+  const parseDomains = (a) => (
+    Array.isArray(a.ai_allowed_domains_list)
+      ? a.ai_allowed_domains_list
+      : String(a.ai_allowed_domains || '').split(',').map((s) => s.trim()).filter(Boolean)
+  );
+
+  const parseQuickUrls = (a) => (
+    Array.isArray(a.quick_urls)
+      ? a.quick_urls.filter((q) => q && q.url && String(q.url).trim()).slice(0, 3)
+      : []
+  );
+
+  const renderGuardPopover = (a, domains) => {
+    const isOpen = store.openGuardAccId === a.id;
+    const hasDomains = domains.length > 0;
+    const activeCount = (a.ai_readonly ? 1 : 0) + (a.ai_paused ? 1 : 0) + (hasDomains ? 1 : 0);
+    return `
+      <div class="guard-anchor">
+        <button class="btn btn-ghost btn-icon guard-trigger-btn ${activeCount > 0 ? 'has-active' : ''}" type="button"
+          title="独立窗口 AI 护栏与登录态检测"
+          aria-label="独立窗口 AI 护栏"
+          data-action="toggle-guard-popover" data-id="${esc(a.id)}" aria-expanded="${isOpen}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          ${activeCount > 0 ? `<span class="guard-count-dot">${activeCount}</span>` : ''}
+        </button>
+        <div class="guard-popover ${isOpen ? 'open' : ''}">
+          <div class="guard-popover-title">安全护栏 · ${esc(a.label)}</div>
+          <button class="guard-pop-item ${a.ai_readonly ? 'is-on' : ''}" type="button" data-action="toggle-ai-readonly" data-id="${esc(a.id)}" data-current="${a.ai_readonly ? '1' : '0'}">
+            <span class="guard-pop-text"><strong>只读护栏</strong><small>拦截 AI 点击与输入</small></span>
+            <span class="guard-pop-state">${a.ai_readonly ? '已开' : '关'}</span>
+          </button>
+          <button class="guard-pop-item ${a.ai_paused ? 'is-on is-danger' : ''}" type="button" data-action="toggle-ai-paused" data-id="${esc(a.id)}" data-current="${a.ai_paused ? '1' : '0'}">
+            <span class="guard-pop-text"><strong>暂停 AI 接管</strong><small>仅影响 AI，不中断手动浏览</small></span>
+            <span class="guard-pop-state">${a.ai_paused ? '已暂停' : '正常'}</span>
+          </button>
+          <button class="guard-pop-item ${hasDomains ? 'is-on' : ''}" type="button" data-action="edit-domains" data-id="${esc(a.id)}">
+            <span class="guard-pop-text"><strong>域名白名单</strong><small>${hasDomains ? esc(domains.slice(0, 2).join(', ')) : '不限制访问域名'}</small></span>
+            <span class="guard-pop-state">${hasDomains ? `${domains.length} 个` : '设置'}</span>
+          </button>
+          <div class="menu-divider"></div>
+          <button class="guard-pop-item" type="button" data-action="check-health" data-id="${esc(a.id)}">
+            <span class="guard-pop-text"><strong>检测登录态</strong><small>零 Cookie 检查页面状态</small></span>
+            <span class="guard-pop-state">检测</span>
+          </button>
+        </div>
+      </div>`;
+  };
+
+  const renderActiveGuardBadges = (a, domains) => {
+    const badges = [];
+    if (a.ai_readonly) {
+      badges.push('<span class="active-guard-badge is-readonly" title="只读护栏已开启">只读</span>');
+    }
+    if (a.ai_paused) {
+      badges.push('<span class="active-guard-badge is-paused" title="已暂停 AI 接管">已暂停 AI</span>');
+    }
+    if (domains.length > 0) {
+      badges.push(`<span class="active-guard-badge is-domain" title="仅允许 AI 访问：${esc(domains.join(', '))}">域名限制 (${domains.length})</span>`);
+    }
+    const h = loginHealthCache.get(a.id);
+    if (h) {
+      if (h.status === 'healthy') {
+        badges.push(`<span class="health-badge is-healthy" title="${esc(h.reason || '已检测页面均处于正常登录状态')}">登录正常</span>`);
+      } else if (h.status === 'needs_login') {
+        const tip = h.matched_url ? `命中登录页：${h.matched_url}（点击唤起独立窗口重新登录）` : (h.reason || '点击唤起独立窗口重新登录');
+        badges.push(`<button type="button" class="health-badge is-warn is-clickable" data-action="launch" data-id="${esc(a.id)}" data-mode="normal" title="${esc(tip)}">需重新登录</button>`);
+      } else if (h.status === 'not_running') {
+        badges.push(`<span class="health-badge is-muted" title="${esc(h.reason || '独立窗口未运行')}">未运行</span>`);
+      }
+    }
+    if (!badges.length) return '';
+    return `<div class="active-guard-row">${badges.join('')}</div>`;
+  };
+
+  const renderOverflowMenu = (a, menuOpen) => `
+    <div class="menu-anchor">
+      <button class="btn btn-ghost btn-icon" type="button" title="${esc(t('card.more_actions'))}" aria-label="${esc(t('card.more_actions'))}" data-action="toggle-menu" data-id="${esc(a.id)}" aria-expanded="${menuOpen}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+      </button>
+      <div class="dropdown-menu ${menuOpen ? 'open' : ''}">
+        <button class="menu-item" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="app">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>
+          <span>${esc(t('card.menu_open_app'))}</span>
+        </button>
+        ${!a.has_totp ? `<button class="menu-item" type="button" data-action="add-cred" data-id="${esc(a.id)}" data-field="totp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>添加 2FA 验证码</span></button>` : ''}
+        ${!a.has_password ? `<button class="menu-item" type="button" data-action="add-cred" data-id="${esc(a.id)}" data-field="password"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg><span>保存登录密码</span></button>` : ''}
+        <button class="menu-item" type="button" data-action="shortcut" data-id="${esc(a.id)}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          <span>${esc(t('card.menu_shortcut'))}</span>
+        </button>
+        <button class="menu-item" type="button" data-action="open-cdp" data-id="${esc(a.id)}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          <span>${esc(t('card.menu_cdp'))}</span>
+        </button>
+        ${a.running ? `
+        <button class="menu-item" type="button" data-action="stop" data-id="${esc(a.id)}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          <span>${esc(t('card.menu_stop'))}</span>
+        </button>` : ''}
+        <div class="menu-divider"></div>
+        <button class="menu-item danger" type="button" data-action="delete" data-id="${esc(a.id)}" data-label="${esc(a.label)}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
+          <span>${esc(t('card.menu_delete'))}</span>
+        </button>
+      </div>
+    </div>`;
+
   const renderCard = (a) => {
     const initial = esc(initialOf(a.label, a.email, 'H'));
     const avatarColor = resolveAccountAvatarColor(a, avatarColorMap);
     const proxyChip = resolveProxyChip(a);
     const isChrome = a.browser === 'chrome';
     const browserLabel = isChrome ? t('card.browser_chrome') : t('card.browser_edge');
-    const browserIcon = isChrome ? ICON_BROWSER_CHROME : ICON_BROWSER_EDGE;
     const menuOpen = store.openMenuAccId === a.id;
     const tags = Array.isArray(a.tags) ? a.tags : [];
     const showNote = !isDefaultAutoNote(a.notes);
-    const launchLabel = a.running ? t('card.focus_window') : t('card.open_window');
-    const launchBtnCls = a.running ? 'btn btn-primary btn-card-focus' : 'btn btn-card-launch';
+    const domains = parseDomains(a);
+    const quickUrls = parseQuickUrls(a);
+
+    const isSelected = store.selectedAccountIds.has(a.id);
+    const isEditingNote = store.editingNoteAccId === a.id;
+    const selectCheckboxHtml = store.multiSelectMode
+      ? `<label class="multi-select-chk" title="勾选此独立窗口"><input type="checkbox" ${isSelected ? 'checked' : ''} data-action="toggle-select" data-id="${esc(a.id)}" /></label>`
+      : '';
+
+    const noteBlockHtml = isEditingNote
+      ? `<input class="input card-note-inline-input" type="text" data-inline-note-id="${esc(a.id)}" value="${esc(showNote ? a.notes : '')}" placeholder="输入备注，回车或失焦自动保存..." />`
+      : showNote
+        ? `<div class="card-note is-editable" data-action="start-edit-note" data-id="${esc(a.id)}" title="点击就地编辑备注：${esc(a.notes)}">${esc(a.notes)}</div>`
+        : '';
 
     return `
-      <article class="account-card ${a.pinned ? 'is-pinned' : ''} ${a.running ? 'is-running' : ''}">
+      <article class="account-card account-card-slim ${a.pinned ? 'is-pinned' : ''} ${a.running ? 'is-running' : ''} ${isSelected ? 'is-selected' : ''}">
         <div class="card-top">
+          ${selectCheckboxHtml}
           <div class="avatar" style="background:${esc(avatarColor)}">
             ${initial}
             ${a.running ? `<span class="avatar-pulse" title="${esc(t('card.running_title'))}"></span>` : ''}
@@ -395,7 +527,6 @@ export function renderAccounts() {
           <div class="card-identity">
             <div class="card-name-row">
               <span class="card-name">${esc(a.label)}</span>
-              ${a.running ? `<span class="pill-tag running">${esc(t('card.running'))}</span>` : ''}
             </div>
             ${(a.email || '').trim() ? `
             <div class="card-email-row">
@@ -407,6 +538,7 @@ export function renderAccounts() {
           </div>
 
           <div class="card-top-actions">
+            ${renderGuardPopover(a, domains)}
             <button class="btn btn-ghost btn-icon" type="button" title="${esc(t('card.menu_edit'))}" aria-label="${esc(t('card.menu_edit'))}" data-action="open-edit" data-id="${esc(a.id)}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
             </button>
@@ -416,49 +548,28 @@ export function renderAccounts() {
               data-action="toggle-pin" data-id="${esc(a.id)}" aria-pressed="${Boolean(a.pinned)}">
               <svg viewBox="0 0 24 24" fill="${a.pinned ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
             </button>
-            <div class="menu-anchor">
-              <button class="btn btn-ghost btn-icon" type="button" title="${esc(t('card.more_actions'))}" aria-label="${esc(t('card.more_actions'))}" data-action="toggle-menu" data-id="${esc(a.id)}" aria-expanded="${menuOpen}">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
-              </button>
-              <div class="dropdown-menu ${menuOpen ? 'open' : ''}">
-                <button class="menu-item" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="app">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>
-                  <span>${esc(t('card.menu_open_app'))}</span>
-                </button>
-                <button class="menu-item" type="button" data-action="shortcut" data-id="${esc(a.id)}">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-                  <span>${esc(t('card.menu_shortcut'))}</span>
-                </button>
-                <button class="menu-item" type="button" data-action="open-cdp" data-id="${esc(a.id)}">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-                  <span>${esc(t('card.menu_cdp'))}</span>
-                </button>
-                ${a.running ? `
-                <button class="menu-item" type="button" data-action="stop" data-id="${esc(a.id)}">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-                  <span>${esc(t('card.menu_stop'))}</span>
-                </button>` : ''}
-                <div class="menu-divider"></div>
-                <button class="menu-item danger" type="button" data-action="delete" data-id="${esc(a.id)}" data-label="${esc(a.label)}">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>
-                  <span>${esc(t('card.menu_delete'))}</span>
-                </button>
-              </div>
-            </div>
+            ${renderOverflowMenu(a, menuOpen)}
           </div>
         </div>
 
-        ${renderCredStrip(a)}
-
-        <div class="meta-chips">
-          <span class="meta-chip meta-chip-browser">${browserIcon}<span>${esc(browserLabel)}</span></span>
-          <button class="meta-chip meta-chip-proxy ${proxyChip.cls}" type="button" data-action="open-proxy-edit" data-id="${esc(a.id)}" title="${esc(proxyChip.title)}">${ICON_PROXY}<span>${esc(proxyChip.label)}</span></button>
-          <span class="meta-chip">${esc(t('card.disk_size', { mb: a.size_mb ?? 0 }))}</span>
-          ${a.playbooks_count > 0 ? `<button class="meta-chip pb-chip" type="button" data-action="open-playbooks" data-id="${esc(a.id)}" title="${esc(t('pb.card_badge_title'))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>${a.playbooks_count}</button>` : ''}
-          ${tags.map((tg) => `<span class="tag-pill">${esc(tg)}</span>`).join('')}
+        <div class="card-meta-line">
+          <span>${esc(browserLabel)}</span>
+          <span class="meta-dot">·</span>
+          <button class="meta-inline-link ${proxyChip.cls}" type="button" data-action="open-proxy-edit" data-id="${esc(a.id)}" title="${esc(proxyChip.title)}">${esc(proxyChip.label)}</button>
+          <span class="meta-dot">·</span>
+          <span>${a.size_mb ?? 0} MB</span>
+          ${a.playbooks_count > 0 ? `<span class="meta-dot">·</span><button class="meta-inline-link" type="button" data-action="open-playbooks" data-id="${esc(a.id)}" title="${esc(t('pb.card_badge_title'))}">${a.playbooks_count} 剧本</button>` : ''}
         </div>
 
-        ${showNote ? `<div class="card-note" title="${esc(a.notes)}">${esc(a.notes)}</div>` : ''}
+        ${(tags.length > 0 || renderActiveGuardBadges(a, domains)) ? `
+        <div class="card-tags-guards">
+          ${tags.map((tg) => `<span class="tag-pill">${esc(tg)}</span>`).join('')}
+          ${renderActiveGuardBadges(a, domains)}
+        </div>` : ''}
+
+        ${renderCredStrip(a)}
+
+        ${noteBlockHtml}
 
         ${a.ai_lease ? `
         <div class="card-lease-bar" title="占用方：${esc(a.ai_lease.holder_label || a.ai_lease.holder_id || 'AI')}">
@@ -469,82 +580,32 @@ export function renderAccounts() {
           <button class="lease-release-btn" type="button" data-action="release-ai-lease" data-id="${esc(a.id)}">释放</button>
         </div>` : ''}
 
-        <div class="card-guard-row">
-          <button
-            class="guard-pill ${a.ai_readonly ? 'is-readonly' : ''}"
-            type="button"
-            data-action="toggle-ai-readonly"
-            data-id="${esc(a.id)}"
-            data-current="${a.ai_readonly ? '1' : '0'}"
-            title="只读护栏：允许 AI 查看与截图，自动拦截点击和输入等写操作"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            <span>${a.ai_readonly ? '只读护栏已开' : '只读护栏'}</span>
-          </button>
-          <button
-            class="guard-pill ${a.ai_paused ? 'is-paused' : ''}"
-            type="button"
-            data-action="toggle-ai-paused"
-            data-id="${esc(a.id)}"
-            data-current="${a.ai_paused ? '1' : '0'}"
-            title="一键急停：暂停 AI 接管此独立窗口，不影响你手动浏览"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
-            <span>${a.ai_paused ? '已暂停 AI' : '暂停 AI'}</span>
-          </button>
-          ${(() => {
-            const domains = Array.isArray(a.ai_allowed_domains_list)
-              ? a.ai_allowed_domains_list
-              : String(a.ai_allowed_domains || '').split(',').map((s) => s.trim()).filter(Boolean);
-            const hasDomains = domains.length > 0;
-            return `<button
-              class="guard-pill ${hasDomains ? 'is-domain' : ''}"
-              type="button"
-              data-action="edit-domains"
-              data-id="${esc(a.id)}"
-              title="${hasDomains ? `仅允许 AI 访问：${esc(domains.join(', '))}` : '设置允许 AI 访问的域名白名单'}"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-              <span>${hasDomains ? `域名限制 (${domains.length})` : '域名限制'}</span>
-            </button>`;
-          })()}
-          <button
-            class="guard-pill"
-            type="button"
-            data-action="check-health"
-            data-id="${esc(a.id)}"
-            title="零 Cookie 检测当前独立窗口页面是否仍处于已登录状态"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-            <span>检测登录态</span>
-          </button>
-          ${(() => {
-            const h = loginHealthCache.get(a.id);
-            if (!h) return '';
-            if (h.status === 'healthy') {
-              return `<span class="health-badge is-healthy" title="${esc(h.reason || '已检测页面均处于正常登录状态')}">登录正常</span>`;
-            }
-            if (h.status === 'needs_login') {
-              const tip = h.matched_url ? `命中登录页：${h.matched_url}（点击唤起独立窗口重新登录）` : (h.reason || '点击唤起独立窗口重新登录');
-              return `<button type="button" class="health-badge is-warn is-clickable" data-action="launch" data-id="${esc(a.id)}" data-mode="normal" title="${esc(tip)}">需重新登录</button>`;
-            }
-            if (h.status === 'not_running') {
-              return `<span class="health-badge is-muted" title="${esc(h.reason || '独立窗口未运行')}">未运行</span>`;
-            }
-            return `<span class="health-badge is-muted" title="${esc(h.reason || '无法检测当前页面状态')}">状态未知</span>`;
-          })()}
+        <div class="card-actions card-actions-v2">
+          ${a.running ? `
+            <div class="running-cta-group">
+              <span class="running-status-pill"><span class="running-pulse-dot"></span>运行中</span>
+              <div class="running-cta-btns">
+                <button class="btn btn-sm btn-card-focus-ghost" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">聚焦</button>
+                <button class="btn btn-sm btn-card-stop-ghost" type="button" data-action="stop" data-id="${esc(a.id)}" title="${esc(t('card.stop_title'))}">关闭</button>
+              </div>
+            </div>
+          ` : `
+            <button class="btn btn-card-launch-clean" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+              <span>打开窗口</span>
+            </button>
+          `}
         </div>
 
-        <div class="card-actions">
-          <button class="${launchBtnCls}" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
-            <span>${esc(launchLabel)}</span>
-          </button>
-          ${a.running ? `
-          <button class="btn btn-icon btn-card-stop" type="button" data-action="stop" data-id="${esc(a.id)}" title="${esc(t('card.stop_title'))}" aria-label="${esc(t('card.stop_title'))}">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-          </button>` : ''}
-        </div>
+        ${quickUrls.length > 0 ? `
+        <div class="quick-launch-row">
+          ${quickUrls.map((q) => `
+            <button class="quick-launch-chip" type="button" data-action="launch-url" data-id="${esc(a.id)}" data-url="${esc(q.url)}" title="在独立窗口直达：${esc(q.url)}">
+              <span>${esc(q.label || q.url)}</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 17 17 7M7 7h10v10"/></svg>
+            </button>
+          `).join('')}
+        </div>` : ''}
 
         ${a.cdp_port ? `
         <button class="card-cdp-line" type="button" data-action="open-cdp" data-id="${esc(a.id)}" title="${esc(t('card.cdp_bar_title'))}">
@@ -552,6 +613,70 @@ export function renderAccounts() {
           <code>127.0.0.1:${esc(a.cdp_port)}</code>
         </button>` : ''}
       </article>`;
+  };
+
+  const renderListRow = (a) => {
+    const initial = esc(initialOf(a.label, a.email, 'H'));
+    const avatarColor = resolveAccountAvatarColor(a, avatarColorMap);
+    const proxyChip = resolveProxyChip(a);
+    const browserLabel = a.browser === 'chrome' ? t('card.browser_chrome') : t('card.browser_edge');
+    const menuOpen = store.openMenuAccId === a.id;
+    const tags = Array.isArray(a.tags) ? a.tags : [];
+    const domains = parseDomains(a);
+    const quickUrls = parseQuickUrls(a);
+
+    const isSelected = store.selectedAccountIds.has(a.id);
+    const selectCheckboxHtml = store.multiSelectMode
+      ? `<label class="multi-select-chk" title="勾选此独立窗口"><input type="checkbox" ${isSelected ? 'checked' : ''} data-action="toggle-select" data-id="${esc(a.id)}" /></label>`
+      : '';
+
+    return `
+      <div class="account-list-row ${a.pinned ? 'is-pinned' : ''} ${a.running ? 'is-running' : ''} ${isSelected ? 'is-selected' : ''}">
+        ${selectCheckboxHtml}
+        <div class="list-col-identity">
+          <div class="avatar avatar-sm" style="background:${esc(avatarColor)}">
+            ${initial}
+            ${a.running ? `<span class="avatar-pulse"></span>` : ''}
+          </div>
+          <div class="list-name-wrap">
+            <div class="list-name-line">
+              <span class="card-name">${esc(a.label)}</span>
+              ${tags.slice(0, 2).map((tg) => `<span class="tag-pill">${esc(tg)}</span>`).join('')}
+            </div>
+            ${(a.email || '').trim() ? `<span class="list-email" title="${esc(a.email)}">${esc(a.email)}</span>` : ''}
+          </div>
+        </div>
+
+        <div class="list-col-meta">
+          <span>${esc(browserLabel)}</span>
+          <span class="meta-dot">·</span>
+          <button class="meta-inline-link ${proxyChip.cls}" type="button" data-action="open-proxy-edit" data-id="${esc(a.id)}" title="${esc(proxyChip.title)}">${esc(proxyChip.label)}</button>
+          <span class="meta-dot">·</span>
+          <span>${a.size_mb ?? 0} MB</span>
+        </div>
+
+        <div class="list-col-guards">
+          ${renderActiveGuardBadges(a, domains)}
+          ${quickUrls.slice(0, 2).map((q) => `
+            <button class="quick-launch-chip" type="button" data-action="launch-url" data-id="${esc(a.id)}" data-url="${esc(q.url)}" title="直达：${esc(q.url)}">${esc(q.label || q.url)}</button>
+          `).join('')}
+        </div>
+
+        <div class="list-col-actions">
+          ${a.running ? `
+            <span class="running-status-pill"><span class="running-pulse-dot"></span>运行中</span>
+            <button class="btn btn-sm btn-card-focus-ghost" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">聚焦</button>
+            <button class="btn btn-sm btn-card-stop-ghost" type="button" data-action="stop" data-id="${esc(a.id)}">关闭</button>
+          ` : `
+            <button class="btn btn-sm btn-card-launch-clean" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">打开窗口</button>
+          `}
+          ${renderGuardPopover(a, domains)}
+          <button class="btn btn-ghost btn-icon" type="button" title="${esc(t('card.menu_edit'))}" data-action="open-edit" data-id="${esc(a.id)}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+          </button>
+          ${renderOverflowMenu(a, menuOpen)}
+        </div>
+      </div>`;
   };
 
   const dpapiBanner = store.state.dpapi_mismatch
@@ -562,7 +687,23 @@ export function renderAccounts() {
         <button class="btn btn-sm btn-primary" type="button" data-action="goto-restore">前往从 .ghub 恢复</button>
       </div>`
     : '';
-  const html = `${dpapiBanner}<div class="account-grid">${indexed.map((item) => renderCard(item.a)).join('')}</div>`;
+  const bodyHtml = store.accountsViewMode === 'list'
+    ? `<div class="account-list">${indexed.map((item) => renderListRow(item.a)).join('')}</div>`
+    : `<div class="account-grid">${indexed.map((item) => renderCard(item.a)).join('')}</div>`;
+  const selectedCount = store.selectedAccountIds.size;
+  const batchBarHtml = (store.multiSelectMode && selectedCount > 0)
+    ? `<div class="accounts-batch-bar" id="accountsBatchBar">
+        <span class="batch-bar-count">已选 <strong>${selectedCount}</strong> 个独立窗口</span>
+        <div class="batch-bar-actions">
+          <button class="btn btn-sm" type="button" data-action="batch-op" data-batch-op="add_tags">批量打标签</button>
+          <button class="btn btn-sm" type="button" data-action="batch-op" data-batch-op="remove_tags">批量移除标签</button>
+          <button class="btn btn-sm" type="button" data-action="batch-op" data-batch-op="pin">一键置顶</button>
+          <button class="btn btn-sm" type="button" data-action="batch-op" data-batch-op="unpin">取消置顶</button>
+          <button class="btn btn-sm btn-ghost" type="button" data-action="clear-select">清空</button>
+        </div>
+      </div>`
+    : '';
+  const html = `${dpapiBanner}${bodyHtml}${batchBarHtml}`;
   if (html !== store.lastAccountsHtml) {
     wrap.innerHTML = html;
     store.lastAccountsHtml = html;
@@ -631,10 +772,12 @@ export async function togglePinAccount(id) {
   }
 }
 
-export async function launchAccount(id, mode, btn = null) {
+export async function launchAccount(id, mode, btn = null, url = '') {
   return withButtonBusy(btn, mode === 'app' ? t('common.busy_starting') : t('common.busy_opening'), async () => {
     try {
-      const res = await api(`/api/accounts/${id}/launch`, { method: 'POST', body: JSON.stringify({ mode }) });
+      const payload = { mode };
+      if (url && String(url).trim()) payload.url = String(url).trim();
+      const res = await api(`/api/accounts/${id}/launch`, { method: 'POST', body: JSON.stringify(payload) });
       toast(res.message || t('toast.launched', { proxy: res.proxy }), 'success');
       refreshState();
     } catch (e) {
@@ -887,4 +1030,93 @@ export async function checkAccountHealth(id, btn = null) {
   };
   if (btn) return withButtonBusy(btn, '检测中...', run);
   return run();
+}
+
+export async function runBatchHealthCheck(btn = null) {
+  const run = async () => {
+    try {
+      const res = await api('/api/accounts/health/batch', {
+        method: 'POST',
+        body: JSON.stringify({ scope: 'running' }),
+      });
+      const list = Array.isArray(res.results) ? res.results : (Array.isArray(res.items) ? res.items : []);
+      let healthy = 0;
+      let needsLogin = 0;
+      for (const item of list) {
+        const accId = item.account_id || item.id;
+        if (accId) loginHealthCache.set(accId, item);
+        if (item.status === 'healthy') healthy += 1;
+        else if (item.status === 'needs_login') needsLogin += 1;
+      }
+      store.lastAccountsHtml = null;
+      renderAccounts();
+      const total = Number(res.checked ?? list.length);
+      toast(`已巡检 ${total} 个运行中窗口，正常 ${healthy}，需重登 ${needsLogin}`, needsLogin > 0 ? 'info' : 'success');
+    } catch (e) {
+      toast(`批量巡检失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '巡检中...', run);
+  return run();
+}
+
+export async function runBatchAccountsAction(op, btn = null) {
+  const ids = Array.from(store.selectedAccountIds);
+  if (!ids.length) {
+    toast('请先勾选至少一个独立窗口', 'info');
+    return;
+  }
+  const payload = { account_ids: ids, action: op };
+  if (op === 'add_tags' || op === 'remove_tags') {
+    const promptLabel = op === 'add_tags'
+      ? `为已选的 ${ids.length} 个独立窗口添加标签（逗号或空格分隔）：`
+      : `从已选的 ${ids.length} 个独立窗口移除标签（逗号或空格分隔）：`;
+    const raw = window.prompt(promptLabel, '');
+    if (raw === null) return;
+    const tags = raw.split(/[\s,，]+/).map((s) => s.trim()).filter(Boolean);
+    if (!tags.length) {
+      toast('未输入有效标签', 'info');
+      return;
+    }
+    payload.tags = tags;
+  }
+  const run = async () => {
+    try {
+      const res = await api('/api/accounts/batch', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      const affected = Number(res.updated ?? res.affected ?? ids.length);
+      toast(`已批量更新 ${affected} 个独立窗口`, 'success');
+      store.selectedAccountIds.clear();
+      store.lastAccountsHtml = null;
+      store.lastFilterBarHtml = null;
+      refreshState();
+    } catch (e) {
+      toast(`批量操作失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '处理中...', run);
+  return run();
+}
+
+export async function saveInlineAccountNote(id, nextNote) {
+  const acc = (store.state.accounts || []).find((a) => a.id === id);
+  store.editingNoteAccId = null;
+  store.lastAccountsHtml = null;
+  if (!acc || String(acc.notes || '').trim() === String(nextNote || '').trim()) {
+    renderAccounts();
+    return;
+  }
+  try {
+    await api(`/api/accounts/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ notes: String(nextNote || '').trim() }),
+    });
+    toast('备注已保存', 'success');
+    refreshState();
+  } catch (e) {
+    toast(`保存备注失败：${e.message}`, 'error');
+    renderAccounts();
+  }
 }

@@ -1014,6 +1014,40 @@ class BrowserLauncher:
             "checked_at": checked_at,
         }
 
+    def batch_check_login_health(
+        self,
+        account_ids: list[str],
+        *,
+        max_workers: int = 3,
+        timeout: float = 5.0,
+    ) -> list[dict[str, Any]]:
+        """Run bounded-concurrency (<= 3) zero-cookie page-level health checks across isolated windows."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        clean_ids = list(dict.fromkeys(str(aid).strip() for aid in (account_ids or []) if str(aid).strip()))
+        if not clean_ids:
+            return []
+
+        workers = max(1, min(3, int(max_workers or 3), len(clean_ids)))
+        per_window_timeout = max(0.5, min(5.0, float(timeout or 5.0)))
+
+        def _check_one(aid: str) -> dict[str, Any]:
+            try:
+                res = self.check_login_health(aid, timeout=per_window_timeout)
+            except Exception:
+                res = {
+                    "status": "unknown",
+                    "reason": "健康检测异常，请稍后重试",
+                    "tabs_checked": 0,
+                    "matched_url": "",
+                    "matched_title": "",
+                    "checked_at": time.time(),
+                }
+            return {"account_id": aid, "url": str(res.get("matched_url") or ""), **res}
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(_check_one, clean_ids))
+
     def running_ids(self) -> list[str]:
         candidates: dict[str, set[int]] = {}
         with self._lock:

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 import html
+import io
 import json
 import mimetypes
 import os
@@ -11,6 +13,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -65,6 +68,31 @@ from hub.totp import generate_totp
 from hub.updater import UpdateManager
 
 WEB_DIR = RESOURCE_DIR / "web"
+
+
+def _csv_safe_cell(val: Any) -> str:
+    """Neutralize spreadsheet formula injection (=, +, -, @, tab, CR) in exported CSV cells."""
+    text = str(val if val is not None else "")
+    stripped = text.lstrip(" ")
+    if stripped and stripped[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
+def _send_attachment(
+    handler: BaseHTTPRequestHandler,
+    data: bytes,
+    content_type: str,
+    filename: str,
+) -> None:
+    handler.send_response(HTTPStatus.OK)
+    handler.send_header("Content-Type", content_type)
+    handler.send_header("Content-Length", str(len(data)))
+    handler.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    handler.end_headers()
+    handler.wfile.write(data)
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 18420
 MAX_JSON_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB cap for JSON POST/PUT request bodies
@@ -506,6 +534,54 @@ def make_handler(
                     self._send_json(res)
                     return
 
+                if path == "/api/playbooks/templates":
+                    templates = [
+                        {
+                            "id": "pr-pre-release-check",
+                            "name": "发版前 PR 核查",
+                            "site": "github.com",
+                            "scope": "all",
+                            "description": "发版前按顺序核对 Pull Requests 状态、CI 绿灯与变更说明，不自动合并。",
+                            "content": (
+                                "## 目标\n在发版前核查目标仓库待合并 PR 与 CI 检查状态。\n\n"
+                                "## 操作步骤\n"
+                                "1. 打开仓库 Pull Requests 页面，筛选 `is:open`。\n"
+                                "2. 逐条读取标题、CI 状态与最新评审意见，整理摘要清单。\n"
+                                "3. 严禁自动点击 Merge 或 Close，输出核查结论交由人工确认。"
+                            ),
+                        },
+                        {
+                            "id": "social-post-human-confirm",
+                            "name": "社媒发帖前人工确认",
+                            "site": "general",
+                            "scope": "all",
+                            "description": "填写草稿并截图预览，最终发布按钮必须留给人工点击。",
+                            "content": (
+                                "## 目标\n在指定社媒或社区后台准备好图文草稿。\n\n"
+                                "## 操作步骤\n"
+                                "1. 进入创作后台，填入标题与正文草稿。\n"
+                                "2. 检查排版、配图与可见范围，截取预览图汇报给用户。\n"
+                                "3. 停留在「保存草稿」状态，严禁未经用户再次确认直接点击发布。"
+                            ),
+                        },
+                        {
+                            "id": "dashboard-readonly-patrol",
+                            "name": "后台数据只读巡检",
+                            "site": "general",
+                            "scope": "all",
+                            "description": "只读浏览后台核心指标与告警列表并汇总日报，不修改任何配置。",
+                            "content": (
+                                "## 目标\n定时巡检业务后台核心指标与异常告警。\n\n"
+                                "## 操作步骤\n"
+                                "1. 打开目标后台首页与监控告警页。\n"
+                                "2. 仅使用页面快照与只读查看，提取关键指标、报错数与环比变化。\n"
+                                "3. 严禁修改任何开关、权限或数据记录，完成后输出简明巡检摘要。"
+                            ),
+                        },
+                    ]
+                    self._send_json({"ok": True, "templates": templates})
+                    return
+
                 if path == "/api/playbooks":
                     from hub.playbooks import scan_playbook_risks
 
@@ -566,9 +642,107 @@ def make_handler(
                         lim = int(raw_limit)
                     except ValueError:
                         lim = 50
-                    acc_filter = (qs.get("account_id") or [""])[0].strip() or None
-                    events = store.list_audit_events(limit=lim, account_id=acc_filter)
+                    acc_filter = (qs.get("account_id") or qs.get("account") or [""])[0].strip() or None
+                    tool_filter = (qs.get("tool") or [""])[0].strip() or None
+                    status_filter = (qs.get("status") or [""])[0].strip() or None
+                    q_filter = (qs.get("q") or [""])[0].strip() or None
+                    events = store.list_audit_events(
+                        limit=lim,
+                        account_id=acc_filter,
+                        tool=tool_filter,
+                        status=status_filter,
+                        q=q_filter,
+                    )
                     self._send_json({"events": events, "total": len(events)})
+                    return
+
+                if path == "/api/audit-feed/export":
+                    qs = parse_qs(parsed.query)
+                    fmt = (qs.get("format") or ["csv"])[0].strip().lower()
+                    if fmt not in {"csv", "json"}:
+                        raise ValueError("format 仅支持 csv 或 json")
+                    raw_limit = (qs.get("limit") or ["500"])[0]
+                    try:
+                        lim = int(raw_limit)
+                    except ValueError:
+                        lim = 500
+                    acc_filter = (qs.get("account_id") or qs.get("account") or [""])[0].strip() or None
+                    tool_filter = (qs.get("tool") or [""])[0].strip() or None
+                    status_filter = (qs.get("status") or [""])[0].strip() or None
+                    q_filter = (qs.get("q") or [""])[0].strip() or None
+                    events = store.list_audit_events(
+                        limit=lim,
+                        account_id=acc_filter,
+                        tool=tool_filter,
+                        status=status_filter,
+                        q=q_filter,
+                        max_limit=2000,
+                    )
+                    safe_events = [
+                        {
+                            **ev,
+                            "detail": redact_proxy_url(str(ev.get("detail") or "")),
+                            "ts_iso": datetime.fromtimestamp(float(ev.get("ts") or 0.0)).isoformat(timespec="seconds"),
+                        }
+                        for ev in events
+                    ]
+                    stamp = datetime.now().strftime("%Y%m%d")
+                    if fmt == "json":
+                        payload = json.dumps(
+                            {
+                                "exported_at": datetime.now().isoformat(timespec="seconds"),
+                                "total": len(safe_events),
+                                "filters": {
+                                    "account_id": acc_filter or "",
+                                    "tool": tool_filter or "",
+                                    "status": status_filter or "",
+                                    "q": q_filter or "",
+                                },
+                                "events": safe_events,
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        ).encode("utf-8")
+                        _send_attachment(
+                            self,
+                            payload,
+                            "application/json; charset=utf-8",
+                            f"handoff-audit-{stamp}.json",
+                        )
+                        return
+
+                    buf = io.StringIO()
+                    writer = csv.writer(buf)
+                    writer.writerow([
+                        "id",
+                        "ts_iso",
+                        "account_id",
+                        "account_label",
+                        "tool_name",
+                        "action_type",
+                        "status",
+                        "duration_ms",
+                        "detail",
+                    ])
+                    for ev in safe_events:
+                        writer.writerow([
+                            _csv_safe_cell(ev["id"]),
+                            _csv_safe_cell(ev["ts_iso"]),
+                            _csv_safe_cell(ev["account_id"]),
+                            _csv_safe_cell(ev["account_label"]),
+                            _csv_safe_cell(ev["tool_name"]),
+                            _csv_safe_cell(ev["action_type"]),
+                            _csv_safe_cell(ev["status"]),
+                            _csv_safe_cell(ev["duration_ms"]),
+                            _csv_safe_cell(ev["detail"]),
+                        ])
+                    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+                    _send_attachment(
+                        self,
+                        csv_bytes,
+                        "text/csv; charset=utf-8",
+                        f"handoff-audit-{stamp}.csv",
+                    )
                     return
 
                 if path == "/api/bundles":
@@ -1119,6 +1293,69 @@ def make_handler(
                     if on_accounts_changed:
                         on_accounts_changed()
                     self._send_json(res)
+                    return
+
+                if path == "/api/accounts/batch":
+                    raw_ids = body.get("account_ids")
+                    if not isinstance(raw_ids, list):
+                        raise ValueError("account_ids 必须为数组")
+                    act = str(body.get("action") or "").strip()
+                    raw_tags = body.get("tags")
+                    tags_arg = raw_tags if isinstance(raw_tags, list) else None
+                    res = store.batch_update_accounts(raw_ids, act, tags=tags_arg)
+                    if res["updated_count"] > 0 and on_accounts_changed:
+                        on_accounts_changed()
+                    safe_accs = [sanitize_account_proxy_fields(a) for a in res["accounts"]]
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "updated_count": res["updated_count"],
+                            "accounts": safe_accs,
+                        }
+                    )
+                    return
+
+                if path == "/api/accounts/health/batch":
+                    scope = str(body.get("scope") or "running").strip().lower()
+                    if scope not in {"running", "selected"}:
+                        raise ValueError("scope 仅支持 running 或 selected")
+                    acc_map = {a["id"]: a for a in store.list_accounts()}
+                    if scope == "running":
+                        target_ids = [
+                            aid
+                            for aid in launcher.running_ids()
+                            if aid in acc_map and launcher.get_cdp_info(aid)
+                        ]
+                    else:
+                        raw_ids = body.get("account_ids")
+                        if not isinstance(raw_ids, list):
+                            raise ValueError("selected 模式下 account_ids 必须为数组")
+                        target_ids = [
+                            str(aid).strip()
+                            for aid in raw_ids
+                            if str(aid).strip() in acc_map
+                        ]
+                    raw_results = launcher.batch_check_login_health(target_ids, max_workers=3, timeout=5.0)
+                    enriched_results = [
+                        {
+                            **item,
+                            "label": acc_map[item["account_id"]]["label"],
+                        }
+                        for item in raw_results
+                        if item["account_id"] in acc_map
+                    ]
+                    healthy_cnt = sum(1 for r in enriched_results if r.get("status") == "healthy")
+                    needs_login_cnt = sum(1 for r in enriched_results if r.get("status") == "needs_login")
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "scope": scope,
+                            "checked": len(enriched_results),
+                            "healthy": healthy_cnt,
+                            "needs_login": needs_login_cnt,
+                            "results": enriched_results,
+                        }
+                    )
                     return
 
                 parts = path.strip("/").split("/")

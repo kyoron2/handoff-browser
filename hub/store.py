@@ -283,6 +283,53 @@ def _parse_tags_json(raw: Any) -> list[str]:
         return []
 
 
+def normalize_quick_urls(raw: Any) -> list[dict[str, str]]:
+    """Normalize per-account Quick Launch URLs (max 6, strictly http/https only)."""
+    if raw is None or raw == "":
+        return []
+    items = raw
+    if isinstance(raw, str):
+        try:
+            items = json.loads(raw)
+        except Exception as exc:
+            raise ValueError("quick_urls 必须是有效的 JSON 数组") from exc
+    if not isinstance(items, (list, tuple)):
+        raise ValueError("quick_urls 必须是数组")
+
+    out: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    for entry in items:
+        if not isinstance(entry, dict):
+            raise ValueError("quick_urls 的每一项必须是包含 label 和 url 的对象")
+        url_str = str(entry.get("url") or "").strip()
+        if not url_str:
+            continue
+        parsed = urlparse(url_str)
+        if (parsed.scheme or "").lower() not in ("http", "https") or not parsed.netloc:
+            raise ValueError(f"常用直达链接仅支持 http/https 网址：{url_str}")
+        label_str = str(entry.get("label") or "").strip()
+        if not label_str:
+            host = (parsed.hostname or "").lower()
+            label_str = host[4:] if host.startswith("www.") else (host or "快捷链接")
+        label_str = label_str[:24]
+        key = url_str.lower()
+        if key not in seen_urls:
+            seen_urls.add(key)
+            out.append({"label": label_str, "url": url_str})
+        if len(out) > 6:
+            raise ValueError("每个独立窗口最多配置 6 个常用直达链接")
+    return out
+
+
+def _parse_quick_urls_json(raw: Any) -> list[dict[str, str]]:
+    if not raw:
+        return []
+    try:
+        return normalize_quick_urls(raw)
+    except Exception:
+        return []
+
+
 _DOMAIN_RULE_RE = re.compile(
     r"^(?:localhost|127\.0\.0\.1|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)$"
 )
@@ -406,6 +453,7 @@ class VaultStore:
                     ai_readonly INTEGER NOT NULL DEFAULT 0,
                     ai_paused INTEGER NOT NULL DEFAULT 0,
                     ai_allowed_domains TEXT NOT NULL DEFAULT '',
+                    quick_urls TEXT NOT NULL DEFAULT '[]',
                     last_launched_at REAL DEFAULT 0,
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
@@ -424,6 +472,8 @@ class VaultStore:
                 conn.execute("ALTER TABLE accounts ADD COLUMN ai_paused INTEGER NOT NULL DEFAULT 0")
             if "ai_allowed_domains" not in cols:
                 conn.execute("ALTER TABLE accounts ADD COLUMN ai_allowed_domains TEXT NOT NULL DEFAULT ''")
+            if "quick_urls" not in cols:
+                conn.execute("ALTER TABLE accounts ADD COLUMN quick_urls TEXT NOT NULL DEFAULT '[]'")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS audit_log (
@@ -533,6 +583,7 @@ class VaultStore:
             "ai_allowed_domains_list": [
                 d for d in (str(row["ai_allowed_domains"] or "").split(",") if "ai_allowed_domains" in row.keys() else []) if d
             ],
+            "quick_urls": _parse_quick_urls_json(row["quick_urls"]) if "quick_urls" in row.keys() else [],
             "has_password": bool(row["password_enc"]),
             "has_totp": has_totp,
             "totp": totp_preview,
@@ -592,6 +643,7 @@ class VaultStore:
         notes = (data.get("notes") or "").strip()
         pinned = 1 if bool(data.get("pinned", False)) else 0
         tags_json = json.dumps(_normalize_tags(data.get("tags")), ensure_ascii=False)
+        quick_urls_json = json.dumps(normalize_quick_urls(data.get("quick_urls")), ensure_ascii=False)
 
         password_enc = dpapi_encrypt(data.get("password") or "")
         totp_enc = dpapi_encrypt(totp_norm)
@@ -604,12 +656,12 @@ class VaultStore:
                 INSERT INTO accounts (
                     id, label, email, tier, browser, proxy_url, app_url, color, notes,
                     password_enc, totp_secret_enc, backup_codes_enc, extra_keys_enc,
-                    pinned, tags, last_launched_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    pinned, tags, quick_urls, last_launched_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
                 (
                     acc_id, label, email, tier, browser, proxy_url, app_url, color, notes,
-                    password_enc, totp_enc, backup_enc, extra_enc, pinned, tags_json, now, now,
+                    password_enc, totp_enc, backup_enc, extra_enc, pinned, tags_json, quick_urls_json, now, now,
                 ),
             )
             conn.commit()
@@ -651,6 +703,11 @@ class VaultStore:
                 if "tags" in data
                 else (row["tags"] or "[]")
             )
+            quick_urls_json = (
+                json.dumps(normalize_quick_urls(data.get("quick_urls")), ensure_ascii=False)
+                if "quick_urls" in data
+                else (row["quick_urls"] if "quick_urls" in row.keys() and row["quick_urls"] else "[]")
+            )
 
             # For secret fields: only overwrite when explicitly provided (non-None)
             password_enc = row["password_enc"]
@@ -675,12 +732,12 @@ class VaultStore:
                 UPDATE accounts SET
                     label=?, email=?, tier=?, browser=?, proxy_url=?, app_url=?, color=?, notes=?,
                     password_enc=?, totp_secret_enc=?, backup_codes_enc=?, extra_keys_enc=?,
-                    pinned=?, tags=?, updated_at=?
+                    pinned=?, tags=?, quick_urls=?, updated_at=?
                 WHERE id=?
                 """,
                 (
                     label, email, tier, browser, proxy_url, app_url, color, notes,
-                    password_enc, totp_enc, backup_enc, extra_enc, pinned, tags_json, time.time(), account_id,
+                    password_enc, totp_enc, backup_enc, extra_enc, pinned, tags_json, quick_urls_json, time.time(), account_id,
                 ),
             )
             conn.commit()
@@ -795,36 +852,126 @@ class VaultStore:
             "duration_ms": dur,
         }
 
+    def batch_update_accounts(
+        self,
+        account_ids: list[str],
+        action: str,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Batch update non-sensitive metadata (tags / pinned) for multiple accounts.
+
+        Strictly never touches encrypted credential columns or proxy URLs.
+        """
+        act = str(action or "").strip().lower()
+        if act not in {"add_tags", "remove_tags", "pin", "unpin"}:
+            raise ValueError(f"不支持的批量操作: {action}，允许值: add_tags, remove_tags, pin, unpin")
+
+        clean_ids = list(dict.fromkeys(str(aid).strip() for aid in (account_ids or []) if str(aid).strip()))
+        if not clean_ids:
+            raise ValueError("请至少选择一个独立窗口")
+
+        norm_tags = _normalize_tags(tags) if act in {"add_tags", "remove_tags"} else []
+        if act in {"add_tags", "remove_tags"} and not norm_tags:
+            raise ValueError("请至少提供一个有效标签")
+
+        now = time.time()
+        updated_ids: list[str] = []
+        with self._lock, self._connect() as conn:
+            for aid in clean_ids:
+                row = conn.execute("SELECT id, tags, pinned FROM accounts WHERE id = ?", (aid,)).fetchone()
+                if not row:
+                    continue
+                if act == "pin":
+                    conn.execute("UPDATE accounts SET pinned = 1, updated_at = ? WHERE id = ?", (now, aid))
+                    updated_ids.append(aid)
+                elif act == "unpin":
+                    conn.execute("UPDATE accounts SET pinned = 0, updated_at = ? WHERE id = ?", (now, aid))
+                    updated_ids.append(aid)
+                elif act == "add_tags":
+                    existing = _parse_tags_json(row["tags"])
+                    merged = _normalize_tags([*existing, *norm_tags])
+                    conn.execute(
+                        "UPDATE accounts SET tags = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(merged, ensure_ascii=False), now, aid),
+                    )
+                    updated_ids.append(aid)
+                elif act == "remove_tags":
+                    remove_set = {t.lower() for t in norm_tags}
+                    existing = _parse_tags_json(row["tags"])
+                    remaining = [t for t in existing if t.lower() not in remove_set]
+                    conn.execute(
+                        "UPDATE accounts SET tags = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(remaining, ensure_ascii=False), now, aid),
+                    )
+                    updated_ids.append(aid)
+            conn.commit()
+
+        updated_accounts = [acc for aid in updated_ids if (acc := self.get_account(aid)) is not None]
+        return {
+            "updated_count": len(updated_accounts),
+            "accounts": updated_accounts,
+        }
+
     def list_audit_events(
         self,
         limit: int = 50,
         account_id: str | None = None,
+        tool: str | None = None,
+        status: str | None = None,
+        q: str | None = None,
+        max_limit: int = 500,
     ) -> list[dict[str, Any]]:
-        """Return most recent MCP operation audit entries (newest first)."""
-        lim = max(1, min(int(limit or 50), 500))
+        """Return most recent MCP operation audit entries (newest first) with optional multi-field filters."""
+        cap = max(1, min(int(max_limit or 500), 2000))
+        lim = max(1, min(int(limit or 50), cap))
         acc_filter = (account_id or "").strip()
-        with self._lock, self._connect() as conn:
-            if acc_filter:
-                rows = conn.execute(
-                    """
-                    SELECT id, ts, account_id, account_label, tool_name, action_type, status, detail, duration_ms
-                    FROM audit_log
-                    WHERE account_id = ?
-                    ORDER BY ts DESC, id DESC
-                    LIMIT ?
-                    """,
-                    (acc_filter, lim),
-                ).fetchall()
+        tool_filter = (tool or "").strip()
+        status_filter = (status or "").strip().lower()
+        q_filter = (q or "").strip()
+
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        if acc_filter:
+            clauses.append("(account_id = ? OR LOWER(account_label) = LOWER(?))")
+            params.extend([acc_filter, acc_filter])
+
+        if tool_filter:
+            escaped_tool = tool_filter.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            clauses.append("LOWER(tool_name) LIKE LOWER(?) ESCAPE '\\'")
+            params.append(f"%{escaped_tool}%")
+
+        if status_filter and status_filter not in {"all", "全部"}:
+            if status_filter == "blocked":
+                clauses.append("LOWER(status) LIKE 'blocked%'")
             else:
-                rows = conn.execute(
-                    """
-                    SELECT id, ts, account_id, account_label, tool_name, action_type, status, detail, duration_ms
-                    FROM audit_log
-                    ORDER BY ts DESC, id DESC
-                    LIMIT ?
-                    """,
-                    (lim,),
-                ).fetchall()
+                clauses.append("LOWER(status) = ?")
+                params.append(status_filter)
+
+        if q_filter:
+            escaped_q = q_filter.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like_q = f"%{escaped_q}%"
+            clauses.append(
+                "(LOWER(account_label) LIKE LOWER(?) ESCAPE '\\'"
+                " OR LOWER(tool_name) LIKE LOWER(?) ESCAPE '\\'"
+                " OR LOWER(action_type) LIKE LOWER(?) ESCAPE '\\'"
+                " OR LOWER(status) LIKE LOWER(?) ESCAPE '\\'"
+                " OR LOWER(detail) LIKE LOWER(?) ESCAPE '\\')"
+            )
+            params.extend([like_q, like_q, like_q, like_q, like_q])
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"""
+            SELECT id, ts, account_id, account_label, tool_name, action_type, status, detail, duration_ms
+            FROM audit_log
+            {where_sql}
+            ORDER BY ts DESC, id DESC
+            LIMIT ?
+        """
+        params.append(lim)
+
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
         return [
             {
                 "id": int(r["id"]),

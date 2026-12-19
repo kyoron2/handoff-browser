@@ -12,7 +12,7 @@ export const LEGACY_STATE_CACHE_KEYS = ['handoff_state_cache_v1'];
 export const CACHED_ACCOUNT_FIELDS = [
   'id', 'label', 'color', 'pinned', 'running', 'tags', 'browser',
   'has_totp', 'has_password', 'has_backup_codes', 'has_extra_keys',
-  'playbooks_count', 'size_mb',
+  'playbooks_count', 'size_mb', 'quick_urls',
 ];
 export const CACHED_SETTING_FIELDS = ['flclash_host', 'flclash_port', 'default_browser'];
 
@@ -55,8 +55,20 @@ export const store = {
 
   activeView: 'accounts',
   activeFilter: 'all', // 'all' | 'running' | 'pinned' | 'tag:<name>'
+  accountsViewMode: (() => {
+    try {
+      const v = localStorage.getItem('handoff_accounts_view');
+      return v === 'list' ? 'list' : 'card';
+    } catch {
+      return 'card';
+    }
+  })(),
   searchQuery: '',
   openMenuAccId: null,
+  openGuardAccId: null,
+  multiSelectMode: false,
+  selectedAccountIds: new Set(),
+  editingNoteAccId: null,
 
   // Agent Unified MCP & Skill state
   unifiedMcpData: null,

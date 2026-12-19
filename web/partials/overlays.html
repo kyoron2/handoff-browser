@@ -256,6 +256,14 @@
             </div>
             <input class="input" id="accUrl" placeholder="https://mail.google.com" />
           </label>
+
+          <div class="quick-urls-section">
+            <div class="quick-urls-head">
+              <span class="field-label">常用直达链接 <span class="field-hint">（最多 3 个，卡片底部一键在独立窗口打开）</span></span>
+              <button class="btn btn-sm" id="accAddQuickUrlBtn" type="button">+ 添加链接</button>
+            </div>
+            <div class="quick-urls-list" id="accQuickUrlsList"></div>
+          </div>
         </div>
 
         <!-- Tab: Playbooks (existing accounts only) -->
@@ -411,14 +419,53 @@
       </button>
     </div>
 
-    <div class="cockpit-toolbar">
-      <select class="input cockpit-filter-select" id="cockpitAccountFilter" aria-label="按独立窗口筛选">
-        <option value="">全部独立窗口</option>
-      </select>
-      <span class="pill-tag" id="cockpitTotalBadge">0 条</span>
-      <div class="cockpit-toolbar-actions">
-        <button class="btn btn-sm" id="cockpitRefreshBtn" type="button">刷新</button>
-        <button class="btn btn-sm btn-ghost" id="cockpitClearBtn" type="button">清空记录</button>
+    <div class="cockpit-stats-strip" id="cockpitStatsStrip">
+      <div class="cockpit-stat-cell">
+        <span class="cockpit-stat-label">活跃租约</span>
+        <strong class="cockpit-stat-val" id="cockpitStatLeases">0</strong>
+      </div>
+      <div class="cockpit-stat-cell">
+        <span class="cockpit-stat-label">今日操作</span>
+        <strong class="cockpit-stat-val" id="cockpitStatToday">0</strong>
+      </div>
+      <div class="cockpit-stat-cell">
+        <span class="cockpit-stat-label">已拦截</span>
+        <strong class="cockpit-stat-val is-warn" id="cockpitStatBlocked">0</strong>
+      </div>
+    </div>
+
+    <div class="cockpit-toolbar cockpit-toolbar-v2">
+      <div class="cockpit-filter-row">
+        <select class="input cockpit-filter-select" id="cockpitAccountFilter" aria-label="按独立窗口筛选">
+          <option value="">全部独立窗口</option>
+        </select>
+        <select class="input cockpit-filter-mini" id="cockpitToolFilter" aria-label="按动作类型筛选">
+          <option value="">全部动作</option>
+          <option value="navigate">导航</option>
+          <option value="click">点击</option>
+          <option value="type">输入</option>
+          <option value="snapshot">截图快照</option>
+        </select>
+        <select class="input cockpit-filter-mini" id="cockpitStatusFilter" aria-label="按状态筛选">
+          <option value="">全部状态</option>
+          <option value="ok">已放行</option>
+          <option value="blocked">已拦截</option>
+          <option value="error">报错</option>
+        </select>
+        <input class="input cockpit-filter-search" id="cockpitQueryInput" type="text" placeholder="搜索工具或详情关键词..." autocomplete="off" />
+      </div>
+      <div class="cockpit-toolbar-sub">
+        <span class="pill-tag" id="cockpitTotalBadge">0 条</span>
+        <div class="cockpit-toolbar-actions">
+          <label class="cockpit-autorefresh-toggle" title="每 5 秒自动拉取最新 AI 操作记录">
+            <input type="checkbox" id="cockpitAutoRefreshChk" />
+            <span>自动刷新 5s</span>
+          </label>
+          <button class="btn btn-sm" id="cockpitExportCsvBtn" type="button" title="导出当前筛选结果为 CSV">导出 CSV</button>
+          <button class="btn btn-sm" id="cockpitExportJsonBtn" type="button" title="导出当前筛选结果为 JSON">导出 JSON</button>
+          <button class="btn btn-sm" id="cockpitRefreshBtn" type="button">刷新</button>
+          <button class="btn btn-sm btn-ghost" id="cockpitClearBtn" type="button">清空</button>
+        </div>
       </div>
     </div>
 
@@ -451,7 +498,12 @@
       </div>
     </div>
 
-    <div class="drawer-body cockpit-body">
+    <div class="drawer-body cockpit-body playbooks-body">
+      <div id="pbTemplateBar" class="pb-template-bar">
+        <span class="pb-template-label">常用模板：</span>
+        <div id="pbTemplateChips" class="pb-template-chips"></div>
+      </div>
+
       <div id="pbGlobalEditor" class="pb-global-editor" style="display:none">
         <div class="form-grid" style="margin-bottom:10px">
           <label class="field">

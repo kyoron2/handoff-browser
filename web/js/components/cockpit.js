@@ -7,7 +7,59 @@ import { store, refreshState } from '../core/state.js';
 import { $, esc, toast, withButtonBusy } from '../core/utils.js';
 
 let cockpitAccountFilter = '';
+let cockpitToolFilter = '';
+let cockpitStatusFilter = '';
+let cockpitQuery = '';
 let cockpitLoading = false;
+let cockpitAutoRefreshTimer = null;
+
+function buildCockpitFilterParams(extra = {}) {
+  const qs = new URLSearchParams(extra);
+  if (cockpitAccountFilter) qs.set('account_id', cockpitAccountFilter);
+  if (cockpitToolFilter) qs.set('tool', cockpitToolFilter);
+  if (cockpitStatusFilter) qs.set('status', cockpitStatusFilter);
+  if (cockpitQuery.trim()) qs.set('q', cockpitQuery.trim());
+  return qs;
+}
+
+function updateCockpitStats(leases, events) {
+  const now = new Date();
+  const startOfTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const list = Array.isArray(events) ? events : [];
+  const todayCount = list.filter((ev) => {
+    const n = Number(ev.ts);
+    if (!Number.isFinite(n) || n <= 0) return false;
+    const ms = n > 1e12 ? n : n * 1000;
+    return ms >= startOfTodayMs;
+  }).length;
+  const blockedCount = list.filter((ev) => String(ev.status || '').startsWith('blocked_')).length;
+
+  const leaseEl = $('cockpitStatLeases');
+  const todayEl = $('cockpitStatToday');
+  const blockedEl = $('cockpitStatBlocked');
+  if (leaseEl) leaseEl.textContent = String(Array.isArray(leases) ? leases.length : 0);
+  if (todayEl) todayEl.textContent = String(todayCount);
+  if (blockedEl) blockedEl.textContent = String(blockedCount);
+}
+
+export function setCockpitAutoRefresh(enabled) {
+  if (cockpitAutoRefreshTimer) {
+    clearInterval(cockpitAutoRefreshTimer);
+    cockpitAutoRefreshTimer = null;
+  }
+  const chk = $('cockpitAutoRefreshChk');
+  if (chk) chk.checked = Boolean(enabled);
+  if (enabled) {
+    cockpitAutoRefreshTimer = setInterval(() => {
+      const drawer = $('cockpitDrawer');
+      if (drawer && drawer.classList.contains('open')) {
+        refreshCockpitFeed();
+      } else {
+        setCockpitAutoRefresh(false);
+      }
+    }, 5000);
+  }
+}
 
 function formatEventTime(ts) {
   const n = Number(ts);
@@ -127,16 +179,18 @@ export async function refreshCockpitFeed(btn = null) {
   cockpitLoading = true;
   const run = async () => {
     try {
-      const qs = new URLSearchParams({ limit: '50' });
-      if (cockpitAccountFilter) qs.set('account_id', cockpitAccountFilter);
+      const qs = buildCockpitFilterParams({ limit: '50' });
       const [feedRes, leaseRes] = await Promise.all([
         api(`/api/audit-feed?${qs.toString()}`),
         api('/api/ai-leases').catch(() => ({ leases: [] })),
       ]);
-      renderActiveLeases(leaseRes.leases || []);
-      renderAuditEvents(feedRes.events || []);
+      const leases = leaseRes.leases || [];
+      const events = feedRes.events || [];
+      updateCockpitStats(leases, events);
+      renderActiveLeases(leases);
+      renderAuditEvents(events);
       const countEl = $('cockpitTotalBadge');
-      if (countEl) countEl.textContent = `${Number(feedRes.total || (feedRes.events || []).length)} 条`;
+      if (countEl) countEl.textContent = `${Number(feedRes.total || events.length)} 条`;
     } catch (e) {
       toast(`读取 AI 操作审计流失败：${e.message}`, 'error');
     } finally {
@@ -172,6 +226,7 @@ export function openCockpitDrawer() {
 }
 
 export function closeCockpitDrawer() {
+  setCockpitAutoRefresh(false);
   const drawer = $('cockpitDrawer');
   if (drawer) drawer.classList.remove('open');
 }
@@ -179,6 +234,34 @@ export function closeCockpitDrawer() {
 export function setCockpitAccountFilter(accountId) {
   cockpitAccountFilter = accountId || '';
   refreshCockpitFeed();
+}
+
+export function setCockpitToolFilter(tool) {
+  cockpitToolFilter = tool || '';
+  refreshCockpitFeed();
+}
+
+export function setCockpitStatusFilter(status) {
+  cockpitStatusFilter = status || '';
+  refreshCockpitFeed();
+}
+
+export function setCockpitQuery(q) {
+  cockpitQuery = q || '';
+  refreshCockpitFeed();
+}
+
+export function exportCockpitAudit(format) {
+  const fmt = format === 'json' ? 'json' : 'csv';
+  const qs = buildCockpitFilterParams({ format: fmt });
+  const url = `/api/audit-feed/export?${qs.toString()}`;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `handoff-audit.${fmt}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  toast(`正在导出 ${fmt.toUpperCase()} 审计报告`, 'info');
 }
 
 export async function clearCockpitFeed(btn = null) {

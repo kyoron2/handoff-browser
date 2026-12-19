@@ -37,6 +37,9 @@ import {
   runBundleAction,
   releaseAiLease,
   checkAccountHealth,
+  runBatchHealthCheck,
+  runBatchAccountsAction,
+  saveInlineAccountNote,
   openDomainGuardModal,
   closeDomainGuardModal,
   saveDomainGuard,
@@ -46,6 +49,11 @@ import {
   closeCockpitDrawer,
   refreshCockpitFeed,
   setCockpitAccountFilter,
+  setCockpitToolFilter,
+  setCockpitStatusFilter,
+  setCockpitQuery,
+  setCockpitAutoRefresh,
+  exportCockpitAudit,
   clearCockpitFeed,
   forceReleaseCockpitLease,
 } from './components/cockpit.js';
@@ -54,6 +62,7 @@ import {
   closePlaybooksDrawer,
   refreshPlaybooksDrawer,
   setPlaybookSearchQuery,
+  applyPlaybookTemplate,
   openGlobalPlaybookNew,
   openGlobalPlaybookEdit,
   closeGlobalPlaybookEditor,
@@ -124,6 +133,8 @@ import {
   openAccountDrawer,
   closeDrawer,
   saveDrawerAccount,
+  addQuickUrlRow,
+  removeQuickUrlRow,
   setDrawerProxyMode,
   refreshDrawerProxyHint,
   clearDrawerProxyTestResult,
@@ -433,6 +444,31 @@ function bindEvents() {
   if (cockpitFilter) {
     cockpitFilter.addEventListener('change', (e) => setCockpitAccountFilter(e.target.value));
   }
+  const cockpitToolFilter = $('cockpitToolFilter');
+  if (cockpitToolFilter) {
+    cockpitToolFilter.addEventListener('change', (e) => setCockpitToolFilter(e.target.value));
+  }
+  const cockpitStatusFilter = $('cockpitStatusFilter');
+  if (cockpitStatusFilter) {
+    cockpitStatusFilter.addEventListener('change', (e) => setCockpitStatusFilter(e.target.value));
+  }
+  const cockpitQueryInput = $('cockpitQueryInput');
+  if (cockpitQueryInput) {
+    let cqTimer = null;
+    cockpitQueryInput.addEventListener('input', (e) => {
+      const val = e.target.value;
+      clearTimeout(cqTimer);
+      cqTimer = setTimeout(() => setCockpitQuery(val), 220);
+    });
+  }
+  const cockpitExportCsvBtn = $('cockpitExportCsvBtn');
+  if (cockpitExportCsvBtn) {
+    cockpitExportCsvBtn.addEventListener('click', () => exportCockpitAudit('csv'));
+  }
+  const cockpitExportJsonBtn = $('cockpitExportJsonBtn');
+  if (cockpitExportJsonBtn) {
+    cockpitExportJsonBtn.addEventListener('click', () => exportCockpitAudit('json'));
+  }
   const cockpitRefreshBtn = $('cockpitRefreshBtn');
   if (cockpitRefreshBtn) {
     cockpitRefreshBtn.addEventListener('click', (e) => refreshCockpitFeed(e.currentTarget));
@@ -440,6 +476,32 @@ function bindEvents() {
   const cockpitClearBtn = $('cockpitClearBtn');
   if (cockpitClearBtn) {
     cockpitClearBtn.addEventListener('click', (e) => clearCockpitFeed(e.currentTarget));
+  }
+  const cockpitAutoRefreshChk = $('cockpitAutoRefreshChk');
+  if (cockpitAutoRefreshChk) {
+    cockpitAutoRefreshChk.addEventListener('change', (e) => setCockpitAutoRefresh(e.target.checked));
+  }
+  const pbTemplateChips = $('pbTemplateChips');
+  if (pbTemplateChips) {
+    pbTemplateChips.addEventListener('click', (e) => {
+      const tplBtn = e.target.closest('[data-pb-apply-tpl]');
+      if (tplBtn) {
+        applyPlaybookTemplate(Number(tplBtn.dataset.pbApplyTpl));
+      }
+    });
+  }
+  const accAddQuickUrlBtn = $('accAddQuickUrlBtn');
+  if (accAddQuickUrlBtn) {
+    accAddQuickUrlBtn.addEventListener('click', addQuickUrlRow);
+  }
+  const accQuickUrlsList = $('accQuickUrlsList');
+  if (accQuickUrlsList) {
+    accQuickUrlsList.addEventListener('click', (e) => {
+      const rmBtn = e.target.closest('[data-qurl-remove]');
+      if (rmBtn) {
+        removeQuickUrlRow(Number(rmBtn.dataset.qurlRemove));
+      }
+    });
   }
   const cockpitLeaseSection = $('cockpitLeaseSection');
   if (cockpitLeaseSection) {
@@ -457,6 +519,33 @@ function bindEvents() {
     renderAccounts();
   });
   $('accountFilterBar').addEventListener('click', (e) => {
+    const barActionBtn = e.target.closest('[data-bar-action]');
+    if (barActionBtn) {
+      const act = barActionBtn.dataset.barAction;
+      if (act === 'toggle-multiselect') {
+        store.multiSelectMode = !store.multiSelectMode;
+        if (!store.multiSelectMode) store.selectedAccountIds.clear();
+        store.lastFilterBarHtml = null;
+        store.lastAccountsHtml = null;
+        renderAccounts();
+        return;
+      }
+      if (act === 'batch-health-check') {
+        return runBatchHealthCheck(barActionBtn);
+      }
+    }
+    const viewBtn = e.target.closest('[data-view-mode]');
+    if (viewBtn) {
+      const mode = viewBtn.dataset.viewMode === 'list' ? 'list' : 'card';
+      store.accountsViewMode = mode;
+      try {
+        localStorage.setItem('handoff_accounts_view', mode);
+      } catch {}
+      store.lastFilterBarHtml = null;
+      store.lastAccountsHtml = null;
+      renderAccounts();
+      return;
+    }
     const bundleBtn = e.target.closest('[data-bundle-action]');
     if (bundleBtn) {
       return runBundleAction(bundleBtn.dataset.bundleAction, bundleBtn.dataset.tag || '', bundleBtn);
@@ -487,13 +576,22 @@ function bindEvents() {
 
     if (action === 'toggle-menu') {
       e.stopPropagation();
+      store.openGuardAccId = null;
       store.openMenuAccId = store.openMenuAccId === id ? null : id;
       renderAccounts();
       return;
     }
-
-    if (store.openMenuAccId) {
+    if (action === 'toggle-guard-popover') {
+      e.stopPropagation();
       store.openMenuAccId = null;
+      store.openGuardAccId = store.openGuardAccId === id ? null : id;
+      renderAccounts();
+      return;
+    }
+
+    if (store.openMenuAccId || store.openGuardAccId) {
+      store.openMenuAccId = null;
+      store.openGuardAccId = null;
       renderAccounts();
     }
 
@@ -520,6 +618,36 @@ function bindEvents() {
       }).catch((err) => toast(err.message, 'error'));
       return;
     }
+    if (action === 'toggle-select') {
+      if (store.selectedAccountIds.has(id)) {
+        store.selectedAccountIds.delete(id);
+      } else {
+        store.selectedAccountIds.add(id);
+      }
+      store.lastAccountsHtml = null;
+      renderAccounts();
+      return;
+    }
+    if (action === 'clear-select') {
+      store.selectedAccountIds.clear();
+      store.lastAccountsHtml = null;
+      renderAccounts();
+      return;
+    }
+    if (action === 'batch-op') {
+      return runBatchAccountsAction(btn.dataset.batchOp || '', btn);
+    }
+    if (action === 'start-edit-note') {
+      store.editingNoteAccId = id;
+      store.lastAccountsHtml = null;
+      renderAccounts();
+      const inp = document.querySelector(`[data-inline-note-id="${id}"]`);
+      if (inp) {
+        inp.focus();
+        inp.select();
+      }
+      return;
+    }
     if (action === 'toggle-pin') return togglePinAccount(id);
     if (action === 'toggle-ai-readonly') return toggleAiGuard(id, 'ai_readonly', btn.dataset.current === '1', btn);
     if (action === 'toggle-ai-paused') return toggleAiGuard(id, 'ai_paused', btn.dataset.current === '1', btn);
@@ -527,6 +655,7 @@ function bindEvents() {
     if (action === 'release-ai-lease') return releaseAiLease(id, btn);
     if (action === 'check-health') return checkAccountHealth(id, btn);
     if (action === 'launch') return launchAccount(id, btn.dataset.mode || 'normal', btn);
+    if (action === 'launch-url') return launchAccount(id, 'normal', btn, btn.dataset.url || '');
     if (action === 'reauth') return reauthAccount(id, btn);
     if (action === 'stop') return stopAccount(id, btn);
     if (action === 'open-cdp') return openCdpModal(id);
@@ -550,12 +679,41 @@ function bindEvents() {
     }
   });
 
-  // Close overflow menu on outside click
-  document.addEventListener('click', (e) => {
-    if (store.openMenuAccId && !e.target.closest('.menu-anchor')) {
-      store.openMenuAccId = null;
+  // Inline note save on Enter/Blur, cancel on Escape
+  $('accountsContainer').addEventListener('keydown', (e) => {
+    const inp = e.target.closest('.card-note-inline-input');
+    if (!inp) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      inp.blur();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      store.editingNoteAccId = null;
+      store.lastAccountsHtml = null;
       renderAccounts();
     }
+  });
+  $('accountsContainer').addEventListener('focusout', (e) => {
+    const inp = e.target.closest('.card-note-inline-input');
+    if (!inp) return;
+    const id = inp.dataset.inlineNoteId;
+    if (id && store.editingNoteAccId === id) {
+      saveInlineAccountNote(id, inp.value);
+    }
+  });
+
+  // Close overflow menu & guard popover on outside click
+  document.addEventListener('click', (e) => {
+    let changed = false;
+    if (store.openMenuAccId && !e.target.closest('.menu-anchor')) {
+      store.openMenuAccId = null;
+      changed = true;
+    }
+    if (store.openGuardAccId && !e.target.closest('.guard-anchor')) {
+      store.openGuardAccId = null;
+      changed = true;
+    }
+    if (changed) renderAccounts();
   });
 
   // Drawer controls
