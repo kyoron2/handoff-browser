@@ -279,3 +279,35 @@ export async function clearCockpitFeed(btn = null) {
   if (btn) return withButtonBusy(btn, '清空中...', run);
   return run();
 }
+
+export async function pauseAllAiGuards(btn = null) {
+  const run = async () => {
+    try {
+      const res = await api('/api/ai-guard/pause-all', { method: 'POST', body: JSON.stringify({}) });
+      const count = Number(res.updated ?? res.affected ?? 0);
+      toast(`已紧急暂停全部 AI 接管（影响 ${count} 个独立窗口）`, 'info');
+      refreshState();
+      await refreshCockpitFeed();
+    } catch (e) {
+      toast(`暂停全部 AI 失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '暂停中...', run);
+  return run();
+}
+
+export async function resumeAllAiGuards(btn = null) {
+  const run = async () => {
+    try {
+      const res = await api('/api/ai-guard/resume-all', { method: 'POST', body: JSON.stringify({}) });
+      const count = Number(res.updated ?? res.affected ?? 0);
+      toast(`已恢复全部独立窗口的 AI 接管（共 ${count} 个）`, 'success');
+      refreshState();
+      await refreshCockpitFeed();
+    } catch (e) {
+      toast(`恢复全部 AI 失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, '恢复中...', run);
+  return run();
+}

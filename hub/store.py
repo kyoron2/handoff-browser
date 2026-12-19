@@ -831,6 +831,29 @@ class VaultStore:
             conn.commit()
         return self.get_account(account_id)  # type: ignore[return-value]
 
+    def set_all_ai_paused(self, paused: bool) -> int:
+        """Globally pause or resume AI access across all isolated windows and log a system audit entry."""
+        val = 1 if bool(paused) else 0
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("UPDATE accounts SET ai_paused = ?, updated_at = ?", (val, now))
+            affected = int(cur.rowcount or 0)
+            conn.commit()
+        self.append_audit_event(
+            account_id="*",
+            account_label="全部独立窗口",
+            tool_name="pause_all_ai" if paused else "resume_all_ai",
+            action_type="system",
+            status="ok",
+            detail=(
+                f"用户触发全局 AI 一键急停，已锁定 {affected} 个独立窗口"
+                if paused
+                else f"用户触发全局 AI 恢复，已解锁 {affected} 个独立窗口"
+            ),
+            duration_ms=0.0,
+        )
+        return affected
+
     def append_audit_event(
         self,
         account_id: str,

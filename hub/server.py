@@ -686,6 +686,99 @@ def make_handler(
                     self._send_json({"ok": True, **recent_data})
                     return
 
+                if path == "/api/accounts/export-inventory":
+                    qs = parse_qs(parsed.query)
+                    fmt = (qs.get("format") or ["markdown"])[0].strip().lower()
+                    if fmt not in {"markdown", "md", "json"}:
+                        raise ValueError("format 仅支持 markdown 或 json")
+
+                    profiles_by_id = {p["id"]: p for p in store.list_proxy_profiles(include_raw_url=False)}
+                    raw_accounts = store.list_accounts()
+                    inventory: list[dict[str, Any]] = []
+                    for acc in raw_accounts:
+                        prof_id = str(acc.get("proxy_profile_id") or "").strip()
+                        if prof_id and prof_id in profiles_by_id:
+                            proxy_disp = f"{profiles_by_id[prof_id]['name']} ({profiles_by_id[prof_id]['proxy_url_masked']})"
+                        else:
+                            raw_p = str(acc.get("proxy_url") or "").strip()
+                            proxy_disp = "直连" if (not raw_p or raw_p.lower() == "direct") else redact_proxy_url(raw_p)
+
+                        inventory.append({
+                            "id": str(acc["id"]),
+                            "label": str(acc.get("label") or ""),
+                            "email": str(acc.get("email") or ""),
+                            "browser": str(acc.get("browser") or "edge"),
+                            "tags": list(acc.get("tags") or []),
+                            "pinned": bool(acc.get("pinned")),
+                            "proxy_display": proxy_disp,
+                            "ai_readonly": bool(acc.get("ai_readonly")),
+                            "ai_paused": bool(acc.get("ai_paused")),
+                            "ai_allowed_domains": str(acc.get("ai_allowed_domains") or ""),
+                            "quick_urls": list(acc.get("quick_urls") or []),
+                            "open_count": int(acc.get("open_count") or 0),
+                            "notes": redact_proxy_url(str(acc.get("notes") or "")),
+                        })
+
+                    stamp = datetime.now().strftime("%Y%m%d")
+                    if fmt == "json":
+                        payload = json.dumps(
+                            {
+                                "exported_at": datetime.now().isoformat(timespec="seconds"),
+                                "sanitized": True,
+                                "total": len(inventory),
+                                "accounts": inventory,
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        ).encode("utf-8")
+                        _send_attachment(
+                            self,
+                            payload,
+                            "application/json; charset=utf-8",
+                            f"handoff-inventory-{stamp}.json",
+                        )
+                        return
+
+                    md_lines = [
+                        "# Handoff 独立窗口脱敏资产清单",
+                        "",
+                        f"> 导出时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')} · 共 {len(inventory)} 个独立窗口（已脱敏，不含任何密码、TOTP 密钥、代理账密或 Cookie）",
+                        "",
+                        "| 独立窗口 | 邮箱 | 浏览器 | 代理 | 标签 | 置顶 | AI 护栏 | 使用次数 | 备注 |",
+                        "| :--- | :--- | :---: | :--- | :--- | :---: | :--- | :---: | :--- |",
+                    ]
+                    for item in inventory:
+                        guards: list[str] = []
+                        if item["ai_paused"]:
+                            guards.append("已暂停AI")
+                        if item["ai_readonly"]:
+                            guards.append("只读")
+                        if item["ai_allowed_domains"]:
+                            guards.append(f"域名:{item['ai_allowed_domains']}")
+                        guard_str = " / ".join(guards) if guards else "正常"
+                        tags_str = ", ".join(item["tags"]) if item["tags"] else "-"
+                        cells = [
+                            item["label"].replace("|", "/"),
+                            (item["email"] or "-").replace("|", "/"),
+                            item["browser"],
+                            item["proxy_display"].replace("|", "/"),
+                            tags_str.replace("|", "/"),
+                            "是" if item["pinned"] else "否",
+                            guard_str.replace("|", "/"),
+                            str(item["open_count"]),
+                            (item["notes"] or "-").replace("|", "/").replace("\n", " "),
+                        ]
+                        md_lines.append("| " + " | ".join(cells) + " |")
+
+                    md_bytes = ("\n".join(md_lines) + "\n").encode("utf-8")
+                    _send_attachment(
+                        self,
+                        md_bytes,
+                        "text/markdown; charset=utf-8",
+                        f"handoff-inventory-{stamp}.md",
+                    )
+                    return
+
                 if path == "/api/audit-feed":
                     qs = parse_qs(parsed.query)
                     raw_limit = (qs.get("limit") or ["50"])[0]
@@ -1344,6 +1437,20 @@ def make_handler(
                     if on_accounts_changed:
                         on_accounts_changed()
                     self._send_json(res)
+                    return
+
+                if path == "/api/ai-guard/pause-all":
+                    affected = store.set_all_ai_paused(True)
+                    if on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json({"ok": True, "affected": affected, "paused": True})
+                    return
+
+                if path == "/api/ai-guard/resume-all":
+                    affected = store.set_all_ai_paused(False)
+                    if on_accounts_changed:
+                        on_accounts_changed()
+                    self._send_json({"ok": True, "affected": affected, "paused": False})
                     return
 
                 if path == "/api/proxy-profiles":

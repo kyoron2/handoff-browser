@@ -449,6 +449,11 @@ export function renderAccounts() {
         </button>
         <div class="guard-popover ${isOpen ? 'open' : ''}">
           <div class="guard-popover-title">安全护栏 · ${esc(a.label)}</div>
+          <div class="guard-preset-row" role="group" aria-label="快捷安全预设">
+            <button class="guard-preset-btn ${!a.ai_readonly && !a.ai_paused ? 'is-active' : ''}" type="button" data-action="apply-guard-preset" data-id="${esc(a.id)}" data-preset="normal">正常</button>
+            <button class="guard-preset-btn ${a.ai_readonly && !a.ai_paused ? 'is-active' : ''}" type="button" data-action="apply-guard-preset" data-id="${esc(a.id)}" data-preset="readonly">只读观察</button>
+            <button class="guard-preset-btn is-lock ${a.ai_paused ? 'is-active' : ''}" type="button" data-action="apply-guard-preset" data-id="${esc(a.id)}" data-preset="lock">紧急锁定</button>
+          </div>
           <button class="guard-pop-item ${a.ai_readonly ? 'is-on' : ''}" type="button" data-action="toggle-ai-readonly" data-id="${esc(a.id)}" data-current="${a.ai_readonly ? '1' : '0'}">
             <span class="guard-pop-text"><strong>只读护栏</strong><small>拦截 AI 点击与输入</small></span>
             <span class="guard-pop-state">${a.ai_readonly ? '已开' : '关'}</span>
@@ -948,6 +953,30 @@ export async function deleteAccount(id, label) {
   } catch (e) {
     toast(e.message, 'error');
   }
+}
+
+export async function applyAiGuardPreset(id, preset, btn = null) {
+  const map = {
+    normal: { ai_readonly: false, ai_paused: false, label: '正常模式' },
+    readonly: { ai_readonly: true, ai_paused: false, label: '只读观察' },
+    lock: { ai_readonly: true, ai_paused: true, label: '紧急锁定' },
+  };
+  const cfg = map[preset];
+  if (!cfg) return;
+  const run = async () => {
+    try {
+      await api(`/api/accounts/${id}/ai-guard`, {
+        method: 'POST',
+        body: JSON.stringify({ ai_readonly: cfg.ai_readonly, ai_paused: cfg.ai_paused }),
+      });
+      toast(`已切换护栏预设：${cfg.label}`, preset === 'lock' ? 'info' : 'success');
+      refreshState();
+    } catch (e) {
+      toast(`切换护栏预设失败：${e.message}`, 'error');
+    }
+  };
+  if (btn) return withButtonBusy(btn, null, run);
+  return run();
 }
 
 export async function toggleAiGuard(id, field, currentVal, btn = null) {

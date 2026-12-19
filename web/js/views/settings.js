@@ -622,3 +622,16 @@ export async function deleteProxyProfile(id, name) {
     toast(`删除失败：${e.message}`, 'error');
   }
 }
+
+export function exportRedactedInventory(format) {
+  const fmt = format === 'json' ? 'json' : 'markdown';
+  const ext = fmt === 'json' ? 'json' : 'md';
+  const url = `/api/accounts/export-inventory?format=${fmt}`;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `handoff-inventory.${ext}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  toast(`正在导出脱敏资产清单 (${ext.toUpperCase()})`, 'info');
+}

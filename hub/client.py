@@ -254,6 +254,14 @@ class HandoffClient:
         acc = self._resolve_account(account)
         return self._request("POST", f"/api/accounts/{acc['id']}/test-proxy", {})
 
+    def pause_all_ai(self) -> dict[str, Any]:
+        """Emergency-stop AI access across all isolated browser windows."""
+        return self._request("POST", "/api/ai-guard/pause-all", {})
+
+    def resume_all_ai(self) -> dict[str, Any]:
+        """Resume AI access across all isolated browser windows."""
+        return self._request("POST", "/api/ai-guard/resume-all", {})
+
     def release_ai_lease(self, account: str) -> dict[str, Any]:
         acc = self._resolve_account(account)
         return self._request("DELETE", f"/api/accounts/{acc['id']}/ai-lease")

@@ -3269,5 +3269,117 @@ class TestV26ProxyProfilesAndRecentLaunches(unittest.TestCase):
                 srv.server_close()
 
 
+class TestV28GlobalPauseAndInventoryExport(unittest.TestCase):
+    def test_v28_global_ai_pause_resume_and_sanitized_inventory_export(self) -> None:
+        """POST /api/ai-guard/{pause-all,resume-all} blocks/unblocks MCP tools; export-inventory leaks 0 secrets."""
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from hub.client import HandoffClient
+        from hub.launcher import BrowserLauncher
+        from hub.mcp_server import HandoffMCPServer
+        from hub.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            a1 = store.create_account(
+                {
+                    "label": "AlphaWin",
+                    "email": "alpha@example.com",
+                    "password": "TopSecretPassword!888",
+                    "totp_secret": "JBSWY3DPEHPK3PXP",
+                    "proxy_url": "http://u1:ProxySecret777@127.0.0.1:7890",
+                    "tags": ["work", "ai"],
+                    "pinned": True,
+                    "notes": "主力开发号",
+                }
+            )
+            a2 = store.create_account(
+                {
+                    "label": "BetaWin",
+                    "email": "beta@example.com",
+                    "password": "AnotherSecret!999",
+                    "tags": ["test"],
+                }
+            )
+
+            launcher = BrowserLauncher(store)
+            launcher.running_ids = lambda: []  # type: ignore[method-assign]
+            launcher.running_cdp_ports = lambda: {}  # type: ignore[method-assign]
+            handler_cls = make_handler(store, launcher, api_token="v28-tok")
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            try:
+                client = HandoffClient(base_url=f"http://127.0.0.1:{port}", token="v28-tok")
+
+                # 1. Global pause-all -> sets ai_paused=True on all accounts & logs system audit
+                r_pause = client.pause_all_ai()
+                self.assertTrue(r_pause["ok"])
+                self.assertEqual(r_pause["affected"], 2)
+                self.assertTrue(r_pause["paused"])
+                self.assertTrue(store.get_account(a1["id"])["ai_paused"])
+                self.assertTrue(store.get_account(a2["id"])["ai_paused"])
+
+                # Verify PlaywrightMCPProxy immediately raises PermissionError while globally paused
+                import asyncio
+
+                proxy = PlaywrightMCPProxy(command_override=[])
+                resolve_alpha = lambda _q: store.get_account(a1["id"])  # type: ignore[return-value]
+                with self.assertRaises(PermissionError):
+                    asyncio.run(
+                        proxy.call_tool(
+                            "browser_snapshot",
+                            {"account": "AlphaWin"},
+                            resolve_alpha,
+                            _FakeLauncher(store),
+                            audit_log_fn=store.append_audit_event,
+                        )
+                    )
+                # Verify system audit event was recorded for pause_all_ai
+                sys_events = store.list_audit_events(limit=10, tool="pause_all_ai")
+                self.assertGreaterEqual(len(sys_events), 1)
+
+                # 2. Global resume-all -> clears ai_paused on all accounts
+                r_resume = client.resume_all_ai()
+                self.assertTrue(r_resume["ok"])
+                self.assertEqual(r_resume["affected"], 2)
+                self.assertFalse(r_resume["paused"])
+                self.assertFalse(store.get_account(a1["id"])["ai_paused"])
+                self.assertFalse(store.get_account(a2["id"])["ai_paused"])
+
+                # 3. Export sanitized inventory (Markdown & JSON) -> ZERO secrets leaked
+                for fmt, expected_ext in (("markdown", ".md"), ("json", ".json")):
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/api/accounts/export-inventory?format={fmt}",
+                        headers={"X-Handoff-Token": "v28-tok"},
+                        method="GET",
+                    )
+                    with opener.open(req, timeout=5) as resp:
+                        cd = resp.headers.get("Content-Disposition", "")
+                        self.assertIn("attachment", cd)
+                        self.assertIn(expected_ext, cd)
+                        raw_text = resp.read().decode("utf-8")
+
+                    self.assertIn("AlphaWin", raw_text)
+                    self.assertIn("BetaWin", raw_text)
+                    self.assertNotIn("TopSecretPassword!888", raw_text)
+                    self.assertNotIn("AnotherSecret!999", raw_text)
+                    self.assertNotIn("JBSWY3DPEHPK3PXP", raw_text)
+                    self.assertNotIn("ProxySecret777", raw_text)
+                    if fmt == "json":
+                        parsed_inv = json.loads(raw_text)
+                        self.assertTrue(parsed_inv["sanitized"])
+                        self.assertEqual(parsed_inv["total"], 2)
+                        alpha_row = next(x for x in parsed_inv["accounts"] if x["label"] == "AlphaWin")
+                        self.assertIn("***@", alpha_row["proxy_display"])
+                        for forbidden_key in ("password", "password_enc", "totp", "totp_secret", "backup_codes", "extra_keys", "proxy_url"):
+                            self.assertNotIn(forbidden_key, alpha_row)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

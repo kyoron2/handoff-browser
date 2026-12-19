@@ -34,6 +34,7 @@ import {
   clearCache,
   deleteAccount,
   toggleAiGuard,
+  applyAiGuardPreset,
   runBundleAction,
   releaseAiLease,
   checkAccountHealth,
@@ -57,6 +58,8 @@ import {
   setCockpitAutoRefresh,
   exportCockpitAudit,
   clearCockpitFeed,
+  pauseAllAiGuards,
+  resumeAllAiGuards,
   forceReleaseCockpitLease,
 } from './components/cockpit.js';
 import {
@@ -126,6 +129,7 @@ import {
   createProxyProfile,
   testProxyProfile,
   deleteProxyProfile,
+  exportRedactedInventory,
 } from './views/settings.js';
 import {
   refreshDrawerDynamicMeta,
@@ -486,6 +490,22 @@ function bindEvents() {
   if (cockpitClearBtn) {
     cockpitClearBtn.addEventListener('click', (e) => clearCockpitFeed(e.currentTarget));
   }
+  const cockpitPauseAllBtn = $('cockpitPauseAllBtn');
+  if (cockpitPauseAllBtn) {
+    cockpitPauseAllBtn.addEventListener('click', (e) => pauseAllAiGuards(e.currentTarget));
+  }
+  const cockpitResumeAllBtn = $('cockpitResumeAllBtn');
+  if (cockpitResumeAllBtn) {
+    cockpitResumeAllBtn.addEventListener('click', (e) => resumeAllAiGuards(e.currentTarget));
+  }
+  const exportInventoryMdBtn = $('exportInventoryMdBtn');
+  if (exportInventoryMdBtn) {
+    exportInventoryMdBtn.addEventListener('click', () => exportRedactedInventory('markdown'));
+  }
+  const exportInventoryJsonBtn = $('exportInventoryJsonBtn');
+  if (exportInventoryJsonBtn) {
+    exportInventoryJsonBtn.addEventListener('click', () => exportRedactedInventory('json'));
+  }
   const cockpitAutoRefreshChk = $('cockpitAutoRefreshChk');
   if (cockpitAutoRefreshChk) {
     cockpitAutoRefreshChk.addEventListener('change', (e) => setCockpitAutoRefresh(e.target.checked));
@@ -693,6 +713,7 @@ function bindEvents() {
     if (action === 'toggle-pin') return togglePinAccount(id);
     if (action === 'toggle-ai-readonly') return toggleAiGuard(id, 'ai_readonly', btn.dataset.current === '1', btn);
     if (action === 'toggle-ai-paused') return toggleAiGuard(id, 'ai_paused', btn.dataset.current === '1', btn);
+    if (action === 'apply-guard-preset') return applyAiGuardPreset(id, btn.dataset.preset || '', btn);
     if (action === 'edit-domains') return openDomainGuardModal(id);
     if (action === 'release-ai-lease') return releaseAiLease(id, btn);
     if (action === 'check-health') return checkAccountHealth(id, btn);
