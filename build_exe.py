@@ -96,6 +96,16 @@ def write_portable_shortcut_helper(bundle_dir: Path) -> Path:
     return bat_path
 
 
+def write_cli_shim(bundle_dir: Path) -> Path:
+    """Create `bin/handoff.cmd` forwarding to `handoff-cli.exe` so `handoff` works in PATH without colliding with GUI `Handoff.exe`."""
+    bin_dir = bundle_dir / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    shim_path = bin_dir / "handoff.cmd"
+    shim_content = '@echo off\r\n"%~dp0..\\handoff-cli.exe" %*\r\n'
+    shim_path.write_text(shim_content, encoding="utf-8")
+    return shim_path
+
+
 def sync_top_level_skills(bundle_dir: Path, skills_src: Path | None = None) -> Path | None:
     """Copy skills/ to the bundle root so users and `npx skills add` find SKILL.md directly."""
     src = skills_src if skills_src is not None else (ROOT_DIR / "skills")
@@ -176,6 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     bundle_dir = DIST_DIR / APP_NAME
     sync_top_level_skills(bundle_dir)
     write_portable_shortcut_helper(bundle_dir)
+    write_cli_shim(bundle_dir)
     exe_path = bundle_dir / (f"{APP_NAME}.exe" if sys.platform == "win32" else APP_NAME)
     cli_path = bundle_dir / ("handoff-cli.exe" if sys.platform == "win32" else "handoff-cli")
     print(f"Build complete: {exe_path}")

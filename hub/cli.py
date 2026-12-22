@@ -6,18 +6,21 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 from hub import __version__
 from hub.flclash import generate_flclash_override_js, generate_flclash_yaml_rules
-from hub.launcher import BrowserLauncher, build_agent_snippets, detect_browsers
+from hub.launcher import BrowserLauncher, _query_cdp_version, build_agent_snippets, detect_browsers
 from hub.mcp_server import redact_proxy_url
 from hub.router import (
     is_router_registered,
@@ -25,7 +28,11 @@ from hub.router import (
     register_as_browser,
     unregister_as_browser,
 )
+import hub.store as _store_mod
 from hub.store import BASE_DIR, DEFAULT_SETTINGS, VaultStore
+
+_NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_TOKEN_META_RE = re.compile(r'<meta\s+name="handoff-token"\s+content="([^"]+)"', re.IGNORECASE)
 
 
 def _resolve_account(store: VaultStore, query: str) -> dict[str, Any]:
@@ -85,8 +92,9 @@ def collect_doctor_report(
 ) -> dict[str, Any]:
     """Build a strictly read-only, sanitized environment diagnostics report (shared by CLI & Web API)."""
     settings = store.get_settings()
+    env_port = (os.environ.get("HANDOFF_PORT") or "").strip()
     try:
-        resolved_port = int(port or settings.get("port", 18420) or 18420)
+        resolved_port = int(port or env_port or settings.get("port", 18420) or 18420)
     except (TypeError, ValueError):
         resolved_port = 18420
 
@@ -306,10 +314,146 @@ def _cmd_login(args: argparse.Namespace, store: VaultStore, launcher: BrowserLau
     return 0
 
 
+def _same_dir_path(a: str | Path, b: str | Path) -> bool:
+    try:
+        return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
+    except OSError:
+        return False
+
+
+def _delegate_launch_via_daemon(
+    store: VaultStore,
+    account_id: str,
+    *,
+    mode: str = "normal",
+    enable_cdp: bool = False,
+    minimize: bool | None = None,
+    port: int = 0,
+) -> dict[str, Any] | None:
+    """Delegate browser launch to a running Handoff desktop daemon sharing the same data_dir.
+
+    When Handoff.exe is already running, delegating via localhost HTTP IPC lets the long-lived
+    desktop daemon host the browser's lifecycle so CLI shell exit / Windows Job Object teardown
+    never kills the spawned browser. Returns None if no matching daemon is reachable.
+    """
+    settings = store.get_settings()
+    env_port = (os.environ.get("HANDOFF_PORT") or "").strip()
+    try:
+        resolved_port = int(port or env_port or settings.get("port", 18420) or 18420)
+    except (TypeError, ValueError):
+        resolved_port = 18420
+
+    base = f"http://127.0.0.1:{resolved_port}"
+    try:
+        with _NO_PROXY_OPENER.open(f"{base}/api/health", timeout=0.6) as resp:
+            if resp.status != 200:
+                return None
+            health = json.loads(resp.read().decode("utf-8", errors="ignore"))
+    except Exception:
+        return None
+
+    if not isinstance(health, dict) or health.get("app") != "handoff":
+        return None
+
+    local_data_dir = store.db_path.parent.resolve()
+    daemon_data_dir = health.get("data_dir")
+    if daemon_data_dir:
+        if not _same_dir_path(str(daemon_data_dir), local_data_dir):
+            return None
+    else:
+        # Older daemon without data_dir in /api/health: only delegate for the default data dir.
+        if not _same_dir_path(local_data_dir, _store_mod.DATA_DIR):
+            return None
+
+    try:
+        with _NO_PROXY_OPENER.open(f"{base}/", timeout=1.5) as page_resp:
+            html_body = page_resp.read().decode("utf-8", errors="ignore")
+    except Exception:
+        return None
+
+    m = _TOKEN_META_RE.search(html_body)
+    if not m:
+        return None
+    token = m.group(1)
+
+    payload: dict[str, Any] = {
+        "mode": mode,
+        "enable_cdp": bool(enable_cdp),
+    }
+    if minimize is False:
+        payload["show"] = True
+        payload["minimize"] = False
+    elif minimize is True:
+        payload["minimize"] = True
+
+    req = urllib.request.Request(
+        f"{base}/api/accounts/{account_id}/launch",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "X-Handoff-Token": token,
+        },
+        method="POST",
+    )
+    try:
+        with _NO_PROXY_OPENER.open(req, timeout=15.0) as resp:
+            if resp.status == 200:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                if isinstance(data, dict):
+                    data.setdefault("delegated", True)
+                    return data
+    except urllib.error.HTTPError as exc:
+        err_msg = str(exc)
+        try:
+            body = json.loads(exc.read().decode("utf-8", errors="ignore"))
+            if isinstance(body, dict) and body.get("error"):
+                err_msg = str(body["error"])
+        except (ValueError, OSError):
+            err_msg = str(exc)
+        if exc.code in (400, 404, 409, 502, 503):
+            raise SystemExit(f"Error: {redact_proxy_url(err_msg)}")
+        return None
+    except Exception:
+        return None
+    return None
+
+
+def _launch_account(
+    store: VaultStore,
+    launcher: BrowserLauncher,
+    account_id: str,
+    *,
+    mode: str = "normal",
+    enable_cdp: bool = False,
+    minimize: bool | None = None,
+) -> dict[str, Any]:
+    delegated = _delegate_launch_via_daemon(
+        store,
+        account_id,
+        mode=mode,
+        enable_cdp=enable_cdp,
+        minimize=minimize,
+    )
+    if delegated is not None:
+        return delegated
+    extra: dict[str, Any] = {}
+    if minimize is not None:
+        extra["minimize"] = minimize
+    return launcher.launch(account_id, mode=mode, enable_cdp=enable_cdp, **extra)
+
+
 def _cmd_up(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
     acc = _resolve_account(store, args.target)
     mode = "app" if args.app else "normal"
-    res = launcher.launch(acc["id"], mode=mode, enable_cdp=bool(args.cdp))
+    minimize = False if getattr(args, "show", False) else None
+    res = _launch_account(
+        store,
+        launcher,
+        acc["id"],
+        mode=mode,
+        enable_cdp=bool(args.cdp),
+        minimize=minimize,
+    )
     print(redact_proxy_url(res.get("message") or f"Launched {acc['label']} (pid={res.get('pid')})"))
     if res.get("cdp_http"):
         print(f"CDP HTTP: {res['cdp_http']}")
@@ -330,20 +474,71 @@ def _cmd_down(args: argparse.Namespace, store: VaultStore, launcher: BrowserLaun
 
 def _cmd_cdp(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
     acc = _resolve_account(store, args.target)
-    res = launcher.launch(acc["id"], mode="normal", enable_cdp=True)
+    info = launcher.get_cdp_info(acc["id"], force=True)
+
+    if info and info.get("ready"):
+        if getattr(args, "show", False):
+            _launch_account(store, launcher, acc["id"], mode="normal", enable_cdp=True, minimize=False)
+        if args.ws:
+            ws = str(info.get("cdp_ws") or "")
+            if not ws:
+                print(
+                    f"Error: CDP WebSocket URL not ready yet on {info['cdp_http']}",
+                    file=sys.stderr,
+                )
+                return 1
+            print(ws)
+        else:
+            print(info["cdp_http"])
+        return 0
+
+    if not getattr(args, "start", False):
+        print(
+            f"Error: account '{acc['label']}' ({acc['id']}) is not running with live CDP. "
+            f"Run `handoff-cli up {acc['id']} --cdp` first (or pass --start).",
+            file=sys.stderr,
+        )
+        return 1
+
+    minimize = False if getattr(args, "show", False) else None
+    res = _launch_account(
+        store,
+        launcher,
+        acc["id"],
+        mode="normal",
+        enable_cdp=True,
+        minimize=minimize,
+    )
+    cdp_http = str(res.get("cdp_http") or "")
+    cdp_ws = str(res.get("cdp_ws") or "")
+    cdp_port = res.get("cdp_port")
+    alive = bool(cdp_ws)
+    if not alive and cdp_port:
+        ver = _query_cdp_version(int(cdp_port), timeout=0.6)
+        if ver is not None:
+            alive = True
+            cdp_ws = str(ver.get("webSocketDebuggerUrl") or "")
+
+    if not alive or not cdp_http:
+        print(
+            f"Error: CDP endpoint for '{acc['label']}' ({acc['id']}) is not responding.",
+            file=sys.stderr,
+        )
+        return 1
+
     if args.ws:
-        ws = res.get("cdp_ws") or ""
-        if not ws:
-            raise SystemExit(f"Error: CDP WebSocket URL not ready yet on {res['cdp_http']}")
-        print(ws)
+        if not cdp_ws:
+            print(f"Error: CDP WebSocket URL not ready yet on {cdp_http}", file=sys.stderr)
+            return 1
+        print(cdp_ws)
     else:
-        print(res["cdp_http"])
+        print(cdp_http)
     return 0
 
 
 def _cmd_mcp(args: argparse.Namespace, store: VaultStore, launcher: BrowserLauncher) -> int:
     acc = _resolve_account(store, args.target)
-    res = launcher.launch(acc["id"], mode="normal", enable_cdp=True)
+    res = _launch_account(store, launcher, acc["id"], mode="normal", enable_cdp=True)
     snippets = build_agent_snippets(res["cdp_http"], res.get("cdp_ws", ""), acc["label"])
 
     key_map = {
@@ -543,6 +738,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_up = sub.add_parser("up", help="Launch an isolated browser profile")
     p_up.add_argument("target", help="Profile label, email, or ID")
     p_up.add_argument("--cdp", action="store_true", help="Enable localhost-only CDP remote debugging")
+    p_up.add_argument(
+        "--show",
+        "--no-minimize",
+        dest="show",
+        action="store_true",
+        help="Show the browser window in the foreground (do not minimize when --cdp is enabled)",
+    )
     p_up.add_argument("--app", action="store_true", help="Launch in distraction-free App mode")
     p_up.set_defaults(func=_cmd_up)
 
@@ -550,9 +752,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_down.add_argument("target", help="Profile label, email, or ID")
     p_down.set_defaults(func=_cmd_down)
 
-    p_cdp = sub.add_parser("cdp", help="Ensure CDP is running for a profile and print its localhost endpoint")
+    p_cdp = sub.add_parser(
+        "cdp",
+        help="Verify and print the live localhost CDP endpoint for a running profile (exits non-zero if stopped)",
+    )
     p_cdp.add_argument("target", help="Profile label, email, or ID")
     p_cdp.add_argument("--ws", action="store_true", help="Print WebSocket debugger URL instead of HTTP")
+    p_cdp.add_argument(
+        "--start",
+        action="store_true",
+        help="Auto-launch the profile with CDP enabled if it is not currently running",
+    )
+    p_cdp.add_argument(
+        "--show",
+        "--no-minimize",
+        dest="show",
+        action="store_true",
+        help="Show the browser window in the foreground when starting or reusing with CDP",
+    )
     p_cdp.set_defaults(func=_cmd_cdp)
 
     p_mcp = sub.add_parser("mcp", help="Print ready-to-paste MCP / Playwright config for a profile")

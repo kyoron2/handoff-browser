@@ -46,7 +46,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "addtopath"; Description: "Add Handoff CLI (handoff-cli.exe) to User PATH"; GroupDescription: "CLI & Agent Integration:"
+Name: "addtopath"; Description: "Add Handoff CLI (handoff & handoff-cli.exe) to User PATH"; GroupDescription: "CLI & Agent Integration:"
 
 [Files]
 Source: "..\dist\Handoff\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "data\*"
@@ -98,11 +98,19 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
+  begin
+    EnvRemovePath(ExpandConstant('{app}'));
+    EnvRemovePath(ExpandConstant('{app}\bin'));
+    EnvAddPath(ExpandConstant('{app}\bin'));
     EnvAddPath(ExpandConstant('{app}'));
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
+  begin
+    EnvRemovePath(ExpandConstant('{app}\bin'));
     EnvRemovePath(ExpandConstant('{app}'));
+  end;
 end;

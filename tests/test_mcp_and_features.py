@@ -4027,6 +4027,264 @@ class TestV220DuplicateAccount(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_v221_detached_spawn_breakaway_and_fallback(self) -> None:
+        import os
+        from unittest import mock
+        import hub.launcher as launcher_mod
+
+        if os.name != "nt":
+            return
+
+        captured: list[dict] = []
+
+        class _FakeProc:
+            pid = 43210
+
+        def _ok_popen(args, **kwargs):
+            captured.append({"args": args, **kwargs})
+            return _FakeProc()
+
+        with mock.patch.object(launcher_mod.subprocess, "Popen", side_effect=_ok_popen):
+            proc = launcher_mod._spawn_detached_browser(["msedge.exe", "--new-window"], startupinfo="SI")
+        self.assertEqual(proc.pid, 43210)
+        self.assertEqual(len(captured), 1)
+        flags = captured[0]["creationflags"]
+        self.assertTrue(flags & launcher_mod._CREATE_BREAKAWAY_FROM_JOB)
+        self.assertTrue(flags & launcher_mod._DETACHED_PROCESS)
+        self.assertTrue(flags & launcher_mod._CREATE_NEW_PROCESS_GROUP)
+        self.assertEqual(captured[0]["stdin"], launcher_mod.subprocess.DEVNULL)
+        self.assertEqual(captured[0]["stdout"], launcher_mod.subprocess.DEVNULL)
+        self.assertEqual(captured[0]["stderr"], launcher_mod.subprocess.DEVNULL)
+
+        # Fallback path: parent Job Object disallows breakaway (WinError 5 -> PermissionError)
+        attempts: list[int] = []
+
+        def _deny_breakaway(args, **kwargs):
+            attempts.append(kwargs["creationflags"])
+            if kwargs["creationflags"] & launcher_mod._CREATE_BREAKAWAY_FROM_JOB:
+                err = PermissionError(13, "Access is denied")
+                err.winerror = 5  # type: ignore[attr-defined]
+                raise err
+            return _FakeProc()
+
+        with mock.patch.object(launcher_mod.subprocess, "Popen", side_effect=_deny_breakaway):
+            proc2 = launcher_mod._spawn_detached_browser(["msedge.exe"], startupinfo=None)
+        self.assertEqual(proc2.pid, 43210)
+        self.assertEqual(len(attempts), 2)
+        self.assertTrue(attempts[0] & launcher_mod._CREATE_BREAKAWAY_FROM_JOB)
+        self.assertFalse(attempts[1] & launcher_mod._CREATE_BREAKAWAY_FROM_JOB)
+        self.assertTrue(attempts[1] & launcher_mod._DETACHED_PROCESS)
+
+        # Non-permission OSError must not be swallowed
+        with mock.patch.object(launcher_mod.subprocess, "Popen", side_effect=FileNotFoundError("no exe")):
+            with self.assertRaises(FileNotFoundError):
+                launcher_mod._spawn_detached_browser(["missing.exe"])
+
+    def test_v221_cdp_minimize_and_show_option(self) -> None:
+        import os
+        from unittest import mock
+        import hub.launcher as launcher_mod
+        from hub.launcher import BrowserLauncher
+        from hub.store import VaultStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            acc = store.create_account({"label": "ShowDemo", "email": "show@example.com", "tier": "hot"})
+            launcher = BrowserLauncher(store)
+
+            class _FakeProc:
+                pid = 55555
+
+                def poll(self):
+                    return None
+
+            spawned_si: list = []
+
+            def _fake_spawn(args, startupinfo=None):
+                spawned_si.append(startupinfo)
+                return _FakeProc()
+
+            with mock.patch.object(launcher_mod, "PROFILES_DIR", Path(tmp) / "profiles"), \
+                 mock.patch.object(launcher_mod, "detect_browsers", return_value={"edge": "C:\\msedge.exe", "chrome": None}), \
+                 mock.patch.object(launcher_mod, "_spawn_detached_browser", side_effect=_fake_spawn), \
+                 mock.patch.object(launcher_mod, "_query_cdp_version", return_value={"webSocketDebuggerUrl": "ws://127.0.0.1:19255/devtools/browser/1"}), \
+                 mock.patch.object(launcher_mod, "_minimize_windows", return_value=True) as m_min, \
+                 mock.patch.object(launcher_mod, "_find_visible_windows", return_value=[999]), \
+                 mock.patch.object(launcher_mod, "_bring_window_to_front", return_value=True) as m_front, \
+                 mock.patch.object(launcher, "_find_profile_pids", return_value=set()), \
+                 mock.patch.object(launcher, "running_cdp_ports", return_value={}):
+                res_show = launcher.launch(acc["id"], mode="normal", enable_cdp=True, minimize=False)
+                self.assertFalse(res_show["minimized"])
+                self.assertIn("窗口已前台显示", res_show["message"])
+                m_min.assert_not_called()
+                if os.name == "nt":
+                    self.assertEqual(spawned_si[-1].wShowWindow, launcher_mod._SW_SHOWNORMAL)
+
+                # Reuse with minimize=False brings existing window to front
+                res_reuse_show = launcher.launch(acc["id"], mode="normal", enable_cdp=True, minimize=False)
+                self.assertTrue(res_reuse_show["reused"])
+                if os.name == "nt":
+                    m_front.assert_called_with(999)
+
+                # Reuse with default minimize=None does not steal focus
+                m_front.reset_mock()
+                res_reuse_default = launcher.launch(acc["id"], mode="normal", enable_cdp=True)
+                self.assertTrue(res_reuse_default["reused"])
+                m_front.assert_not_called()
+
+    def test_v221_cli_daemon_ipc_delegation_and_cdp_liveness_check(self) -> None:
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from unittest import mock
+        import hub.cli as cli_mod
+        from hub.launcher import BrowserLauncher
+        from hub.server import create_server
+        from hub.store import VaultStore
+
+        # Parser checks for --show / --no-minimize / --start
+        parser = cli_mod.build_parser()
+        self.assertTrue(parser.parse_args(["up", "demo", "--cdp", "--show"]).show)
+        self.assertTrue(parser.parse_args(["up", "demo", "--cdp", "--no-minimize"]).show)
+        self.assertFalse(parser.parse_args(["up", "demo", "--cdp"]).show)
+        self.assertTrue(parser.parse_args(["cdp", "demo", "--start", "--show"]).start)
+        self.assertTrue(parser.parse_args(["cdp", "demo", "--start", "--no-minimize"]).show)
+
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as other_tmp:
+            store = VaultStore(db_path=Path(tmp) / "vault.db")
+            acc = store.create_account({"label": "IpcAcc", "email": "ipc@example.com", "tier": "hot"})
+            daemon_launcher = BrowserLauncher(store)
+            received_calls: list[dict] = []
+
+            def _daemon_launch(account_id: str, mode: str = "normal", target_url=None, enable_cdp: bool = False, **kwargs):
+                received_calls.append({"account_id": account_id, "mode": mode, "enable_cdp": enable_cdp, **kwargs})
+                return {
+                    "account_id": account_id,
+                    "pid": 88888,
+                    "mode": mode,
+                    "reused": False,
+                    "minimized": kwargs.get("minimize", True),
+                    "cdp_port": 19288,
+                    "cdp_http": "http://127.0.0.1:19288",
+                    "cdp_ws": "ws://127.0.0.1:19288/devtools/browser/ipc",
+                    "message": "CDP / MCP 桥接已就绪，窗口已前台显示 (127.0.0.1:19288)",
+                }
+
+            daemon_launcher.launch = _daemon_launch  # type: ignore[method-assign]
+            srv = create_server(store, daemon_launcher, host="127.0.0.1", port=0, api_token="ipc-test-tok")
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                # 1. Same data_dir: CLI `up --cdp --show` delegates to running daemon via HTTP IPC
+                local_launcher = BrowserLauncher(store)
+                local_launcher.launch = mock.MagicMock(side_effect=AssertionError("Should delegate to daemon, not spawn locally"))  # type: ignore[method-assign]
+                out = io.StringIO()
+                with mock.patch.dict("os.environ", {"HANDOFF_PORT": str(port)}), \
+                     mock.patch.object(cli_mod, "VaultStore", return_value=store), \
+                     mock.patch.object(cli_mod, "BrowserLauncher", return_value=local_launcher), \
+                     redirect_stdout(out):
+                    rc = cli_mod.main(["up", acc["id"], "--cdp", "--show"])
+                self.assertEqual(rc, 0)
+                self.assertIn("http://127.0.0.1:19288", out.getvalue())
+                self.assertEqual(len(received_calls), 1)
+                self.assertEqual(received_calls[0]["account_id"], acc["id"])
+                self.assertTrue(received_calls[0]["enable_cdp"])
+                self.assertIs(received_calls[0]["minimize"], False)
+
+                # 2. Different data_dir: delegation is skipped so unrelated daemons are never touched
+                other_store = VaultStore(db_path=Path(other_tmp) / "vault.db")
+                self.assertIsNone(
+                    cli_mod._delegate_launch_via_daemon(other_store, acc["id"], enable_cdp=True, port=port)
+                )
+
+                # 3. `cdp <id>` when stopped -> exits 1 with clear stderr message and empty stdout
+                local_launcher.get_cdp_info = mock.MagicMock(return_value=None)  # type: ignore[method-assign]
+                out_stopped = io.StringIO()
+                err_stopped = io.StringIO()
+                with mock.patch.dict("os.environ", {"HANDOFF_PORT": str(port)}), \
+                     mock.patch.object(cli_mod, "VaultStore", return_value=store), \
+                     mock.patch.object(cli_mod, "BrowserLauncher", return_value=local_launcher), \
+                     redirect_stdout(out_stopped), redirect_stderr(err_stopped):
+                    rc_stopped = cli_mod.main(["cdp", acc["id"]])
+                self.assertEqual(rc_stopped, 1)
+                self.assertEqual(out_stopped.getvalue().strip(), "")
+                self.assertIn("not running with live CDP", err_stopped.getvalue())
+
+                # 4. `cdp <id>` when port exists in scan cache but /json/version fails (ready=False) -> exits 1
+                local_launcher.get_cdp_info = mock.MagicMock(return_value={  # type: ignore[method-assign]
+                    "cdp_port": 19288,
+                    "cdp_http": "http://127.0.0.1:19288",
+                    "cdp_ws": "",
+                    "ready": False,
+                })
+                err_dead = io.StringIO()
+                with mock.patch.dict("os.environ", {"HANDOFF_PORT": str(port)}), \
+                     mock.patch.object(cli_mod, "VaultStore", return_value=store), \
+                     mock.patch.object(cli_mod, "BrowserLauncher", return_value=local_launcher), \
+                     redirect_stderr(err_dead):
+                    rc_dead = cli_mod.main(["cdp", acc["id"]])
+                self.assertEqual(rc_dead, 1)
+
+                # 5. `cdp <id>` when live -> exits 0 and prints endpoint
+                local_launcher.get_cdp_info = mock.MagicMock(return_value={  # type: ignore[method-assign]
+                    "cdp_port": 19288,
+                    "cdp_http": "http://127.0.0.1:19288",
+                    "cdp_ws": "ws://127.0.0.1:19288/devtools/browser/live",
+                    "ready": True,
+                })
+                out_live = io.StringIO()
+                with mock.patch.dict("os.environ", {"HANDOFF_PORT": str(port)}), \
+                     mock.patch.object(cli_mod, "VaultStore", return_value=store), \
+                     mock.patch.object(cli_mod, "BrowserLauncher", return_value=local_launcher), \
+                     redirect_stdout(out_live):
+                    rc_live = cli_mod.main(["cdp", acc["id"]])
+                self.assertEqual(rc_live, 0)
+                self.assertEqual(out_live.getvalue().strip(), "http://127.0.0.1:19288")
+
+                # 6. `cdp <id> --start --show` auto-starts via daemon IPC and verifies liveness
+                local_launcher.get_cdp_info = mock.MagicMock(return_value=None)  # type: ignore[method-assign]
+                out_start = io.StringIO()
+                with mock.patch.dict("os.environ", {"HANDOFF_PORT": str(port)}), \
+                     mock.patch.object(cli_mod, "VaultStore", return_value=store), \
+                     mock.patch.object(cli_mod, "BrowserLauncher", return_value=local_launcher), \
+                     redirect_stdout(out_start):
+                    rc_start = cli_mod.main(["cdp", acc["id"], "--start", "--show"])
+                self.assertEqual(rc_start, 0)
+                self.assertEqual(out_start.getvalue().strip(), "http://127.0.0.1:19288")
+                self.assertEqual(len(received_calls), 2)
+                self.assertIs(received_calls[1]["minimize"], False)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_v221_cli_shim_and_installer_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "Handoff"
+            bundle.mkdir()
+            (bundle / "Handoff.exe").write_bytes(b"MZ")
+            (bundle / "handoff-cli.exe").write_bytes(b"MZ")
+            shim = build_exe.write_cli_shim(bundle)
+            self.assertEqual(shim, bundle / "bin" / "handoff.cmd")
+            self.assertTrue(shim.is_file())
+            self.assertIn("handoff-cli.exe", shim.read_text(encoding="utf-8"))
+
+            zip_path = build_exe.create_release_zip(bundle, Path(tmp) / "out.zip")
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                self.assertIn("bin/handoff.cmd", set(zf.namelist()))
+
+        iss_text = (ROOT_DIR / "installer" / "Handoff.iss").read_text(encoding="utf-8")
+        self.assertIn(r"{app}\bin", iss_text)
+        post_idx = iss_text.index("CurStepChanged")
+        post_block = iss_text[post_idx : iss_text.index("CurUninstallStepChanged")]
+        self.assertLess(
+            post_block.index("EnvRemovePath(ExpandConstant('{app}'))"),
+            post_block.index(r"EnvAddPath(ExpandConstant('{app}\bin'))"),
+        )
+        self.assertLess(
+            post_block.index(r"EnvAddPath(ExpandConstant('{app}\bin'))"),
+            post_block.index("EnvAddPath(ExpandConstant('{app}'))"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

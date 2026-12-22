@@ -11,13 +11,15 @@ Handoff manages isolated local Edge/Chrome profiles (`--user-data-dir`) that the
 
 ## 1. Check or Bootstrap `handoff`
 
-Check whether `handoff` is installed (or use `handoff-cli.exe` from the Windows portable bundle); if not, run it zero-install via `uvx`:
+Check which CLI binary is available first:
+- On **Windows installer / portable bundle**, the console binary is `handoff-cli.exe` (and `bin\handoff.cmd` provides the `handoff` alias when added to PATH). **Do NOT invoke GUI `Handoff.exe` for CLI output** — prefer `handoff-cli` / `handoff-cli.exe` on Windows if `handoff` is not found or resolves to `Handoff.exe`.
+- If installed via `pip`/`uvx`, `handoff` is directly on PATH.
 
 ```bash
-# If using the Windows portable bundle (shares data/ with Handoff.exe):
-.\handoff-cli.exe ls
+# Windows installer / portable bundle (shares data/ with Handoff.exe):
+handoff-cli ls          # or .\handoff-cli.exe ls
 
-# If installed globally or in venv:
+# Global install or Windows installer with bin\ on PATH:
 handoff ls
 
 # Zero-install bootstrap via uvx:
@@ -28,16 +30,19 @@ uvx --from handoff-browser handoff ls
 
 1. **Discover available logged-in accounts**:
    ```bash
-   handoff ls
+   handoff-cli ls       # or: handoff ls
    ```
 2. **Launch or reuse an account with localhost CDP enabled**:
    ```bash
-   handoff up <label_or_id> --cdp
+   handoff-cli up <label_or_id> --cdp                # starts minimized by default
+   handoff-cli up <label_or_id> --cdp --show         # foreground visible (alias: --no-minimize) for human collaboration
    ```
-3. **Get the live CDP endpoint to pass to Playwright / Chrome DevTools MCP**:
+   When `Handoff.exe` is running in the background, `up` automatically delegates to it via localhost IPC so the browser survives after your CLI command exits; otherwise it spawns detached from the parent Job Object.
+3. **Verify & get the live CDP endpoint to pass to Playwright / Chrome DevTools MCP**:
    ```bash
-   handoff cdp <label_or_id>        # prints http://127.0.0.1:<port>
-   handoff cdp <label_or_id> --ws   # prints ws://127.0.0.1:<port>/devtools/browser/...
+   handoff-cli cdp <label_or_id>              # prints http://127.0.0.1:<port>; exits non-zero if stopped or dead
+   handoff-cli cdp <label_or_id> --ws         # prints ws://127.0.0.1:<port>/devtools/browser/...
+   handoff-cli cdp <label_or_id> --start      # auto-start with CDP if stopped (combine with --show for foreground)
    ```
 4. **Generate ready-to-paste client configs**:
    ```bash

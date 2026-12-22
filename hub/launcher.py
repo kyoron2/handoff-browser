@@ -36,6 +36,9 @@ from hub.store import BASE_DIR, PROFILES_DIR, VaultStore
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _EMAIL_RE = re.compile(r"([A-Za-z0-9._%+-]+@(?:gmail\.com|googlemail\.com|[A-Za-z0-9.-]+\.[A-Za-z]{2,}))")
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+_DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0)
+_CREATE_BREAKAWAY_FROM_JOB = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
 _USER_DATA_DIR_RE = re.compile(r'--user-data-dir=(?:"([^"]+)"|([^\s]+))', re.IGNORECASE)
 _CDP_PORT_RE = re.compile(r"--remote-debugging-port=(\d+)", re.IGNORECASE)
 _CDP_PORT_START = 19222
@@ -327,6 +330,46 @@ def _make_minimized_startupinfo() -> Any:
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     si.wShowWindow = _SW_SHOWMINNOACTIVE
     return si
+
+
+def _spawn_detached_browser(args: list[str], startupinfo: Any = None) -> subprocess.Popen[Any]:
+    """Spawn a browser process detached from the caller's shell/Job Object so CLI exit never kills it.
+
+    On Windows, attempts ``CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP``
+    first. If the parent process is inside a Job Object that disallows breakaway (WinError 5),
+    falls back cleanly to ``DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP``.
+    """
+    common_kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        base_flags = _CREATE_NEW_PROCESS_GROUP | _DETACHED_PROCESS
+        breakaway_flags = base_flags | _CREATE_BREAKAWAY_FROM_JOB
+        try:
+            return subprocess.Popen(
+                args,
+                creationflags=breakaway_flags,
+                startupinfo=startupinfo,
+                **common_kwargs,
+            )
+        except OSError as exc:
+            # WinError 5 (ERROR_ACCESS_DENIED) occurs when the parent Job Object forbids breakaway.
+            if getattr(exc, "winerror", None) != 5 and not isinstance(exc, PermissionError):
+                raise
+            return subprocess.Popen(
+                args,
+                creationflags=base_flags,
+                startupinfo=startupinfo,
+                **common_kwargs,
+            )
+    return subprocess.Popen(
+        args,
+        start_new_session=True,
+        **common_kwargs,
+    )
 
 
 def _minimize_windows(hwnds: list[int]) -> bool:
@@ -1215,6 +1258,7 @@ class BrowserLauncher:
         target_url: str | None = None,
         enable_cdp: bool = False,
         allow_direct_fallback: bool = False,
+        minimize: bool | None = None,
     ) -> dict[str, Any]:
         with self._get_account_lock(account_id):
             return self._launch_serialized(
@@ -1223,6 +1267,7 @@ class BrowserLauncher:
                 target_url=target_url,
                 enable_cdp=enable_cdp,
                 allow_direct_fallback=allow_direct_fallback,
+                minimize=minimize,
             )
 
     def _launch_serialized(
@@ -1232,6 +1277,7 @@ class BrowserLauncher:
         target_url: str | None = None,
         enable_cdp: bool = False,
         allow_direct_fallback: bool = False,
+        minimize: bool | None = None,
     ) -> dict[str, Any]:
         account = self.store.get_account(account_id)
         if not account:
@@ -1244,8 +1290,18 @@ class BrowserLauncher:
 
         # ── CDP-enabled launch / reuse path ───────────────────────────────────
         if enable_cdp:
+            should_minimize = True if minimize is None else bool(minimize)
+
+            def _maybe_show_existing() -> None:
+                if should_minimize or os.name != "nt":
+                    return
+                pids_now = self._find_profile_pids(account_id, force=True)
+                hwnds_now = _find_visible_windows(pids_now)
+                if hwnds_now:
+                    _bring_window_to_front(hwnds_now[0])
+
             # Fast path: check cached CDP port directly via HTTP (<20ms) before doing a slow OS scan,
-            # and do NOT steal focus by bringing the browser window in front of the Handoff modal.
+            # and do NOT steal focus unless the caller explicitly requested foreground visibility.
             cached_port = self._cdp_ports.get(account_id) or self._os_cdp_cache.get(account_id)
             if cached_port:
                 ver = _query_cdp_version(cached_port, timeout=0.4)
@@ -1255,6 +1311,7 @@ class BrowserLauncher:
                         self._last_active[account_id] = time.time()
                         proc = self._procs.get(account_id)
                         cached_pid = proc.pid if (proc is not None and proc.poll() is None) else 0
+                    _maybe_show_existing()
                     return {
                         "account_id": account_id,
                         "pid": cached_pid,
@@ -1274,6 +1331,7 @@ class BrowserLauncher:
                 with self._lock:
                     self._cdp_ports[account_id] = port
                     self._last_active[account_id] = time.time()
+                _maybe_show_existing()
                 return {
                     "account_id": account_id,
                     "pid": next(iter(self._os_scan_cache.get(account_id, set())), 0),
@@ -1311,13 +1369,8 @@ class BrowserLauncher:
                     cdp_port=cdp_port,
                     proxy_override=effective_proxy,
                 )
-                creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                proc = subprocess.Popen(
-                    args,
-                    creationflags=creationflags,
-                    startupinfo=_make_minimized_startupinfo(),
-                    close_fds=True,
-                )
+                si = _make_minimized_startupinfo() if should_minimize else _make_visible_startupinfo()
+                proc = _spawn_detached_browser(args, startupinfo=si)
             except Exception:
                 _release_cdp_port_reservation(cdp_port)
                 raise
@@ -1329,7 +1382,7 @@ class BrowserLauncher:
             self.store.touch_launched(account_id, mode=mode)
 
             cdp_ws = ""
-            minimized_once = False
+            minimized_once = not should_minimize
             deadline = time.monotonic() + 4.0
             while time.monotonic() < deadline:
                 if os.name == "nt" and not minimized_once:
@@ -1343,7 +1396,7 @@ class BrowserLauncher:
                     break
                 time.sleep(0.25)
 
-            if os.name == "nt" and not minimized_once:
+            if os.name == "nt" and should_minimize and not minimized_once:
                 def _minimize_later(aid: str) -> None:
                     for _ in range(8):
                         time.sleep(0.25)
@@ -1354,18 +1407,20 @@ class BrowserLauncher:
 
                 threading.Thread(target=_minimize_later, args=(account_id,), daemon=True).start()
 
+            window_note = "窗口已最小化" if should_minimize else "窗口已前台显示"
             return {
                 "account_id": account_id,
                 "pid": proc.pid,
                 "mode": mode,
                 "reused": False,
+                "minimized": should_minimize,
                 "proxy": eff_proxy_str,
                 "proxy_fallback": proxy_fallback,
                 "profile_dir": str(PROFILES_DIR / account_id),
                 "cdp_port": cdp_port,
                 "cdp_http": f"http://127.0.0.1:{cdp_port}",
                 "cdp_ws": cdp_ws,
-                "message": f"CDP / MCP 桥接已就绪，窗口已最小化 (127.0.0.1:{cdp_port})",
+                "message": f"CDP / MCP 桥接已就绪，{window_note} (127.0.0.1:{cdp_port})",
             }
 
         # ── Standard (non-CDP) launch / reuse path ────────────────────────────
@@ -1403,13 +1458,7 @@ class BrowserLauncher:
             "直连（本地代理不可达已降级）" if proxy_fallback else "直连"
         )
         args = self._build_args(account, mode=mode, target_url=target_url, proxy_override=effective_proxy)
-        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        proc = subprocess.Popen(
-            args,
-            creationflags=creationflags,
-            startupinfo=_make_visible_startupinfo(),
-            close_fds=True,
-        )
+        proc = _spawn_detached_browser(args, startupinfo=_make_visible_startupinfo())
 
         with self._lock:
             self._procs[account_id] = proc
@@ -1660,13 +1709,7 @@ class BrowserLauncher:
 
         args.extend(["--", target])
 
-        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        proc = subprocess.Popen(
-            args,
-            creationflags=creationflags,
-            startupinfo=_make_visible_startupinfo(),
-            close_fds=True,
-        )
+        proc = _spawn_detached_browser(args, startupinfo=_make_visible_startupinfo())
         with self._lock:
             self._procs[profile_id] = proc
         self._invalidate_scan_cache()

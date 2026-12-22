@@ -461,6 +461,7 @@ def make_handler(
                         "version": __version__,
                         "exe_path": str(Path(sys.executable).resolve()),
                         "pid": os.getpid(),
+                        "data_dir": str(store.db_path.parent.resolve()),
                     }
                 )
                 return
@@ -1735,7 +1736,13 @@ def make_handler(
                         target_url = body.get("url")
                         enable_cdp = bool(body.get("enable_cdp", False))
                         allow_direct = bool(body.get("allow_direct_fallback", False))
-                        extra = {"allow_direct_fallback": True} if allow_direct else {}
+                        extra: dict[str, Any] = {}
+                        if allow_direct:
+                            extra["allow_direct_fallback"] = True
+                        if body.get("show"):
+                            extra["minimize"] = False
+                        elif "minimize" in body and body.get("minimize") is not None:
+                            extra["minimize"] = bool(body.get("minimize"))
                         res = launcher.launch(
                             acc_id,
                             mode=mode,
