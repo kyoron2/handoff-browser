@@ -57,9 +57,6 @@ jobs:
           if (-not (Test-Path "dist/Handoff/handoff-mcp.exe")) {
             throw "handoff-mcp.exe was not generated!"
           }
-          if (-not (Test-Path "dist/Handoff/skills/handoff/SKILL.md")) {
-            throw "skills/handoff/SKILL.md was not copied to bundle root!"
-          }
           if (-not (Test-Path "dist/Handoff-windows-x64.zip")) {
             throw "Handoff-windows-x64.zip was not generated!"
           }

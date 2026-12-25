@@ -291,6 +291,18 @@ class HandoffMCPService:
         raise ValueError(f"未知的 MCP 工具：{name}")
 
 
+MCP_SERVER_INSTRUCTIONS = (
+    "Handoff 管理本机相互隔离、持久登录的独立浏览器窗口（不触碰用户日常主浏览器）。\n"
+    "使用规矩：\n"
+    "1. 操作熟悉站点前，先调用 get_playbooks 查询可复用操作手册。\n"
+    "2. 遇到登录墙、会话过期、二维码、2FA 或验证码时，严禁在已挂载 CDP 的浏览器中输入密码或绕过验证："
+    "先查 list_accounts，再调用 request_login 打开纯净零 CDP 窗口交由用户登录，等用户确认后调用 complete_login 接管。\n"
+    "3. 严格遵守全局急停与单窗口护栏（只读/暂停/域名白名单），禁止尝试直连 CDP 绕过拦截。\n"
+    "4. 严禁直接读取 data/profiles/ 或 data/vault.db；严禁向用户索要明文密码或 2FA 密钥。\n"
+    "5. 网页直连工具 browser_* 每次调用必须传入 account（ID / 名称 / 邮箱）。"
+)
+
+
 def create_mcp_server(ctx: AppContext | None = None) -> tuple[Server, HandoffMCPService]:
     """构建基于官方 mcp 2.x lowlevel.Server 的统一 MCP 服务端实例。"""
     is_default = ctx is None
@@ -306,6 +318,7 @@ def create_mcp_server(ctx: AppContext | None = None) -> tuple[Server, HandoffMCP
     server = Server(
         name="handoff-browser",
         version=__version__,
+        instructions=MCP_SERVER_INSTRUCTIONS,
         on_list_tools=_on_list_tools,
         on_call_tool=_on_call_tool,
     )

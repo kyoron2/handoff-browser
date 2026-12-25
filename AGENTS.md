@@ -17,7 +17,6 @@
 | `hub/desktop/` | 桌面壳层：`main.py`（Uvicorn + pywebview）、`tray.py`（系统托盘）、`router_picker.py`（OAuth 路由弹窗）。 |
 | `web/` | 原生桌面窗口前端静态资源（`index.html`、`partials/`、`js/`、`css/`、`i18n.js`）。 |
 | `tests/` | 自动化测试套件（`test_hub.py` 与 `test_mcp_and_features.py`，使用 FastAPI `TestClient`）。 |
-| `skills/handoff/` | 面向 AI Agent 生态的标准 Skill 定义（纯 MCP 工作流）。 |
 
 ---
 
@@ -52,4 +51,4 @@
 ## 5. 文案规范
 
 - 统一称呼「**独立窗口**」，面向用户清晰直白；
-- 产品仅保留「桌面端 + 统一 MCP 服务 + Agent Skill」，不再对外提供 CLI 或独立 SDK。
+- 产品仅保留「桌面端 + 统一 MCP 服务」（使用规矩原生内嵌于 `Server(instructions=...)`），不再对外提供 CLI、独立 SDK 或额外 Skill。

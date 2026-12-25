@@ -14,7 +14,6 @@ from hub.core.crypto import generate_totp
 from hub.mcp.installer import (
     build_unified_mcp_snippets,
     install_mcp_config_for_client,
-    install_skill_locally,
     resolve_mcp_launch_spec,
 )
 from hub.mcp.playwright_pool import inject_account_param
@@ -46,6 +45,9 @@ class MCPGuardrailAndCoreTests(unittest.TestCase):
         self.assertEqual(len(CORE_TOOLS_SPEC), 11)
         server, _svc = create_mcp_server(self.ctx)
         self.assertEqual(server.name, "handoff-browser")
+        self.assertTrue(server.instructions)
+        for keyword in ("request_login", "complete_login", "get_playbooks"):
+            self.assertIn(keyword, server.instructions or "")
 
     def test_core_tools_enforce_global_pause_and_audit(self) -> None:
         self.ctx.ai_guard.set_global_paused(True)
@@ -150,7 +152,7 @@ class InstallerAndPackagingTests(unittest.TestCase):
         self.assertEqual(args_src, ["-m", "hub.mcp"])
         self.assertTrue(cmd_src)
 
-    def test_install_mcp_config_and_skill_locally(self) -> None:
+    def test_install_mcp_config_without_skill(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
             appdata = Path(tmp) / "appdata"
@@ -159,20 +161,12 @@ class InstallerAndPackagingTests(unittest.TestCase):
                 command_override="C:\\App\\handoff-mcp.exe",
                 home_dir=home,
                 appdata_dir=appdata,
-                include_skill=True,
             )
             self.assertTrue(res["ok"])
             cfg = json.loads((home / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
             self.assertEqual(cfg["mcpServers"]["handoff"]["command"], "C:\\App\\handoff-mcp.exe")
             self.assertEqual(cfg["mcpServers"]["handoff"]["args"], [])
-            self.assertTrue((home / ".cursor" / "skills" / "handoff" / "SKILL.md").is_file())
-
-            # 校验 SKILL.md 不再包含旧 CLI 命令
-            skill_text = (home / ".cursor" / "skills" / "handoff" / "SKILL.md").read_text(encoding="utf-8")
-            self.assertNotIn("handoff-cli", skill_text)
-
-            sk = install_skill_locally(home_dir=home)
-            self.assertEqual(sk["count"], 5)
+            self.assertFalse((home / ".cursor" / "skills" / "handoff" / "SKILL.md").exists())
 
     def test_snippets_and_packaging_clean_of_cli(self) -> None:
         snips = build_unified_mcp_snippets(command_override="handoff-mcp.exe")

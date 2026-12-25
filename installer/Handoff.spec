@@ -8,7 +8,6 @@ project_root = Path(SPECPATH).resolve().parent
 
 datas = [
     (str(project_root / "web"), "web"),
-    (str(project_root / "skills"), "skills"),
 ]
 binaries = []
 hiddenimports = [

@@ -87,17 +87,6 @@ def write_portable_shortcut_helper(bundle_dir: Path) -> Path:
     return bat_path
 
 
-def sync_top_level_skills(bundle_dir: Path, skills_src: Path | None = None) -> Path | None:
-    src = skills_src if skills_src is not None else (ROOT_DIR / "skills")
-    if not src.exists():
-        return None
-    dst = bundle_dir / "skills"
-    if dst.exists():
-        shutil.rmtree(dst)
-    shutil.copytree(src, dst)
-    return dst
-
-
 def find_iscc() -> Path | None:
     found = shutil.which("iscc") or shutil.which("ISCC")
     if found:
@@ -154,7 +143,6 @@ def main(argv: list[str] | None = None) -> int:
         return res.returncode
 
     bundle_dir = DIST_DIR / APP_NAME
-    sync_top_level_skills(bundle_dir)
     write_portable_shortcut_helper(bundle_dir)
     exe_path = bundle_dir / (f"{APP_NAME}.exe" if sys.platform == "win32" else APP_NAME)
     mcp_path = bundle_dir / ("handoff-mcp.exe" if sys.platform == "win32" else "handoff-mcp")

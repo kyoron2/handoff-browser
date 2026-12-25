@@ -85,10 +85,9 @@ export const store = {
   selectedAccountIds: new Set(),
   editingNoteAccId: null,
 
-  // Agent Unified MCP & Skill state
+  // Agent Unified MCP state
   unifiedMcpData: null,
   unifiedMcpTab: 'claude_code',
-  skillTab: 'local', // 'local' | 'github' | 'manual'
 
   // Drawer state
   drawerAccountId: null,

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Agent Bridge View — Unified MCP Setup, Skill Install & Active CDP Sessions
+   Agent Bridge View — Unified MCP Setup & Active CDP Sessions
    ========================================================================== */
 
 import { api } from '../core/api.js';
@@ -82,50 +82,10 @@ export async function installUnifiedMcpToClient(btn) {
   await withButtonBusy(btn, '接入中...', async () => {
     const res = await api('/api/mcp/install', {
       method: 'POST',
-      body: JSON.stringify({ client, include_skill: true }),
+      body: JSON.stringify({ client }),
     });
-    toast(res.message || 'MCP 与 Skill 已接入', 'success');
+    toast(res.message || 'MCP 已接入', 'success');
   });
-}
-
-export async function installSkillToLocalDirs(btn) {
-  await withButtonBusy(btn, '安装中...', async () => {
-    const res = await api('/api/skill/install', {
-      method: 'POST',
-      body: '{}',
-    });
-    toast(res.message || 'Skill 已安装到本机目录');
-  });
-}
-
-export function renderSkillTab(tab) {
-  store.skillTab = tab;
-  document.querySelectorAll('[data-skill-tab]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.skillTab === tab);
-  });
-  const skill = (store.unifiedMcpData && store.unifiedMcpData.skill) || {};
-  const copyBtn = $('copySkillCmdBtn');
-  if (tab === 'manual') {
-    $('skillTabHint').textContent = t('agent.skill_hint_manual');
-    $('skillCmdFilename').textContent = t('code.folder');
-    $('skillCmdPre').textContent = skill.local_skill_dir || t('agent.skill_loading');
-    if (copyBtn) {
-      copyBtn.title = t('agent.skill_copy_path');
-      copyBtn.setAttribute('aria-label', t('agent.skill_copy_path'));
-    }
-    return;
-  }
-  const isLocal = tab === 'local';
-  $('skillTabHint').textContent = isLocal ? t('agent.skill_hint_local') : t('agent.skill_hint_github');
-  $('skillCmdFilename').textContent = t('code.terminal');
-  const cmd = isLocal
-    ? (skill.local_cmd || t('agent.skill_loading'))
-    : (skill.github_cmd || 'npx skills add kyoron2/handoff-browser');
-  $('skillCmdPre').textContent = cmd;
-  if (copyBtn) {
-    copyBtn.title = t('agent.skill_copy');
-    copyBtn.setAttribute('aria-label', t('agent.skill_copy'));
-  }
 }
 
 /* Agent setup guide: first visit shows 3 steps; after "I'm set up" it collapses */
@@ -231,7 +191,6 @@ export async function loadUnifiedMcp() {
     }
     renderUnifiedMcpCapabilities(data.tools || []);
     renderUnifiedMcpTab(store.unifiedMcpTab || 'claude_code');
-    renderSkillTab(store.skillTab || 'local');
     $('agentMcpLoading').style.display = 'none';
     $('agentMcpReady').style.display = 'block';
   } catch (e) {

@@ -1,6 +1,5 @@
-"""一键为 10+ AI 客户端写入 Handoff 统一 MCP 服务配置并安装本地 Skill。
+"""一键为主流 AI 客户端写入 Handoff 统一 MCP 服务配置（零额外 Skill 依赖）。
 
-彻底告别旧版 `handoff mcp-server` CLI 入口：
 - 打包环境指向伴生控制台程序 ``handoff-mcp.exe``（无参数）；
 - 源码环境指向 ``.venv/python -m hub.mcp``。
 """
@@ -14,8 +13,6 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Any
-
-from hub.core.config import BASE_DIR, RESOURCE_DIR
 
 
 def resolve_mcp_launch_spec(
@@ -67,8 +64,6 @@ def build_unified_mcp_snippets(command_override: str | None = None, tools: list[
         f"# 或直接执行:\n# codex mcp add handoff -- {full_cmd}"
     )
 
-    project_root = BASE_DIR if (BASE_DIR / "skills" / "handoff" / "SKILL.md").exists() else RESOURCE_DIR
-    skill_dir = project_root / "skills" / "handoff"
     return {
         "server_name": "handoff",
         "command": cmd,
@@ -84,12 +79,6 @@ def build_unified_mcp_snippets(command_override: str | None = None, tools: list[
         "trae_json": json_config,
         "cline_json": json_config,
         "generic_json": json_config,
-        "skill": {
-            "local_cmd": f'npx skills add "{project_root}"',
-            "github_cmd": "npx skills add kyoron2/handoff-browser",
-            "local_skill_dir": str(skill_dir),
-            "local_skill_file": str(skill_dir / "SKILL.md"),
-        },
         "auto_install_clients": [
             "claude_code",
             "cursor_json",
@@ -140,10 +129,8 @@ def install_mcp_config_for_client(
     command_override: str | None = None,
     home_dir: Path | None = None,
     appdata_dir: Path | None = None,
-    include_skill: bool = True,
-    source_skill_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """非破坏性合并写入 Handoff MCP 配置（自动备份 .handoff.bak）并同步安装 Skill。"""
+    """非破坏性合并写入 Handoff MCP 配置（自动备份 .handoff.bak）。"""
     target_path, kind = _mcp_client_config_path(client, home_dir=home_dir, appdata_dir=appdata_dir)
     cmd, args = resolve_mcp_launch_spec(command_override)
     backup_path = ""
@@ -199,19 +186,7 @@ def install_mcp_config_for_client(
         tmp.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, target_path)
 
-    skill_installed = False
-    skill_paths: list[str] = []
-    if include_skill:
-        try:
-            sk_res = install_skill_locally(home_dir=home_dir, source_skill_dir=source_skill_dir)
-            skill_installed = bool(sk_res.get("ok"))
-            skill_paths = list(sk_res.get("installed_paths") or [])
-        except OSError:
-            skill_installed = False
-
     msg = f"已写入 {target_path}" + ("（已自动备份原文件）" if backup_path else "")
-    if skill_installed:
-        msg += "，并已同步安装 Skill"
     return {
         "ok": True,
         "client": client,
@@ -219,33 +194,5 @@ def install_mcp_config_for_client(
         "backup_path": backup_path,
         "command": cmd,
         "args": args,
-        "skill_installed": skill_installed,
-        "skill_paths": skill_paths,
         "message": msg,
     }
-
-
-def install_skill_locally(home_dir: Path | None = None, source_skill_dir: Path | None = None) -> dict[str, Any]:
-    """将 Handoff SKILL.md 物理复制到主流本机 Agent Skills 目录（零 Node/npx 依赖）。"""
-    src = (source_skill_dir if source_skill_dir is not None else (RESOURCE_DIR / "skills" / "handoff")).resolve()
-    if not (src / "SKILL.md").is_file():
-        alt = (BASE_DIR / "skills" / "handoff").resolve()
-        if (alt / "SKILL.md").is_file():
-            src = alt
-        else:
-            raise FileNotFoundError(f"未找到 Skill 源文件：{src / 'SKILL.md'}")
-
-    home = (home_dir if home_dir is not None else Path.home()).resolve()
-    targets = [
-        home / ".agents" / "skills" / "handoff",
-        home / ".claude" / "skills" / "handoff",
-        home / ".cursor" / "skills" / "handoff",
-        home / ".gemini" / "skills" / "handoff",
-        home / ".gemini" / "antigravity" / "skills" / "handoff",
-    ]
-    installed: list[str] = []
-    for dest in targets:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dest, dirs_exist_ok=True)
-        installed.append(str(dest))
-    return {"ok": True, "source": str(src), "installed_paths": installed, "count": len(installed), "message": f"已安装 Skill 到 {len(installed)} 个目录"}

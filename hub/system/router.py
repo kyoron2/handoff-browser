@@ -266,10 +266,3 @@ async def install_mcp(payload: McpInstallSchema) -> dict[str, Any]:
     from hub.mcp.installer import install_mcp_config_for_client
 
     return install_mcp_config_for_client(payload.client)
-
-
-@router.post("/skill/install")
-async def install_skill() -> dict[str, Any]:
-    from hub.mcp.installer import install_skill_locally
-
-    return install_skill_locally()

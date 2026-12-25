@@ -20,7 +20,7 @@
 
 - **隔离持久的多账号独立窗口**：每个账号拥有独立本地 Edge/Chrome 目录；纯净登录零 CDP/自动化参数（原生支持 Passkey、扫码与 2FA）。
 - **AI 驾驶舱、统一护栏与独立全局急停**：全部 MCP 原生工具与转发 `browser_*` 工具强制经过同一道护栏门禁（独立全局急停开关、单窗口暂停/只读/域名白名单）、带进程活体检测的跨进程租约、以及防公式注入的审计导出。
-- **一键注入 10+ AI 客户端 MCP + Skill**：桌面端一键写入 Claude Code、Cursor、Antigravity、Codex、OpenCode、Gemini CLI、VS Code、Trae、Cline 配置并同步安装 Skill。
+- **一键注入主流 AI 客户端 MCP**：桌面端一键写入 Claude Code、Cursor、Antigravity、Codex、OpenCode、Gemini CLI、VS Code、Trae、Cline 配置；使用规矩与安全约束已原生内嵌在 MCP 协议 `instructions` 中，无需额外安装 Skill。
 - **零 Cookie 登录健康巡检**：仅检查本地 CDP 标签页 URL 路径（自动剥离查询参数）识别掉登，绝不读取 Cookie 或密码库。
 - **Playbooks 统一入库与全库加密备份**：操作剧本、账号、代理预设、情景组、设置全部统一存入 SQLite `vault.db`（自动幂等导入历史 `data/playbooks/*.md`）。`.ghub` 便携加密备份完整保留账号 ID、护栏与剧本绑定。
 - **通用 HTTP/SOCKS5 代理预设与 Windows OAuth 路由**：支持 TCP 延迟与出口 IP 检测，并将本机 CLI/IDE OAuth 登录回调路由至指定独立窗口。
@@ -37,13 +37,7 @@
 
 ### 2. 一键接入 AI 客户端
 
-打开 **Handoff** → **Agent 接入**，点击对应客户端的一键安装即可自动写入 `handoff-mcp` 配置并安装本地 Skill。
-
-也可以手动安装 Skill：
-
-```bash
-npx skills add kyoron2/handoff-browser
-```
+打开 **Handoff** → **Agent 接入**，点击对应客户端的一键安装即可自动写入 `handoff-mcp` 配置（无需额外安装 Skill）。
 
 ### 3. 源码运行（开发调试）
 

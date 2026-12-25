@@ -62,13 +62,13 @@
         <li class="setup-step">
           <span class="setup-step-num">2</span>
           <div class="setup-step-body">
-            <h4 data-i18n="agent.step2_title">一键接入 MCP 与 Skill</h4>
+            <h4 data-i18n="agent.step2_title">一键接入 MCP</h4>
             <p class="setup-step-desc" id="agentMcpHint"></p>
             <div class="code-window">
               <div class="code-toolbar">
                 <span class="code-lang" id="agentMcpFilename">终端</span>
                 <div style="display:flex;align-items:center;gap:6px">
-                  <button class="btn btn-sm btn-primary" id="installAgentMcpBtn" type="button" style="display:none;padding:3px 10px;font-size:12px">一键接入（MCP + Skill）</button>
+                  <button class="btn btn-sm btn-primary" id="installAgentMcpBtn" type="button" style="display:none;padding:3px 10px;font-size:12px">一键接入 MCP</button>
                   <button class="code-copy-btn" id="copyAgentMcpBtn" type="button" data-i18n-title="common.copy" data-i18n-aria="common.copy" title="复制" aria-label="复制"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button>
                 </div>
               </div>
@@ -126,28 +126,6 @@
     <summary><span data-i18n="agent.tools_summary">完整工具清单</span></summary>
     <div class="settings-details-body">
       <div class="mcp-cap-grid" id="agentMcpTools"></div>
-    </div>
-  </details>
-
-  <details class="settings-details">
-    <summary><span data-i18n="agent.skill_title">手动安装 / 仅更新 Skill（一键接入时已自动安装）</span></summary>
-    <div class="settings-details-body">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px">
-        <p class="setup-step-desc" id="skillTabHint" style="margin:0" data-i18n="agent.skill_hint_local">从本机目录安装到 Claude Code、Cursor、Antigravity、Codex、OpenCode、Gemini CLI 等工具。</p>
-        <button class="btn btn-sm btn-primary" id="installSkillLocalBtn" type="button">一键安装 Skill 到本机（免 Node）</button>
-      </div>
-      <div class="snippet-tabs" role="tablist">
-        <button class="snippet-tab active" data-skill-tab="local" type="button" data-i18n="agent.skill_tab_local">本机安装</button>
-        <button class="snippet-tab" data-skill-tab="github" type="button" data-i18n="agent.skill_tab_github">从 GitHub 安装</button>
-        <button class="snippet-tab" data-skill-tab="manual" type="button" data-i18n="agent.skill_tab_manual">手动复制文件夹</button>
-      </div>
-      <div class="code-window">
-        <div class="code-toolbar">
-          <span class="code-lang" id="skillCmdFilename">终端</span>
-          <button class="code-copy-btn" id="copySkillCmdBtn" type="button" data-i18n-title="agent.skill_copy" data-i18n-aria="agent.skill_copy" title="复制命令" aria-label="复制命令"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button>
-        </div>
-        <pre id="skillCmdPre" data-i18n="agent.skill_loading">正在加载本机安装命令...</pre>
-      </div>
     </div>
   </details>
 

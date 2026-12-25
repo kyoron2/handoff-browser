@@ -101,12 +101,10 @@ import {
 import {
   renderUnifiedMcpCapabilities,
   renderUnifiedMcpTab,
-  renderSkillTab,
   writeAgentSetup,
   renderAgentSetupState,
   runPlaywrightWarmup,
   installUnifiedMcpToClient,
-  installSkillToLocalDirs,
   reopenAgentGuide,
   getTryPromptText,
   renderTryPrompt,
@@ -287,7 +285,6 @@ function rerenderForLanguage() {
   if (store.unifiedMcpData) {
     renderUnifiedMcpCapabilities(store.unifiedMcpData.tools || []);
     renderUnifiedMcpTab(store.unifiedMcpTab || 'claude_code');
-    renderSkillTab(store.skillTab || 'local');
   }
   renderAgentSetupState();
   renderTryPrompt();
@@ -1124,12 +1121,6 @@ function bindEvents() {
       installUnifiedMcpToClient(e.currentTarget).catch((err) => toast(err.message, 'error'));
     });
   }
-  const installSkillBtn = $('installSkillLocalBtn');
-  if (installSkillBtn) {
-    installSkillBtn.addEventListener('click', (e) => {
-      installSkillToLocalDirs(e.currentTarget).catch((err) => toast(err.message, 'error'));
-    });
-  }
   $('copyAgentMcpBtn').addEventListener('click', (e) => {
     const txt = (store.unifiedMcpData && store.unifiedMcpData[store.unifiedMcpTab]) || '';
     if (txt) copyPlainText(txt, t('toast.copied_unified'), e.currentTarget);
@@ -1144,22 +1135,6 @@ function bindEvents() {
   });
   $('agentChangeToolBtn').addEventListener('click', reopenAgentGuide);
   $('agentReplayGuideBtn').addEventListener('click', reopenAgentGuide);
-  document.querySelectorAll('[data-skill-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => renderSkillTab(btn.dataset.skillTab));
-  });
-  $('copySkillCmdBtn').addEventListener('click', (e) => {
-    const skill = (store.unifiedMcpData && store.unifiedMcpData.skill) || {};
-    const cmd = (
-      store.skillTab === 'manual'
-        ? skill.local_skill_dir
-        : store.skillTab === 'local'
-          ? skill.local_cmd
-          : skill.github_cmd
-    ) || $('skillCmdPre').textContent;
-    if (cmd && cmd !== t('agent.skill_loading')) {
-      copyPlainText(cmd.trim(), t('toast.copied_skill'), e.currentTarget);
-    }
-  });
   $('agentActiveCdpList').addEventListener('click', (e) => {
     const copyBtn = e.target.closest('[data-agent-copy-http]');
     if (copyBtn) return copyPlainText(copyBtn.dataset.agentCopyHttp, t('toast.copied_http'), copyBtn);
