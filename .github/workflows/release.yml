@@ -46,7 +46,7 @@ jobs:
 
       - name: Build Windows .exe bundle and Inno Setup installer
         run: |
-          python build_exe.py --clean --zip --installer --zip-name Handoff-windows-x64.zip
+          python installer/build_exe.py --clean --zip --installer --zip-name Handoff-windows-x64.zip
 
       - name: Verify built executables, installer, and skill bundle
         shell: pwsh

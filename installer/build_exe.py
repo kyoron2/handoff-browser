@@ -10,9 +10,12 @@ import subprocess
 import sys
 import zipfile
 
-ROOT_DIR = Path(__file__).resolve().parent
-SPEC_FILE = ROOT_DIR / "Handoff.spec"
-ISS_FILE = ROOT_DIR / "installer" / "Handoff.iss"
+INSTALLER_DIR = Path(__file__).resolve().parent
+ROOT_DIR = INSTALLER_DIR.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+SPEC_FILE = INSTALLER_DIR / "Handoff.spec"
+ISS_FILE = INSTALLER_DIR / "Handoff.iss"
 DIST_DIR = ROOT_DIR / "dist"
 BUILD_DIR = ROOT_DIR / "build"
 APP_NAME = "Handoff"

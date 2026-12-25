@@ -177,7 +177,7 @@ class InstallerAndPackagingTests(unittest.TestCase):
     def test_snippets_and_packaging_clean_of_cli(self) -> None:
         snips = build_unified_mcp_snippets(command_override="handoff-mcp.exe")
         self.assertNotIn("mcp-server", snips["claude_code"])
-        spec_text = Path("Handoff.spec").read_text(encoding="utf-8")
+        spec_text = Path("installer/Handoff.spec").read_text(encoding="utf-8")
         self.assertIn("handoff-mcp", spec_text)
         self.assertNotIn("handoff-cli", spec_text)
         iss_text = Path("installer/Handoff.iss").read_text(encoding="utf-8")

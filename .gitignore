@@ -25,3 +25,7 @@ desktop.ini
 .vscode/
 .idea/
 *.log
+
+# Local launcher scripts
+start.bat
+start_silent.vbs

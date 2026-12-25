@@ -2,7 +2,7 @@
 
 **你来登录，AI 来干活。为每个账号准备干净、隔离、持久登录的本地独立浏览器窗口。**
 
-[下载 Windows 安装包 (Releases)](https://github.com/kyoron2/handoff-browser/releases) · [安全承诺 (SECURITY.md)](./SECURITY.md) · [贡献指南 (CONTRIBUTING.md)](./CONTRIBUTING.md)
+[下载 Windows 安装包 (Releases)](https://github.com/kyoron2/handoff-browser/releases) · [安全承诺 (SECURITY.md)](./SECURITY.md)
 
 ---
 
