@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for Handoff (Windows --onedir bundle: GUI Handoff.exe + console handoff-cli.exe)."""
+"""PyInstaller spec for Handoff (Windows --onedir bundle: GUI Handoff.exe + stdio handoff-mcp.exe)."""
 
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
@@ -13,22 +13,49 @@ datas = [
 binaries = []
 hiddenimports = [
     "hub",
-    "hub.cli",
-    "hub.dpapi",
-    "hub.flclash",
-    "hub.launcher",
-    "hub.mcp_proxy",
-    "hub.mcp_server",
-    "hub.playbooks",
-    "hub.router",
-    "hub.server",
-    "hub.store",
-    "hub.totp",
-    "hub.tray",
-    "hub.updater",
+    "hub.core",
+    "hub.core.config",
+    "hub.core.crypto",
+    "hub.core.database",
+    "hub.core.errors",
+    "hub.core.app_factory",
+    "hub.accounts",
+    "hub.accounts.models",
+    "hub.accounts.schemas",
+    "hub.accounts.service",
+    "hub.accounts.router",
+    "hub.browser",
+    "hub.browser.schemas",
+    "hub.browser.proxy",
+    "hub.browser.driver",
+    "hub.browser.service",
+    "hub.browser.router",
+    "hub.ai",
+    "hub.ai.models",
+    "hub.ai.schemas",
+    "hub.ai.guard_service",
+    "hub.ai.playbook_service",
+    "hub.ai.router",
+    "hub.system",
+    "hub.system.models",
+    "hub.system.schemas",
+    "hub.system.win_os",
+    "hub.system.updater",
+    "hub.system.backup",
+    "hub.system.service",
+    "hub.system.router",
+    "hub.mcp",
+    "hub.mcp.installer",
+    "hub.mcp.playwright_pool",
+    "hub.mcp.server",
+    "hub.mcp.__main__",
+    "hub.desktop",
+    "hub.desktop.main",
+    "hub.desktop.tray",
+    "hub.desktop.router_picker",
 ]
 
-for pkg in ("pystray", "PIL", "webview", "cryptography"):
+for pkg in ("pystray", "PIL", "webview", "cryptography", "fastapi", "uvicorn", "pydantic", "sqlalchemy", "psutil", "httpx", "mcp"):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
     datas += pkg_datas
     binaries += pkg_binaries
@@ -36,7 +63,6 @@ for pkg in ("pystray", "PIL", "webview", "cryptography"):
 
 
 def _is_redundant_asset(item) -> bool:
-    """Filter out non-x64 platform runtimes and heavy unused optional codecs (e.g. PIL._avif)."""
     joined = " ".join(str(x) for x in item[:2]).replace("\\", "/").lower()
     for bad in (
         "webview/platforms/android",
@@ -93,8 +119,8 @@ a = Analysis(
     noarchive=False,
 )
 
-a_cli = Analysis(
-    [str(project_root / "hub" / "cli.py")],
+a_mcp = Analysis(
+    [str(project_root / "hub" / "mcp" / "__main__.py")],
     pathex=[str(project_root)],
     binaries=[],
     datas=[],
@@ -110,7 +136,7 @@ a_cli = Analysis(
 )
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
-pyz_cli = PYZ(a_cli.pure, a_cli.zipped_data, cipher=block_cipher)
+pyz_mcp = PYZ(a_mcp.pure, a_mcp.zipped_data, cipher=block_cipher)
 
 icon_path = project_root / "web" / "app.ico"
 utf8_options = [("X utf8", None, "OPTION")]
@@ -134,12 +160,12 @@ exe = EXE(
     icon=str(icon_path) if icon_path.exists() else None,
 )
 
-exe_cli = EXE(
-    pyz_cli,
-    a_cli.scripts,
+exe_mcp = EXE(
+    pyz_mcp,
+    a_mcp.scripts,
     utf8_options,
     exclude_binaries=True,
-    name="handoff-cli",
+    name="handoff-mcp",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -155,13 +181,13 @@ exe_cli = EXE(
 
 coll = COLLECT(
     exe,
-    exe_cli,
+    exe_mcp,
     a.binaries,
     a.zipfiles,
     a.datas,
-    a_cli.binaries,
-    a_cli.zipfiles,
-    a_cli.datas,
+    a_mcp.binaries,
+    a_mcp.zipfiles,
+    a_mcp.datas,
     strip=False,
     upx=False,
     upx_exclude=[],

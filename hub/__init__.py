@@ -1,6 +1,3 @@
-"""Google Account Hub - Local isolated Edge/Chrome & Vault Manager."""
+"""Handoff (`handoff-browser`) — 独立本地浏览器窗口与统一 MCP 桥接服务。"""
 
-from hub.client import HandoffClient, HandoffSession
-
-__version__ = "1.0.0"
-__all__ = ["HandoffClient", "HandoffSession", "__version__"]
+__version__ = "2.0.0"

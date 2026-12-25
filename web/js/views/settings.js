@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Settings View — Proxy, FlClash Presets, Cloud Sync, Autostart & Backup
+   Settings View — Proxy, Cloud Sync, Autostart & Backup
    ========================================================================== */
 
 import { api } from '../core/api.js';
@@ -10,68 +10,6 @@ import {
   refreshState,
 } from '../core/state.js';
 import { $, t, esc, toast, withButtonBusy } from '../core/utils.js';
-
-export function switchFlclashMode(mode) {
-  store.flclashMode = mode;
-  document.querySelectorAll('[data-flclash-mode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.flclashMode === mode);
-  });
-  $('flclashSinglePane').style.display = mode === 'single' ? '' : 'none';
-  $('flclashMultiPane').style.display = mode === 'multi' ? '' : 'none';
-}
-
-export function renderFlclashAssignments(assignments) {
-  const wrap = $('flclashAssignmentsList');
-  if (!wrap) return;
-  if (!assignments || assignments.length === 0) {
-    wrap.innerHTML = `<div class="import-empty">${esc(t('settings.multi_empty'))}</div>`;
-    return;
-  }
-  wrap.innerHTML = assignments.map((item) => `
-    <div class="assignment-row">
-      <div><strong>${esc(item.label)}</strong> <span style="color:var(--text-muted)">(${esc(item.email || '')})</span></div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <span class="meta-chip mono">${esc(item.proxy_url || `http://127.0.0.1:${item.port}`)}</span>
-        <span class="pill-tag cdp">${esc(item.group)}</span>
-      </div>
-    </div>`).join('');
-}
-
-export async function loadFlclashRules() {
-  try {
-    store.flclashRules = await api('/api/flclash/rules');
-    store.flclashRulesLoaded = true;
-    $('flclashJsPre').textContent = store.flclashRules.js || '';
-    $('flclashYamlPre').textContent = store.flclashRules.yaml || '';
-    $('flclashMultiJsPre').textContent = store.flclashRules.multiport_js || '';
-    $('flclashMultiYamlPre').textContent = store.flclashRules.multiport_yaml || '';
-    renderFlclashAssignments(store.flclashRules.assignments || []);
-  } catch (e) {
-    toast(e.message, 'error');
-  }
-}
-
-export async function assignFlclashMultiPorts(btn) {
-  const basePort = parseInt($('multiBasePort').value || '17890', 10) || 17890;
-  return withButtonBusy(btn, t('common.busy_assigning'), async () => {
-    try {
-      const res = await api('/api/flclash/assign-ports', {
-        method: 'POST',
-        body: JSON.stringify({ base_port: basePort }),
-      });
-      store.flclashRules.multiport_js = res.multiport_js || '';
-      store.flclashRules.multiport_yaml = res.multiport_yaml || '';
-      store.flclashRules.assignments = res.assignments || [];
-      $('flclashMultiJsPre').textContent = store.flclashRules.multiport_js;
-      $('flclashMultiYamlPre').textContent = store.flclashRules.multiport_yaml;
-      renderFlclashAssignments(store.flclashRules.assignments);
-      toast(t('toast.ports_assigned', { count: (res.assignments || []).length }), 'success');
-      refreshState();
-    } catch (e) {
-      toast(t('toast.assign_fail', { msg: e.message }), 'error');
-    }
-  });
-}
 
 export async function saveFlclashSettings() {
   const snap = snapshotFields(['setHost', 'setPort']);

@@ -50,10 +50,6 @@ export const store = {
   syncAutoDirty: false,
   syncAutoLocal: false,
 
-  flclashRules: { js: '', yaml: '', multiport_js: '', multiport_yaml: '', assignments: [] },
-  flclashMode: 'single',
-  flclashRulesLoaded: false,
-
   activeView: 'accounts',
   activeFilter: (() => {
     try {
@@ -192,8 +188,6 @@ export function applyStateToUI(nextState) {
   const fieldMap = {
     setHost: s.flclash_host,
     setPort: s.flclash_port,
-    setGroup: s.flclash_group_name,
-    setNode: s.flclash_node_name,
     setBrowser: s.default_browser,
     setClipSec: s.clipboard_clear_sec,
     setMaxWindows: s.max_active_windows ?? '0',

@@ -41,6 +41,13 @@ dependencies = [
     "pystray>=0.19.5",
     "Pillow>=10.0.0",
     "pywebview>=5.0.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "pydantic>=2.9.0",
+    "sqlalchemy>=2.0.35",
+    "psutil>=6.0.0",
+    "httpx>=0.27.0",
+    "mcp>=1.2.0",
 ]
 
 [project.urls]
@@ -48,10 +55,6 @@ Homepage = "https://github.com/kyoron2/handoff-browser"
 Repository = "https://github.com/kyoron2/handoff-browser"
 Issues = "https://github.com/kyoron2/handoff-browser/issues"
 Documentation = "https://kyoron2.github.io/handoff-browser/"
-
-[project.scripts]
-handoff = "hub.cli:main"
-ghub = "hub.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["hub*"]

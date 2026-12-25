@@ -1,19 +1,27 @@
-"""Cross-platform local secret encryption (Windows DPAPI / macOS Keychain+AES-GCM / Linux keyfile+AES-GCM),
-portable AES-GCM vault export, and auto-clearing clipboard."""
+"""跨平台本地密钥加密、便携备份（.ghub）加解密、2FA TOTP 计算与自动清空剪贴板。
+
+安全兼容红线：
+- Windows DPAPI entropy 固定为 ``GoogleAccountHub::DPAPI::v1``，绝不可修改；
+- 便携加密包（.ghub）格式与 AAD 固定为 ``GoogleAccountHub::Portable::v1``，保证旧备份可解密。
+"""
 
 from __future__ import annotations
 
 import base64
 import ctypes
+import hashlib
+import hmac
 import json
 import os
 import shutil
+import struct
 import subprocess
-import sys
 import threading
 import time
+import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -22,11 +30,10 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 _IS_WIN = sys.platform == "win32"
 _IS_MAC = sys.platform == "darwin"
 
-# ── Local OS-Bound Secret Encryption ────────────────────────────────────────
-
 _ENTROPY_BYTES = b"GoogleAccountHub::DPAPI::v1"
 _LOCAL_GCM_PREFIX = "gcm1:"
 _LOCAL_GCM_AAD = b"GoogleAccountHub::LocalMaster::v1"
+_PORTABLE_AAD = b"GoogleAccountHub::Portable::v1"
 
 if _IS_WIN:
     import ctypes.wintypes
@@ -37,8 +44,6 @@ if _IS_WIN:
             ("pbData", ctypes.POINTER(ctypes.c_char)),
         ]
 
-    # Private WinDLL instances so argtypes/restype declared here never leak into other modules
-    # (pywebview / pystray share the global ``ctypes.windll`` loader cache).
     _crypt32 = ctypes.WinDLL("crypt32")
     _kernel32 = ctypes.WinDLL("kernel32")
     _user32 = ctypes.WinDLL("user32")
@@ -52,17 +57,17 @@ if _IS_WIN:
         return blob, buf
 
 
+_MAC_KEYCHAIN_SERVICE = "GoogleAccountHub"
+_MAC_KEYCHAIN_ACCOUNT = "master_key"
+_MAC_ITEM_NOT_FOUND = 44
+_unix_key_lock = threading.Lock()
+_unix_key_cache: bytes | None = None
+
+
 def _linux_keyfile_path() -> Path:
     cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "google-account-hub"
     cfg.mkdir(parents=True, exist_ok=True)
     return cfg / ".master.key"
-
-
-_MAC_KEYCHAIN_SERVICE = "GoogleAccountHub"
-_MAC_KEYCHAIN_ACCOUNT = "master_key"
-_MAC_ITEM_NOT_FOUND = 44  # `security` exit code for errSecItemNotFound
-_unix_key_lock = threading.Lock()
-_unix_key_cache: bytes | None = None
 
 
 def _decode_master_key(raw_b64: str, source: str) -> bytes:
@@ -76,7 +81,6 @@ def _decode_master_key(raw_b64: str, source: str) -> bytes:
 
 
 def _read_unix_keyfile(key_path: Path) -> bytes | None:
-    """Return the keyfile master key, None if it does not exist; raise if it exists but is unreadable/corrupt."""
     if not key_path.exists():
         return None
     try:
@@ -91,7 +95,6 @@ def _create_unix_keyfile(key_path: Path) -> bytes:
     try:
         fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
-        # Another process created it concurrently: use theirs, never overwrite.
         existing = _read_unix_keyfile(key_path)
         if existing is None:
             raise RuntimeError(f"本地主密钥文件状态异常: {key_path}")
@@ -103,13 +106,12 @@ def _create_unix_keyfile(key_path: Path) -> bytes:
     try:
         os.chmod(key_path, 0o600)
     except OSError:
-        pass
+        return new_key
     return new_key
 
 
 def _load_or_create_unix_master_key() -> bytes:
     key_path = _linux_keyfile_path()
-
     if _IS_MAC and shutil.which("security"):
         try:
             res = subprocess.run(
@@ -119,15 +121,11 @@ def _load_or_create_unix_master_key() -> bytes:
                 timeout=10,
             )
         except Exception as exc:
-            # Locked keychain / denied prompt / timeout: refuse instead of silently generating a new key.
             raise RuntimeError(f"无法读取 macOS 钥匙串中的主密钥: {exc}") from exc
         if res.returncode == 0:
             return _decode_master_key(res.stdout, "macOS 钥匙串")
         if res.returncode != _MAC_ITEM_NOT_FOUND:
-            raise RuntimeError(
-                f"无法读取 macOS 钥匙串中的主密钥（exit {res.returncode}），请解锁钥匙串或允许访问后重试"
-            )
-        # Not in keychain: an older run may have fallen back to the keyfile; keep using it.
+            raise RuntimeError(f"无法读取 macOS 钥匙串中的主密钥（exit {res.returncode}）")
         existing = _read_unix_keyfile(key_path)
         if existing is not None:
             return existing
@@ -142,22 +140,14 @@ def _load_or_create_unix_master_key() -> bytes:
             )
             if add_res.returncode == 0:
                 return new_key
-        except Exception:
-            pass
-        # Keychain unavailable for writing: fall back to a 0600 keyfile below.
-
+        except (OSError, subprocess.SubprocessError):
+            # 钥匙串不可写时回退到 0600 密钥文件
+            return _create_unix_keyfile(key_path)
     existing = _read_unix_keyfile(key_path)
-    if existing is not None:
-        return existing
-    return _create_unix_keyfile(key_path)
+    return existing if existing is not None else _create_unix_keyfile(key_path)
 
 
 def _get_or_create_unix_master_key() -> bytes:
-    """Retrieve or generate a 32-byte local master key (macOS Keychain or Linux 0600 keyfile).
-
-    Never silently replaces an existing-but-unreadable key: that would make every stored secret
-    undecryptable. Errors are raised instead so the user can unlock / restore.
-    """
     global _unix_key_cache
     with _unix_key_lock:
         if _unix_key_cache is None:
@@ -166,16 +156,14 @@ def _get_or_create_unix_master_key() -> bytes:
 
 
 def dpapi_encrypt(plaintext: str) -> str:
-    """Encrypt UTF-8 string using current OS user's local secret store (DPAPI on Windows, Keychain/keyfile+AES-GCM on Unix)."""
+    """使用当前系统用户的本机密钥加密 UTF-8 字符串（Windows DPAPI / Unix AES-GCM）。"""
     if not plaintext:
         return ""
     raw = plaintext.encode("utf-8")
-
     if _IS_WIN:
         in_blob, _in_buf = _make_blob(raw)
         ent_blob, _ent_buf = _make_blob(_ENTROPY_BYTES)
         out_blob = _DATA_BLOB()
-
         ok = _crypt32.CryptProtectData(
             ctypes.byref(in_blob),
             "GoogleAccountHub",
@@ -200,16 +188,13 @@ def dpapi_encrypt(plaintext: str) -> str:
 
 
 def dpapi_decrypt(ciphertext_b64: str) -> str:
-    """Decrypt local OS-bound secret blob back to UTF-8 string."""
+    """解密本机加密密文并返回 UTF-8 明文。"""
     if not ciphertext_b64:
         return ""
-
     if ciphertext_b64.startswith(_LOCAL_GCM_PREFIX):
         blob = base64.b64decode(ciphertext_b64[len(_LOCAL_GCM_PREFIX):])
         nonce, ct = blob[:12], blob[12:]
-        key = _get_or_create_unix_master_key()
-        return AESGCM(key).decrypt(nonce, ct, _LOCAL_GCM_AAD).decode("utf-8")
-
+        return AESGCM(_get_or_create_unix_master_key()).decrypt(nonce, ct, _LOCAL_GCM_AAD).decode("utf-8")
     if not _IS_WIN:
         raise RuntimeError("该密文由 Windows DPAPI 加密，请使用便携加密包 (.ghub) 跨平台迁移")
 
@@ -217,7 +202,6 @@ def dpapi_decrypt(ciphertext_b64: str) -> str:
     in_blob, _in_buf = _make_blob(raw)
     ent_blob, _ent_buf = _make_blob(_ENTROPY_BYTES)
     out_blob = _DATA_BLOB()
-
     ok = _crypt32.CryptUnprotectData(
         ctypes.byref(in_blob),
         None,
@@ -230,34 +214,26 @@ def dpapi_decrypt(ciphertext_b64: str) -> str:
     if not ok:
         raise RuntimeError(f"DPAPI CryptUnprotectData failed (err={ctypes.GetLastError()})")
     try:
-        decrypted = ctypes.string_at(out_blob.pbData, out_blob.cbData)
-        return decrypted.decode("utf-8")
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData).decode("utf-8")
     finally:
         _kernel32.LocalFree(out_blob.pbData)
 
 
-# ── Portable AES-256-GCM Backup (for syncing vault between PCs) ─────────────
-
 def _derive_key(passphrase: str, salt: bytes) -> bytes:
-    kdf = PBKDF2HMAC(
-        algorithm=hashes.SHA256(),
-        length=32,
-        salt=salt,
-        iterations=310_000,
+    return PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=310_000).derive(
+        passphrase.encode("utf-8")
     )
-    return kdf.derive(passphrase.encode("utf-8"))
 
 
 def encrypt_portable_bundle(payload: dict[str, Any], passphrase: str) -> dict[str, Any]:
-    """Encrypt a JSON-serializable dict with a user passphrase (AES-256-GCM)."""
+    """使用用户口令将可序列化字典加密为便携 .ghub 备份包（AES-256-GCM）。"""
     if len(passphrase) < 6:
         raise ValueError("导出密码至少需要 6 位字符")
     salt = os.urandom(16)
     nonce = os.urandom(12)
     key = _derive_key(passphrase, salt)
-    aes = AESGCM(key)
     plaintext = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    ct = aes.encrypt(nonce, plaintext, b"GoogleAccountHub::Portable::v1")
+    ct = AESGCM(key).encrypt(nonce, plaintext, _PORTABLE_AAD)
     return {
         "format": "google-account-hub-vault",
         "version": 1,
@@ -269,26 +245,62 @@ def encrypt_portable_bundle(payload: dict[str, Any], passphrase: str) -> dict[st
 
 
 def decrypt_portable_bundle(bundle: dict[str, Any], passphrase: str) -> dict[str, Any]:
-    """Decrypt a portable .ghub vault bundle."""
+    """解密便携 .ghub 备份包并返回原始字典。"""
     if bundle.get("format") != "google-account-hub-vault":
         raise ValueError("无效的备份文件格式")
     salt = base64.b64decode(bundle["salt"])
     nonce = base64.b64decode(bundle["nonce"])
     ct = base64.b64decode(bundle["ciphertext"])
     key = _derive_key(passphrase, salt)
-    aes = AESGCM(key)
     try:
-        plaintext = aes.decrypt(nonce, ct, b"GoogleAccountHub::Portable::v1")
+        plaintext = AESGCM(key).decrypt(nonce, ct, _PORTABLE_AAD)
     except Exception as exc:
         raise ValueError("解密失败：密码错误或文件已损坏") from exc
     return json.loads(plaintext.decode("utf-8"))
 
 
-# ── Cross-Platform Clipboard with Auto-Clear ────────────────────────────────
+# ── RFC 6238 TOTP 生成 ───────────────────────────────────────────────────────
+
+
+def normalize_totp_secret(raw_input: str) -> str:
+    """从纯 Base32 字符串或 otpauth:// URI 中提取并规范化 TOTP 密钥。"""
+    text = raw_input.strip()
+    if not text:
+        return ""
+    if text.lower().startswith("otpauth://"):
+        secrets_list = parse_qs(urlparse(text).query).get("secret", [])
+        if not secrets_list:
+            raise ValueError("otpauth:// 链接中未找到 secret 参数")
+        text = secrets_list[0]
+    cleaned = "".join(text.split()).replace("-", "").upper()
+    pad = (-len(cleaned)) % 8
+    try:
+        base64.b32decode(cleaned + ("=" * pad), casefold=True)
+    except Exception as exc:
+        raise ValueError("无效的 2FA 密钥（必须是 Base32 字符串或 otpauth:// 链接）") from exc
+    return cleaned
+
+
+def generate_totp(secret: str, interval: int = 30, digits: int = 6, now: float | None = None) -> dict[str, int | str]:
+    """生成当前 6 位动态验证码与剩余有效秒数。"""
+    cleaned = normalize_totp_secret(secret)
+    if not cleaned:
+        return {"code": "", "remaining": 0, "period": interval}
+    pad = (-len(cleaned)) % 8
+    key = base64.b32decode(cleaned + ("=" * pad), casefold=True)
+    ts = time.time() if now is None else now
+    counter = int(ts // interval)
+    remaining = interval - int(ts % interval)
+    digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code_int = struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF
+    return {"code": str(code_int % (10**digits)).zfill(digits), "remaining": remaining, "period": interval}
+
+
+# ── 安全剪贴板（标记跳过历史记录 + 定时清空） ───────────────────────────────
 
 _clip_lock = threading.Lock()
 _clip_timer: threading.Timer | None = None
-_last_copied_text: str | None = None
 
 if _IS_WIN:
     _CF_UNICODETEXT = 13
@@ -314,8 +326,6 @@ if _IS_WIN:
     _user32.RegisterClipboardFormatW.argtypes = [ctypes.wintypes.LPCWSTR]
     _user32.RegisterClipboardFormatW.restype = ctypes.wintypes.UINT
 
-    # Formats that tell Windows clipboard history (Win+V), cloud clipboard sync and clipboard
-    # monitors to skip this content. See "Cloud Clipboard and Clipboard History Formats" (MSDN).
     _DWORD_ZERO = (0).to_bytes(4, "little")
     _SENSITIVE_CLIPBOARD_FORMATS: tuple[tuple[str, bytes], ...] = (
         ("ExcludeClipboardContentFromMonitorProcessing", _DWORD_ZERO),
@@ -338,12 +348,11 @@ if _IS_WIN:
         return h_mem
 
     def _set_clipboard_handle(fmt: int, data: bytes) -> bool:
-        """Place ``data`` on the (already opened) clipboard. Frees the memory if Windows rejects it."""
         h_mem = _alloc_global(data)
         if not _user32.SetClipboardData(fmt, h_mem):
             _kernel32.GlobalFree(h_mem)
             return False
-        return True  # ownership transferred to the system
+        return True
 
     def _open_clipboard_with_retry(attempts: int = 10, delay: float = 0.03) -> bool:
         for i in range(attempts):
@@ -371,7 +380,6 @@ def _set_clipboard_raw(text: str, exclude_from_history: bool = True) -> None:
         finally:
             _user32.CloseClipboard()
         return
-
     if _IS_MAC and shutil.which("pbcopy"):
         subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True, timeout=5)
         return
@@ -401,7 +409,6 @@ def _get_clipboard_raw() -> str | None:
                 _kernel32.GlobalUnlock(h_data)
         finally:
             _user32.CloseClipboard()
-
     try:
         if _IS_MAC and shutil.which("pbpaste"):
             return subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=3).stdout
@@ -409,8 +416,8 @@ def _get_clipboard_raw() -> str | None:
             return subprocess.run(["wl-paste", "--no-newline"], capture_output=True, text=True, timeout=3).stdout
         if shutil.which("xclip"):
             return subprocess.run(["xclip", "-selection", "clipboard", "-o"], capture_output=True, text=True, timeout=3).stdout
-    except Exception:
-        pass
+    except (OSError, subprocess.SubprocessError):
+        return None
     return None
 
 
@@ -424,29 +431,26 @@ def _clear_clipboard_raw() -> None:
         return
     try:
         _set_clipboard_raw("")
-    except Exception:
-        pass
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return
 
 
 def copy_secret_to_clipboard(text: str, clear_after_seconds: int = 30) -> None:
-    """Copy a secret to the OS clipboard and auto-clear if unchanged after N seconds."""
-    global _clip_timer, _last_copied_text
+    """将敏感文本写入剪贴板（标记跳过历史/云同步），到期若未变更则自动清空。"""
+    global _clip_timer
     with _clip_lock:
         if _clip_timer is not None:
             _clip_timer.cancel()
             _clip_timer = None
         _set_clipboard_raw(text)
-        _last_copied_text = text
-
         if clear_after_seconds > 0:
             def _clear_if_unchanged(expected: str) -> None:
                 with _clip_lock:
                     try:
-                        current = _get_clipboard_raw()
-                        if current == expected:
+                        if _get_clipboard_raw() == expected:
                             _clear_clipboard_raw()
-                    except Exception:
-                        pass
+                    except (OSError, RuntimeError):
+                        return
 
             _clip_timer = threading.Timer(clear_after_seconds, _clear_if_unchanged, args=(text,))
             _clip_timer.daemon = True

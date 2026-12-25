@@ -1,11 +1,9 @@
 ; Inno Setup 6 Script for Handoff (Per-user Windows x64 Installer)
-; - Installs to %LOCALAPPDATA%\Programs\Handoff (no UAC admin prompt required)
-; - Clean in-place upgrades via fixed AppId + CloseApplications/RestartApplications
+; - Installs Handoff.exe (Desktop App) and handoff-mcp.exe (MCP stdio Server)
 ; - User data lives in %LOCALAPPDATA%\Handoff\data (NEVER touched by upgrades or uninstall)
-; - Optionally adds install dir to User PATH so `handoff-cli` works from any terminal
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "2.0.0"
 #endif
 
 #define AppName "Handoff"
@@ -39,14 +37,12 @@ WizardStyle=modern
 CloseApplications=yes
 CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=yes
-ChangesEnvironment=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "addtopath"; Description: "Add Handoff CLI (handoff & handoff-cli.exe) to User PATH"; GroupDescription: "CLI & Agent Integration:"
 
 [Files]
 Source: "..\dist\Handoff\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "data\*"
@@ -57,60 +53,3 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-
-[Code]
-const
-  EnvironmentKey = 'Environment';
-
-procedure EnvAddPath(Path: string);
-var
-  Paths: string;
-begin
-  if not RegQueryStringValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path', Paths) then
-    Paths := '';
-  if Pos(';' + Uppercase(Path) + ';', ';' + Uppercase(Paths) + ';') > 0 then
-    exit;
-  if (Paths <> '') and (Paths[Length(Paths)] <> ';') then
-    Paths := Paths + ';';
-  Paths := Paths + Path;
-  RegWriteExpandStringValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path', Paths);
-end;
-
-procedure EnvRemovePath(Path: string);
-var
-  Paths: string;
-  P: Integer;
-begin
-  if not RegQueryStringValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path', Paths) then
-    exit;
-  P := Pos(';' + Uppercase(Path) + ';', ';' + Uppercase(Paths) + ';');
-  if P = 0 then
-    exit;
-  Delete(Paths, P, Length(Path));
-  StringChangeEx(Paths, ';;', ';', True);
-  if (Paths <> '') and (Paths[1] = ';') then
-    Delete(Paths, 1, 1);
-  if (Paths <> '') and (Paths[Length(Paths)] = ';') then
-    Delete(Paths, Length(Paths), 1);
-  RegWriteExpandStringValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path', Paths);
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
-  begin
-    EnvRemovePath(ExpandConstant('{app}'));
-    EnvRemovePath(ExpandConstant('{app}\bin'));
-    EnvAddPath(ExpandConstant('{app}\bin'));
-    EnvAddPath(ExpandConstant('{app}'));
-  end;
-end;
-
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-begin
-  if CurUninstallStep = usPostUninstall then
-  begin
-    EnvRemovePath(ExpandConstant('{app}\bin'));
-    EnvRemovePath(ExpandConstant('{app}'));
-  end;
-end;

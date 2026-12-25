@@ -354,22 +354,22 @@ export async function resumeAllAiGuards(btn = null) {
   return run();
 }
 
-export function copyCockpitMcpConfig() {
-  const snippet = JSON.stringify(
-    {
-      mcpServers: {
-        handoff: {
-          command: 'handoff',
-          args: ['mcp-server'],
-        },
-      },
-    },
-    null,
-    2,
-  );
+export async function copyCockpitMcpConfig() {
+  let snippet = '';
+  try {
+    const info = await api('/api/mcp/unified');
+    snippet = info.generic_json || JSON.stringify(
+      { mcpServers: { handoff: { command: info.command, args: info.args || [] } } },
+      null,
+      2,
+    );
+  } catch (e) {
+    toast(`获取 MCP 配置失败：${e.message}`, 'error');
+    return;
+  }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(snippet)
-      .then(() => toast('已复制 handoff mcp-server 配置，可直接粘贴给 Claude Code / Cursor / Antigravity', 'success'))
+      .then(() => toast('已复制 Handoff MCP 配置，可直接粘贴给 Claude Code / Cursor / Antigravity', 'success'))
       .catch(() => toast('复制失败，请检查剪贴板权限', 'error'));
   } else {
     toast('当前环境不支持直接写入剪贴板', 'info');
