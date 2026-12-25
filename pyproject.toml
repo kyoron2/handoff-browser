@@ -54,7 +54,6 @@ dependencies = [
 Homepage = "https://github.com/kyoron2/handoff-browser"
 Repository = "https://github.com/kyoron2/handoff-browser"
 Issues = "https://github.com/kyoron2/handoff-browser/issues"
-Documentation = "https://kyoron2.github.io/handoff-browser/"
 
 [tool.setuptools.packages.find]
 include = ["hub*"]
