@@ -1,4 +1,4 @@
-# Contributing to Handoff (`handoff-browser`)
+# 为 Handoff (`handoff-browser`) 做贡献
 
 感谢你考虑为 Handoff 贡献代码、文档或反馈！无论你是提交一个 Bug 报告、改进文档，还是新增功能，都非常欢迎。
 
