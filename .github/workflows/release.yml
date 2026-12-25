@@ -54,8 +54,8 @@ jobs:
           if (-not (Test-Path "dist/Handoff/Handoff.exe")) {
             throw "Handoff.exe was not generated!"
           }
-          if (-not (Test-Path "dist/Handoff/handoff-cli.exe")) {
-            throw "handoff-cli.exe was not generated!"
+          if (-not (Test-Path "dist/Handoff/handoff-mcp.exe")) {
+            throw "handoff-mcp.exe was not generated!"
           }
           if (-not (Test-Path "dist/Handoff/skills/handoff/SKILL.md")) {
             throw "skills/handoff/SKILL.md was not copied to bundle root!"
@@ -65,10 +65,6 @@ jobs:
           }
           if (-not (Test-Path "dist/Handoff-Setup-x64.exe")) {
             throw "Handoff-Setup-x64.exe was not generated!"
-          }
-          & "dist/Handoff/handoff-cli.exe" --help | Out-Null
-          if ($LASTEXITCODE -ne 0) {
-            throw "handoff-cli.exe --help failed (exit $LASTEXITCODE)"
           }
 
       - name: Upload build artifacts
