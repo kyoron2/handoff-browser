@@ -41,8 +41,23 @@ class MCPGuardrailAndCoreTests(unittest.TestCase):
         self.ctx.db.dispose()
         self._tmp.cleanup()
 
-    def test_all_11_core_tools_registered(self) -> None:
-        self.assertEqual(len(CORE_TOOLS_SPEC), 11)
+    def test_all_core_tools_registered(self) -> None:
+        self.assertEqual(len(CORE_TOOLS_SPEC), 21)
+        names = {t["name"] for t in CORE_TOOLS_SPEC}
+        for required in (
+            "create_account",
+            "update_account",
+            "delete_account",
+            "batch_update_accounts",
+            "manage_tags",
+            "list_proxy_profiles",
+            "save_proxy_profile",
+            "delete_proxy_profile",
+            "list_workspace_sets",
+            "save_workspace_set",
+            "delete_workspace_set",
+        ):
+            self.assertIn(required, names)
         server, _svc = create_mcp_server(self.ctx)
         self.assertEqual(server.name, "handoff-browser")
         self.assertTrue(server.instructions)
@@ -87,6 +102,148 @@ class MCPGuardrailAndCoreTests(unittest.TestCase):
         res = asyncio.run(self.service.execute_tool("update_account", {"account": "work1", "password": "hacked"}))
         self.assertTrue(res.is_error)
         self.assertEqual(self.ctx.accounts.get_account_secrets("work1")["password"], "super-secret-password")
+        res_guard = asyncio.run(self.service.execute_tool("update_account", {"account": "work1", "ai_readonly": True}))
+        self.assertTrue(res_guard.is_error)
+
+    def test_create_update_delete_account_and_guardrails(self) -> None:
+        # 创建账号正常路径
+        r_create = asyncio.run(
+            self.service.execute_tool(
+                "create_account",
+                {
+                    "label": "Personal",
+                    "email": "me@example.com",
+                    "app_url": "https://x.com",
+                    "tags": ["social", "daily"],
+                    "quick_urls": [{"label": "Home", "url": "https://x.com/home"}],
+                },
+            )
+        )
+        self.assertFalse(r_create.is_error)
+        created = json.loads(r_create.content[0].text)["account"]
+        self.assertEqual(created["label"], "Personal")
+        self.assertEqual(created["tags"], ["social", "daily"])
+
+        # 拒绝通过 create_account 写入敏感字段或护栏字段
+        r_bad_sec = asyncio.run(
+            self.service.execute_tool("create_account", {"label": "Bad1", "password": "secret"})
+        )
+        self.assertTrue(r_bad_sec.is_error)
+        r_bad_guard = asyncio.run(
+            self.service.execute_tool("create_account", {"label": "Bad2", "ai_paused": True})
+        )
+        self.assertTrue(r_bad_guard.is_error)
+
+        # 只读账号禁止删除
+        self.ctx.ai_guard.set_account_guard(created["id"], ai_readonly=True)
+        r_del_blocked = asyncio.run(self.service.execute_tool("delete_account", {"account": created["id"]}))
+        self.assertTrue(r_del_blocked.is_error)
+        self.assertIsNotNone(self.ctx.accounts.get_account(created["id"]))
+
+        # 解除只读后允许删除
+        self.ctx.ai_guard.set_account_guard(created["id"], ai_readonly=False)
+        r_del_ok = asyncio.run(self.service.execute_tool("delete_account", {"account": "Personal"}))
+        self.assertFalse(r_del_ok.is_error)
+        self.assertIsNone(self.ctx.accounts.get_account(created["id"]))
+
+    def test_batch_update_and_manage_tags_enforce_guardrails(self) -> None:
+        acc2 = self.ctx.accounts.create_account({"id": "dev2", "label": "Dev", "email": "dev@example.com"})
+        # 批量加标签（支持名称/ID 混传）
+        r_batch = asyncio.run(
+            self.service.execute_tool(
+                "batch_update_accounts",
+                {"accounts": ["Work", acc2["id"]], "action": "add_tag", "value": "team"},
+            )
+        )
+        self.assertFalse(r_batch.is_error)
+        self.assertEqual(json.loads(r_batch.content[0].text)["updated"], 2)
+
+        # 禁止通过 batch_update_accounts 修改护栏开关
+        r_forbid = asyncio.run(
+            self.service.execute_tool(
+                "batch_update_accounts",
+                {"accounts": ["work1"], "action": "set_ai_paused", "value": False},
+            )
+        )
+        self.assertTrue(r_forbid.is_error)
+
+        # 目标中包含只读账号时，批量更新与全局标签修改均必须拦截
+        self.ctx.ai_guard.set_account_guard("work1", ai_readonly=True)
+        r_batch_ro = asyncio.run(
+            self.service.execute_tool(
+                "batch_update_accounts",
+                {"accounts": ["work1", "dev2"], "action": "pin"},
+            )
+        )
+        self.assertTrue(r_batch_ro.is_error)
+        r_tag_ro = asyncio.run(
+            self.service.execute_tool("manage_tags", {"action": "rename", "tag": "team", "new_tag": "core"})
+        )
+        self.assertTrue(r_tag_ro.is_error)
+
+        # 解除只读后，重命名和删除标签生效
+        self.ctx.ai_guard.set_account_guard("work1", ai_readonly=False)
+        r_rename = asyncio.run(
+            self.service.execute_tool("manage_tags", {"action": "rename", "tag": "team", "new_tag": "core"})
+        )
+        self.assertFalse(r_rename.is_error)
+        self.assertEqual(json.loads(r_rename.content[0].text)["updated"], 2)
+        self.assertIn("core", self.ctx.accounts.get_account("work1")["tags"])
+
+        r_del_tag = asyncio.run(
+            self.service.execute_tool("manage_tags", {"action": "delete", "tag": "core"})
+        )
+        self.assertFalse(r_del_tag.is_error)
+        self.assertNotIn("core", self.ctx.accounts.get_account("work1")["tags"])
+
+    def test_proxy_profiles_and_workspace_sets_via_mcp(self) -> None:
+        # 代理预设增查改删（且敏感密码脱敏）
+        r_save_p = asyncio.run(
+            self.service.execute_tool(
+                "save_proxy_profile",
+                {"name": "JP Node", "proxy_url": "http://user:topsecret@127.0.0.1:7890", "note": "tokyo"},
+            )
+        )
+        self.assertFalse(r_save_p.is_error)
+        self.assertNotIn("topsecret", r_save_p.content[0].text)
+        prof = json.loads(r_save_p.content[0].text)["profile"]
+
+        r_list_p = asyncio.run(self.service.execute_tool("list_proxy_profiles", {}))
+        self.assertFalse(r_list_p.is_error)
+        self.assertEqual(len(json.loads(r_list_p.content[0].text)["profiles"]), 1)
+
+        # 绑定到账号后删除代理预设
+        r_bind = asyncio.run(
+            self.service.execute_tool("update_account", {"account": "work1", "proxy_profile_id": prof["id"]})
+        )
+        self.assertFalse(r_bind.is_error)
+        self.assertEqual(self.ctx.accounts.get_account("work1")["proxy_profile_id"], prof["id"])
+
+        r_del_p = asyncio.run(self.service.execute_tool("delete_proxy_profile", {"profile_id": prof["id"]}))
+        self.assertFalse(r_del_p.is_error)
+        self.assertEqual(self.ctx.accounts.get_account("work1")["proxy_profile_id"], "")
+        r_del_missing = asyncio.run(self.service.execute_tool("delete_proxy_profile", {"profile_id": "nonexistent"}))
+        self.assertTrue(r_del_missing.is_error)
+
+        # 情景工作区增查删（支持按名称解析账号 ID）
+        r_save_ws = asyncio.run(
+            self.service.execute_tool(
+                "save_workspace_set",
+                {"name": "Daily Work", "accounts": ["Work"], "color": "#22c55e"},
+            )
+        )
+        self.assertFalse(r_save_ws.is_error)
+        ws = json.loads(r_save_ws.content[0].text)["workspace_set"]
+        self.assertEqual(ws["account_ids"], ["work1"])
+
+        r_list_ws = asyncio.run(self.service.execute_tool("list_workspace_sets", {}))
+        self.assertFalse(r_list_ws.is_error)
+        self.assertEqual(len(json.loads(r_list_ws.content[0].text)["workspace_sets"]), 1)
+
+        r_del_ws = asyncio.run(self.service.execute_tool("delete_workspace_set", {"set_id": ws["id"]}))
+        self.assertFalse(r_del_ws.is_error)
+        r_del_ws_missing = asyncio.run(self.service.execute_tool("delete_workspace_set", {"set_id": "missing"}))
+        self.assertTrue(r_del_ws_missing.is_error)
 
     def test_get_totp_returns_code_never_secret(self) -> None:
         res = asyncio.run(self.service.execute_tool("get_totp", {"account": "Work"}))
