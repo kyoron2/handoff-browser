@@ -44,6 +44,7 @@ hiddenimports = [
     "hub.system.service",
     "hub.system.router",
     "hub.mcp",
+    "hub.mcp.core_tools",
     "hub.mcp.installer",
     "hub.mcp.playwright_pool",
     "hub.mcp.server",
@@ -55,7 +56,14 @@ hiddenimports = [
 ]
 
 for pkg in ("pystray", "PIL", "webview", "cryptography", "fastapi", "uvicorn", "pydantic", "sqlalchemy", "psutil", "httpx", "mcp"):
-    pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
+    if pkg == "mcp":
+        # mcp.cli 依赖可选的 typer，未安装时会在导入期直接 sys.exit(1) 导致打包中断。
+        pkg_datas, pkg_binaries, pkg_hidden = collect_all(
+            pkg,
+            filter_submodules=lambda name: name != "mcp.cli" and not name.startswith("mcp.cli."),
+        )
+    else:
+        pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
     datas += pkg_datas
     binaries += pkg_binaries
     hiddenimports += pkg_hidden
@@ -98,6 +106,7 @@ COMMON_EXCLUDES = [
     "PyQt6",
     "PySide2",
     "PySide6",
+    "mcp.cli",
 ]
 
 block_cipher = None
