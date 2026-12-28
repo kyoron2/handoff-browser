@@ -350,6 +350,26 @@ class DesktopWindowedTests(unittest.TestCase):
                 if sys.stderr is not None:
                     sys.stderr.close()
 
+    def test_tray_menu_accepts_account_callbacks(self) -> None:
+        from unittest.mock import MagicMock
+
+        from hub.desktop.tray import TrayController
+
+        accounts = MagicMock()
+        accounts.list_accounts.return_value = [
+            {"id": "acc_1", "label": "Work", "email": "work@example.com"},
+            {"id": "acc_2", "label": "Personal", "email": ""},
+        ]
+        browser = MagicMock()
+        tray = TrayController(accounts, browser, "http://127.0.0.1:18420", on_quit=lambda: None)
+        menu_items = list(tray.icon.menu.items)
+        account_items = [item for item in menu_items if item.text in ("Work (work@example.com)", "Personal")]
+        self.assertEqual(len(account_items), 2)
+        account_items[0](tray.icon)
+        account_items[1](tray.icon)
+        browser.launch.assert_any_call("acc_1", mode="normal", allow_delegate=False)
+        browser.launch.assert_any_call("acc_2", mode="normal", allow_delegate=False)
+
 
 if __name__ == "__main__":
     unittest.main()

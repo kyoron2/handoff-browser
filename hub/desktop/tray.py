@@ -94,6 +94,12 @@ class TrayController:
         else:
             webbrowser.open(self.dashboard_url)
 
+    def _make_launch_action(self, account_id: str) -> Callable[[pystray.Icon, pystray.MenuItem], None]:
+        def _action(_icon: pystray.Icon, _item: pystray.MenuItem) -> None:
+            self.browser.launch(account_id, mode="normal", allow_delegate=False)
+
+        return _action
+
     def _build_menu(self) -> pystray.Menu:
         items: list[pystray.MenuItem] = [
             pystray.MenuItem("打开主窗口", self._open_primary, default=True),
@@ -102,7 +108,7 @@ class TrayController:
         for acc in self.accounts.list_accounts():
             acc_id = acc["id"]
             title = f"{acc['label']} ({acc['email']})" if acc["email"] else acc["label"]
-            items.append(pystray.MenuItem(title, lambda _i, _m, aid=acc_id: self.browser.launch(aid, mode="normal", allow_delegate=False)))
+            items.append(pystray.MenuItem(title, self._make_launch_action(acc_id)))
         items.extend([pystray.Menu.SEPARATOR, pystray.MenuItem("退出", self._handle_quit)])
         return pystray.Menu(*items)
 
