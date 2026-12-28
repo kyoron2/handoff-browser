@@ -26,6 +26,7 @@ from hub.browser.proxy import redact_proxy_url
 from hub.core.app_factory import AppContext
 from hub.core.config import resolve_data_dir, BASE_DIR, user_config_path
 from hub.core.errors import HubError
+from hub.mcp.cdp_screenshot import capture_cdp_screenshot
 from hub.mcp.core_tools import CORE_TOOLS_SPEC, dispatch_core_tool
 from hub.mcp.playwright_pool import PlaywrightMCPPool
 
@@ -98,6 +99,40 @@ class HandoffMCPService:
         cdp_http = str(launch_res.get("cdp_http") or "")
         if not cdp_http:
             raise RuntimeError("未能获取该窗口的 CDP 调试地址")
+
+        # 常规视口/整页截图优先直连本地 CDP Page.captureScreenshot，绕过 Playwright scale='css' 引起的高分屏闪缩。
+        if name == "browser_take_screenshot" and not (args.get("element") or args.get("ref")):
+            try:
+                shot = await capture_cdp_screenshot(
+                    cdp_http,
+                    image_type=str(args.get("type") or "png"),
+                    full_page=bool(args.get("fullPage")),
+                    filename=str(args.get("filename") or "") or None,
+                )
+                target_desc = "full page" if shot["full_page"] else "viewport"
+                msg = f"Captured {target_desc} screenshot natively via CDP (zero DPI flicker)."
+                if shot["saved_path"]:
+                    msg += f" Saved to {shot['saved_path']}."
+                self.ctx.ai_guard.append_audit(
+                    account_id=acc["id"],
+                    account_label=acc["label"],
+                    tool_name=name,
+                    action_type="browser",
+                    status="ok",
+                    detail=redact_proxy_url(shot["page_url"])[:160],
+                    duration_ms=(time.perf_counter() - t0) * 1000.0,
+                )
+                return types.CallToolResult(
+                    content=[
+                        types.TextContent(type="text", text=msg),
+                        types.ImageContent(type="image", data=shot["data"], mimeType=shot["mime_type"]),
+                    ],
+                    is_error=False,
+                )
+            except Exception:
+                # 兜底回退到 @playwright/mcp
+                pass
+
         res = await self.pool.call(acc["id"], cdp_http, name, args)
         content = res.get("content") or [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}]
         self.ctx.ai_guard.append_audit(

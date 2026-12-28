@@ -44,6 +44,7 @@ hiddenimports = [
     "hub.system.service",
     "hub.system.router",
     "hub.mcp",
+    "hub.mcp.cdp_screenshot",
     "hub.mcp.core_tools",
     "hub.mcp.installer",
     "hub.mcp.playwright_pool",

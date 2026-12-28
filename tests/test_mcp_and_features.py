@@ -291,6 +291,64 @@ class MCPGuardrailAndCoreTests(unittest.TestCase):
         self.assertIn("account", injected["inputSchema"]["properties"])
         self.assertEqual(injected["inputSchema"]["required"][0], "account")
 
+    def test_browser_take_screenshot_prefers_native_cdp_and_falls_back_for_element(self) -> None:
+        import struct
+        from unittest.mock import AsyncMock
+        from hub.mcp.cdp_screenshot import _build_ws_text_frame, _read_ws_message
+
+        # 1) 验证 RFC 6455 大帧（>65KB，64-bit length）解码正确
+        big_payload = b'{"id":1,"result":{"data":"' + (b"A" * 70000) + b'"}}'
+        server_frame = bytes([0x81, 127]) + struct.pack("!Q", len(big_payload)) + big_payload
+
+        async def _decode_big_frame() -> tuple[int, bytes]:
+            reader = asyncio.StreamReader()
+            reader.feed_data(server_frame)
+            reader.feed_eof()
+            return await _read_ws_message(reader)
+
+        opcode, decoded = asyncio.run(_decode_big_frame())
+        self.assertEqual(opcode, 0x1)
+        self.assertEqual(decoded, big_payload)
+        self.assertTrue(len(_build_ws_text_frame('{"id":1}')) > 8)
+
+        # 2) 常规视口截图走原生 CDP 直连，不调用 PlaywrightMCPPool
+        fake_shot = {
+            "data": "iVBORw0KGgo=",
+            "mime_type": "image/png",
+            "format": "png",
+            "page_url": "http://localhost:18181/#/app/ai",
+            "saved_path": "",
+            "full_page": False,
+        }
+        with (
+            patch.object(self.ctx.browser, "launch", return_value={"ok": True, "cdp_http": "http://127.0.0.1:9222"}),
+            patch("hub.mcp.server.capture_cdp_screenshot", new=AsyncMock(return_value=fake_shot)) as mock_cdp_shot,
+            patch.object(self.service.pool, "call") as mock_pool_call,
+        ):
+            res = asyncio.run(self.service.execute_tool("browser_take_screenshot", {"account": "work1"}))
+            self.assertFalse(res.is_error)
+            mock_cdp_shot.assert_called_once()
+            mock_pool_call.assert_not_called()
+            img_blocks = [c for c in res.content if getattr(c, "type", None) == "image"]
+            self.assertEqual(len(img_blocks), 1)
+            self.assertEqual(img_blocks[0].data, "iVBORw0KGgo=")
+
+        # 3) 指定 element/ref 时回退到 PlaywrightMCPPool
+        async def _fake_pool_call(*_a, **_kw):
+            return {"content": [{"type": "text", "text": "element ok"}], "isError": False}
+
+        with (
+            patch.object(self.ctx.browser, "launch", return_value={"ok": True, "cdp_http": "http://127.0.0.1:9222"}),
+            patch("hub.mcp.server.capture_cdp_screenshot") as mock_cdp_shot,
+            patch.object(self.service.pool, "call", side_effect=_fake_pool_call) as mock_pool_call,
+        ):
+            res_el = asyncio.run(
+                self.service.execute_tool("browser_take_screenshot", {"account": "work1", "element": "btn", "ref": "e12"})
+            )
+            self.assertFalse(res_el.is_error)
+            mock_cdp_shot.assert_not_called()
+            mock_pool_call.assert_called_once()
+
 
 class InstallerAndPackagingTests(unittest.TestCase):
     def test_resolve_mcp_launch_spec_prefers_handoff_mcp_exe(self) -> None:
