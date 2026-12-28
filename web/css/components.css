@@ -1060,7 +1060,7 @@
 
 /* 5. Expressive Bento Account Cards */
 .account-grid {
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
   gap: 16px;
 }
 
@@ -1262,14 +1262,32 @@
    ========================================================================== */
 
 .filter-bar {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 10px;
 }
 
 .filter-chips-group {
   display: flex;
   align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+
+.filter-chips-group::-webkit-scrollbar {
+  display: none;
+}
+
+.filter-chip {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .bundle-actions {
@@ -1865,26 +1883,34 @@
 .bento-strip.bento-strip-slim {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  min-height: 48px;
-  padding: 6px 14px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: 4px 8px;
+  min-height: 46px;
+  padding: 5px 12px;
   margin-bottom: 14px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
 }
 
+.bento-strip.bento-strip-slim::-webkit-scrollbar {
+  display: none;
+}
+
 .status-strip-item {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 5px 8px;
+  gap: 6px;
+  padding: 5px 7px;
   border: none;
   border-radius: 7px;
   background: transparent;
   color: var(--text-primary);
   font-size: 12.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.14s ease;
 }
@@ -1940,9 +1966,30 @@
 .filter-right-group {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   margin-left: auto;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.filter-right-group .btn-sm,
+.filter-right-group select {
+  white-space: nowrap;
+}
+
+@media (max-width: 1240px) {
+  .bento-strip.bento-strip-slim .strip-sub {
+    display: none;
+  }
+}
+
+@media (max-width: 920px) {
+  .filter-bar {
+    flex-wrap: wrap;
+  }
+  .filter-right-group {
+    margin-left: 0;
+  }
 }
 
 .view-mode-switch {
