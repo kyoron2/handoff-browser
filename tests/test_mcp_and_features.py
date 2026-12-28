@@ -333,7 +333,54 @@ class InstallerAndPackagingTests(unittest.TestCase):
         self.assertNotIn("handoff-cli", spec_text)
         iss_text = Path("installer/Handoff.iss").read_text(encoding="utf-8")
         self.assertNotIn("addtopath", iss_text)
-        self.assertNotIn("handoff-cli", iss_text)
+        self.assertIn("[InstallDelete]", iss_text)
+        self.assertIn('Name: "{app}\\handoff-cli.exe"', iss_text)
+        self.assertIn('Name: "{app}\\skills"', iss_text)
+
+    def test_cleanup_legacy_v1_artifacts_removes_skills_and_migrates_cli_configs(self) -> None:
+        from hub.mcp.installer import cleanup_legacy_v1_artifacts
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            appdata = Path(tmp) / "appdata"
+            # 1) 模拟 v1.0.0 残留的 Skill 目录
+            legacy_skill_a = home / ".agents" / "skills" / "handoff"
+            legacy_skill_b = home / ".gemini" / "antigravity" / "skills" / "handoff"
+            legacy_skill_a.mkdir(parents=True)
+            legacy_skill_b.mkdir(parents=True)
+            (legacy_skill_a / "SKILL.md").write_text("# legacy", encoding="utf-8")
+            (legacy_skill_b / "SKILL.md").write_text("# legacy", encoding="utf-8")
+
+            # 2) 模拟旧版指向 handoff-cli.exe mcp-server 的客户端配置
+            cursor_cfg = home / ".cursor" / "mcp.json"
+            cursor_cfg.parent.mkdir(parents=True)
+            cursor_cfg.write_text(
+                json.dumps({"mcpServers": {"handoff": {"command": "C:\\Old\\handoff-cli.exe", "args": ["mcp-server"]}}}),
+                encoding="utf-8",
+            )
+            codex_cfg = home / ".codex" / "config.toml"
+            codex_cfg.parent.mkdir(parents=True)
+            codex_cfg.write_text(
+                '[mcp_servers.handoff]\ncommand = "C:\\\\Old\\\\handoff-cli.exe"\nargs = ["mcp-server"]\n',
+                encoding="utf-8",
+            )
+
+            res = cleanup_legacy_v1_artifacts(
+                command_override="C:\\App\\handoff-mcp.exe",
+                home_dir=home,
+                appdata_dir=appdata,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(res["removed_skills"]), 2)
+            self.assertFalse(legacy_skill_a.exists())
+            self.assertFalse(legacy_skill_b.exists())
+            self.assertIn("cursor_json", res["migrated_clients"])
+            self.assertIn("codex_toml", res["migrated_clients"])
+            new_cursor = json.loads(cursor_cfg.read_text(encoding="utf-8"))
+            self.assertEqual(new_cursor["mcpServers"]["handoff"]["command"], "C:\\App\\handoff-mcp.exe")
+            self.assertEqual(new_cursor["mcpServers"]["handoff"]["args"], [])
+            # 未曾配置的客户端不应被凭空创建
+            self.assertFalse((home / ".claude.json").exists())
 
 
 if __name__ == "__main__":

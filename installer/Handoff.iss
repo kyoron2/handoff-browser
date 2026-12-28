@@ -44,6 +44,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+; 升级自 v1.x 时自动清理已废弃的 CLI 伴生程序与本地 Skill 目录（绝不触碰用户 data 目录）
+Type: files; Name: "{app}\handoff-cli.exe"
+Type: filesandordirs; Name: "{app}\skills"
+
 [Files]
 Source: "..\dist\Handoff\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "data\*"
 

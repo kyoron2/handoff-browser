@@ -71,6 +71,12 @@ def _reconcile_windows_integrations() -> None:
         set_autostart(True)
     if is_router_registered():
         register_as_browser(open_settings=False)
+    try:
+        from hub.mcp.installer import cleanup_legacy_v1_artifacts
+
+        cleanup_legacy_v1_artifacts()
+    except Exception:
+        return
 
 
 def _ensure_stdio() -> None:

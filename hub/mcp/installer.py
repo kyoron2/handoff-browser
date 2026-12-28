@@ -150,7 +150,7 @@ def install_mcp_config_for_client(
         toml_args = json.dumps(args, ensure_ascii=False)
         block = f'[mcp_servers.handoff]\ncommand = "{toml_cmd}"\nargs = {toml_args}\n'
         sec_re = re.compile(r"(?ms)^\[mcp_servers\.handoff\]\s*\r?\n.*?(?=^\[|\Z)")
-        new_raw = sec_re.sub(block + "\n", raw, count=1) if sec_re.search(raw) else ((raw.rstrip() + "\n\n" + block) if raw.strip() else block)
+        new_raw = sec_re.sub(lambda _m: block + "\n", raw, count=1) if sec_re.search(raw) else ((raw.rstrip() + "\n\n" + block) if raw.strip() else block)
         tomllib.loads(new_raw)
         target_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = target_path.with_suffix(target_path.suffix + ".tmp")
@@ -186,7 +186,10 @@ def install_mcp_config_for_client(
         tmp.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, target_path)
 
+    removed_skills = cleanup_legacy_v1_skills(home_dir=home_dir)
     msg = f"已写入 {target_path}" + ("（已自动备份原文件）" if backup_path else "")
+    if removed_skills:
+        msg += f"，并已清理 {len(removed_skills)} 个旧版 Skill 目录"
     return {
         "ok": True,
         "client": client,
@@ -194,5 +197,119 @@ def install_mcp_config_for_client(
         "backup_path": backup_path,
         "command": cmd,
         "args": args,
+        "removed_legacy_skills": removed_skills,
         "message": msg,
+    }
+
+
+def _legacy_skill_dirs(home_dir: Path | None = None) -> list[Path]:
+    home = (home_dir if home_dir is not None else Path.home()).resolve()
+    return [
+        home / ".agents" / "skills" / "handoff",
+        home / ".claude" / "skills" / "handoff",
+        home / ".cursor" / "skills" / "handoff",
+        home / ".gemini" / "skills" / "handoff",
+        home / ".gemini" / "config" / "skills" / "handoff",
+        home / ".gemini" / "antigravity" / "skills" / "handoff",
+    ]
+
+
+def cleanup_legacy_v1_skills(home_dir: Path | None = None) -> list[str]:
+    """清理 v1.x 残留的本地 Handoff Skill 目录（仅在确认含 SKILL.md 时删除）。"""
+    removed: list[str] = []
+    for dest in _legacy_skill_dirs(home_dir=home_dir):
+        try:
+            if dest.is_dir() and (dest / "SKILL.md").is_file():
+                shutil.rmtree(dest)
+                removed.append(str(dest))
+        except OSError:
+            continue
+    return removed
+
+
+def _entry_uses_legacy_cli(command: Any, args: Any) -> bool:
+    parts: list[str] = []
+    if isinstance(command, str):
+        parts.append(command)
+    elif isinstance(command, list):
+        parts.extend(str(x) for x in command)
+    if isinstance(args, list):
+        parts.extend(str(x) for x in args)
+    joined = " ".join(parts).lower()
+    return "handoff-cli" in joined or "mcp-server" in joined
+
+
+def _client_config_has_legacy_cli(target_path: Path, kind: str) -> bool:
+    if not target_path.is_file():
+        return False
+    try:
+        raw = target_path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return False
+    if not raw.strip():
+        return False
+    if kind == "codex_toml":
+        import tomllib
+
+        try:
+            parsed = tomllib.loads(raw)
+        except Exception:
+            return False
+        srv = (parsed.get("mcp_servers") or {}).get("handoff")
+        if not isinstance(srv, dict):
+            return False
+        return _entry_uses_legacy_cli(srv.get("command"), srv.get("args"))
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    if kind == "opencode":
+        srv = (parsed.get("mcp") or {}).get("handoff")
+    elif kind == "vscode":
+        srv = (parsed.get("servers") or {}).get("handoff")
+    else:
+        srv = (parsed.get("mcpServers") or {}).get("handoff")
+    if not isinstance(srv, dict):
+        return False
+    return _entry_uses_legacy_cli(srv.get("command"), srv.get("args"))
+
+
+def cleanup_legacy_v1_artifacts(
+    command_override: str | None = None,
+    home_dir: Path | None = None,
+    appdata_dir: Path | None = None,
+) -> dict[str, Any]:
+    """幂等清理 v1.x 残留的 Skill 目录，并将仍指向 handoff-cli/mcp-server 的客户端配置迁移至 handoff-mcp。"""
+    removed_skills = cleanup_legacy_v1_skills(home_dir=home_dir)
+    migrated_clients: list[str] = []
+    all_clients = (
+        "claude_code",
+        "cursor_json",
+        "antigravity_json",
+        "codex_toml",
+        "opencode_json",
+        "gemini_cli_json",
+        "vscode_json",
+        "trae_json",
+        "cline_json",
+    )
+    for client in all_clients:
+        try:
+            target_path, kind = _mcp_client_config_path(client, home_dir=home_dir, appdata_dir=appdata_dir)
+            if _client_config_has_legacy_cli(target_path, kind):
+                install_mcp_config_for_client(
+                    client,
+                    command_override=command_override,
+                    home_dir=home_dir,
+                    appdata_dir=appdata_dir,
+                )
+                migrated_clients.append(client)
+        except Exception:
+            continue
+    return {
+        "ok": True,
+        "removed_skills": removed_skills,
+        "migrated_clients": migrated_clients,
     }
