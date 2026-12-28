@@ -276,12 +276,43 @@ def _client_config_has_legacy_cli(target_path: Path, kind: str) -> bool:
     return _entry_uses_legacy_cli(srv.get("command"), srv.get("args"))
 
 
+def cleanup_legacy_v1_app_dir(app_dir: Path | None = None) -> list[str]:
+    """清理打包目录中 v1.x 残留的 handoff-cli.exe 与 skills 目录（便携版覆盖解压同样生效）。"""
+    if app_dir is None:
+        if not getattr(sys, "frozen", False):
+            return []
+        app_dir = Path(sys.executable).resolve().parent
+    else:
+        app_dir = app_dir.resolve()
+    # 安全守卫：仅当同目录已存在 v2 的 handoff-mcp.exe（或 handoff-mcp）时执行，避免误删源码目录。
+    if not ((app_dir / "handoff-mcp.exe").is_file() or (app_dir / "handoff-mcp").is_file()):
+        return []
+    removed: list[str] = []
+    legacy_cli = app_dir / "handoff-cli.exe"
+    if legacy_cli.is_file():
+        try:
+            legacy_cli.unlink()
+            removed.append(str(legacy_cli))
+        except OSError:
+            pass
+    legacy_skills = app_dir / "skills"
+    if legacy_skills.is_dir() and (legacy_skills / "handoff" / "SKILL.md").is_file():
+        try:
+            shutil.rmtree(legacy_skills)
+            removed.append(str(legacy_skills))
+        except OSError:
+            pass
+    return removed
+
+
 def cleanup_legacy_v1_artifacts(
     command_override: str | None = None,
     home_dir: Path | None = None,
     appdata_dir: Path | None = None,
+    app_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """幂等清理 v1.x 残留的 Skill 目录，并将仍指向 handoff-cli/mcp-server 的客户端配置迁移至 handoff-mcp。"""
+    """幂等清理 v1.x 残留的程序目录旧文件与 Skill 目录，并将仍指向 handoff-cli/mcp-server 的客户端配置迁移至 handoff-mcp。"""
+    removed_app_files = cleanup_legacy_v1_app_dir(app_dir=app_dir)
     removed_skills = cleanup_legacy_v1_skills(home_dir=home_dir)
     migrated_clients: list[str] = []
     all_clients = (
@@ -310,6 +341,7 @@ def cleanup_legacy_v1_artifacts(
             continue
     return {
         "ok": True,
+        "removed_app_files": removed_app_files,
         "removed_skills": removed_skills,
         "migrated_clients": migrated_clients,
     }

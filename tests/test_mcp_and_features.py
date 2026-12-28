@@ -365,12 +365,24 @@ class InstallerAndPackagingTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
+            # 3) 模拟便携版覆盖解压后程序目录中残留的 handoff-cli.exe 与 skills/handoff/SKILL.md
+            app_dir = Path(tmp) / "portable_app"
+            (app_dir / "skills" / "handoff").mkdir(parents=True)
+            (app_dir / "handoff-mcp.exe").write_bytes(b"v2")
+            (app_dir / "handoff-cli.exe").write_bytes(b"v1")
+            (app_dir / "skills" / "handoff" / "SKILL.md").write_text("# legacy", encoding="utf-8")
+
             res = cleanup_legacy_v1_artifacts(
                 command_override="C:\\App\\handoff-mcp.exe",
                 home_dir=home,
                 appdata_dir=appdata,
+                app_dir=app_dir,
             )
             self.assertTrue(res["ok"])
+            self.assertEqual(len(res["removed_app_files"]), 2)
+            self.assertFalse((app_dir / "handoff-cli.exe").exists())
+            self.assertFalse((app_dir / "skills").exists())
+            self.assertTrue((app_dir / "handoff-mcp.exe").exists())
             self.assertEqual(len(res["removed_skills"]), 2)
             self.assertFalse(legacy_skill_a.exists())
             self.assertFalse(legacy_skill_b.exists())
