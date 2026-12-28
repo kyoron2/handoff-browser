@@ -325,6 +325,13 @@ class FastAPIContractTests(unittest.TestCase):
         self.assertIn("handoff", r_mcp.json()["generic_json"])
         self.assertNotIn("mcp-server", r_mcp.json()["generic_json"])
 
+        r_svg = self.client.get("/favicon.svg")
+        self.assertEqual(r_svg.status_code, 200)
+        self.assertTrue(r_svg.headers["content-type"].startswith("image/svg+xml"))
+        r_js = self.client.get("/app.js")
+        self.assertEqual(r_js.status_code, 200)
+        self.assertTrue(r_js.headers["content-type"].startswith("application/javascript"))
+
 
 class DesktopWindowedTests(unittest.TestCase):
     def test_uvicorn_config_and_stdio_without_console(self) -> None:

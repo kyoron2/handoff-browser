@@ -31,6 +31,20 @@ from hub.system.updater import UpdateManager
 
 MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
 _HEAD_TAG_RE = re.compile(r"<head(?:\s[^>]*)?>", re.IGNORECASE)
+_STATIC_MIME_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".woff2": "font/woff2",
+}
 
 
 def _inject_handoff_token(html_text: str, token: str) -> str:
@@ -190,7 +204,7 @@ def create_app(
         if not candidate.is_relative_to(static_root):
             return JSONResponse(status_code=403, content={"ok": False, "error": "Forbidden"})
         if candidate.is_file():
-            return FileResponse(candidate)
+            return FileResponse(candidate, media_type=_STATIC_MIME_TYPES.get(candidate.suffix.lower()))
         return JSONResponse(status_code=404, content={"ok": False, "error": "Not found"})
 
     return app
