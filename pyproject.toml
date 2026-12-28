@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "handoff-browser"
-version = "1.0.0"
+version = "2.0.0"
 description = "You log in. Your AI agent drives. Isolated, logged-in browser profiles for every account."
 readme = "README.md"
 license = { text = "MIT" }
