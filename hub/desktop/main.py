@@ -73,8 +73,22 @@ def _reconcile_windows_integrations() -> None:
         register_as_browser(open_settings=False)
 
 
+def _ensure_stdio() -> None:
+    """在 PyInstaller 无控制台模式（console=False）下兜底 stdout/stderr，避免 NoneType.isatty() 崩溃。"""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+
+def _build_uvicorn_config(app: Any, host: str, port: int) -> uvicorn.Config:
+    """构建后台 Uvicorn 配置，关闭依赖 tty 的默认彩色日志格式化器。"""
+    return uvicorn.Config(app, host=host, port=port, log_level="warning", log_config=None)
+
+
 def run_desktop(argv: list[str] | None = None) -> int:
     """启动 Handoff 桌面应用主流程。"""
+    _ensure_stdio()
     parser = argparse.ArgumentParser(description="Handoff — Isolated Browser & Agent Bridge")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--route-url", default="")
@@ -146,7 +160,7 @@ def run_desktop(argv: list[str] | None = None) -> int:
         on_pick_folder=pick_folder,
     )
     app = create_app(ctx=ctx)
-    uv_config = uvicorn.Config(app, host=DEFAULT_HOST, port=active_port, log_level="warning")
+    uv_config = _build_uvicorn_config(app, DEFAULT_HOST, active_port)
     uv_server = uvicorn.Server(uv_config)
     state["server"] = uv_server
 

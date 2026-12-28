@@ -326,5 +326,30 @@ class FastAPIContractTests(unittest.TestCase):
         self.assertNotIn("mcp-server", r_mcp.json()["generic_json"])
 
 
+class DesktopWindowedTests(unittest.TestCase):
+    def test_uvicorn_config_and_stdio_without_console(self) -> None:
+        import sys
+        from unittest.mock import patch
+
+        from hub.desktop.main import _build_uvicorn_config, _ensure_stdio
+
+        with patch.object(sys, "stdout", None), patch.object(sys, "stderr", None):
+            cfg = _build_uvicorn_config(object(), "127.0.0.1", 18420)
+            self.assertIsNone(cfg.log_config)
+            _ensure_stdio()
+            try:
+                self.assertIsNotNone(sys.stdout)
+                self.assertIsNotNone(sys.stderr)
+                self.assertIsInstance(sys.stdout.isatty(), bool)
+                self.assertIsInstance(sys.stderr.isatty(), bool)
+                self.assertEqual(sys.stdout.write(""), 0)
+                self.assertEqual(sys.stderr.write(""), 0)
+            finally:
+                if sys.stdout is not None:
+                    sys.stdout.close()
+                if sys.stderr is not None:
+                    sys.stderr.close()
+
+
 if __name__ == "__main__":
     unittest.main()
