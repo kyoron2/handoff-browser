@@ -124,17 +124,14 @@ def _mcp_client_config_path(client: str, home_dir: Path | None = None, appdata_d
     return mapping[client]
 
 
-def install_mcp_config_for_client(
-    client: str,
-    command_override: str | None = None,
-    home_dir: Path | None = None,
-    appdata_dir: Path | None = None,
-) -> dict[str, Any]:
-    """非破坏性合并写入 Handoff MCP 配置（自动备份 .handoff.bak）。"""
-    target_path, kind = _mcp_client_config_path(client, home_dir=home_dir, appdata_dir=appdata_dir)
-    cmd, args = resolve_mcp_launch_spec(command_override)
+def _write_mcp_config_at_path(
+    target_path: Path,
+    kind: str,
+    cmd: str,
+    args: list[str],
+) -> str:
+    """非破坏性合并写入单个 MCP 配置文件，返回备份路径（如有）。"""
     backup_path = ""
-
     if kind == "codex_toml":
         import tomllib
 
@@ -185,6 +182,19 @@ def install_mcp_config_for_client(
         tmp = target_path.with_suffix(target_path.suffix + ".tmp")
         tmp.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, target_path)
+    return backup_path
+
+
+def install_mcp_config_for_client(
+    client: str,
+    command_override: str | None = None,
+    home_dir: Path | None = None,
+    appdata_dir: Path | None = None,
+) -> dict[str, Any]:
+    """非破坏性合并写入 Handoff MCP 配置（自动备份 .handoff.bak）。"""
+    target_path, kind = _mcp_client_config_path(client, home_dir=home_dir, appdata_dir=appdata_dir)
+    cmd, args = resolve_mcp_launch_spec(command_override)
+    backup_path = _write_mcp_config_at_path(target_path, kind, cmd, args)
 
     removed_skills = cleanup_legacy_v1_skills(home_dir=home_dir)
     msg = f"已写入 {target_path}" + ("（已自动备份原文件）" if backup_path else "")
@@ -315,6 +325,7 @@ def cleanup_legacy_v1_artifacts(
     removed_app_files = cleanup_legacy_v1_app_dir(app_dir=app_dir)
     removed_skills = cleanup_legacy_v1_skills(home_dir=home_dir)
     migrated_clients: list[str] = []
+    cmd, args = resolve_mcp_launch_spec(command_override)
     all_clients = (
         "claude_code",
         "cursor_json",
@@ -326,17 +337,31 @@ def cleanup_legacy_v1_artifacts(
         "trae_json",
         "cline_json",
     )
+    checked_paths: set[Path] = set()
     for client in all_clients:
         try:
             target_path, kind = _mcp_client_config_path(client, home_dir=home_dir, appdata_dir=appdata_dir)
+            checked_paths.add(target_path.resolve())
             if _client_config_has_legacy_cli(target_path, kind):
-                install_mcp_config_for_client(
-                    client,
-                    command_override=command_override,
-                    home_dir=home_dir,
-                    appdata_dir=appdata_dir,
-                )
+                _write_mcp_config_at_path(target_path, kind, cmd, args)
                 migrated_clients.append(client)
+        except Exception:
+            continue
+    # Antigravity 在部分机器同时存在 .gemini/config 与 .gemini/antigravity 两套配置路径，需一并巡检迁移。
+    home = (home_dir if home_dir is not None else Path.home()).resolve()
+    for extra_path in (
+        home / ".gemini" / "config" / "mcp_config.json",
+        home / ".gemini" / "antigravity" / "mcp_config.json",
+    ):
+        try:
+            resolved = extra_path.resolve()
+            if resolved in checked_paths:
+                continue
+            checked_paths.add(resolved)
+            if _client_config_has_legacy_cli(extra_path, "mcpServers"):
+                _write_mcp_config_at_path(extra_path, "mcpServers", cmd, args)
+                if "antigravity_json" not in migrated_clients:
+                    migrated_clients.append("antigravity_json")
         except Exception:
             continue
     return {

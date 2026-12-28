@@ -364,6 +364,14 @@ class InstallerAndPackagingTests(unittest.TestCase):
                 '[mcp_servers.handoff]\ncommand = "C:\\\\Old\\\\handoff-cli.exe"\nargs = ["mcp-server"]\n',
                 encoding="utf-8",
             )
+            # 模拟同时存在 .gemini/config 与 .gemini/antigravity 两套 Antigravity 配置
+            (home / ".gemini" / "config").mkdir(parents=True, exist_ok=True)
+            agy_alt = home / ".gemini" / "antigravity" / "mcp_config.json"
+            agy_alt.parent.mkdir(parents=True, exist_ok=True)
+            agy_alt.write_text(
+                json.dumps({"mcpServers": {"handoff": {"command": "C:\\Old\\handoff-cli.exe", "args": ["mcp-server"]}}}),
+                encoding="utf-8",
+            )
 
             # 3) 模拟便携版覆盖解压后程序目录中残留的 handoff-cli.exe 与 skills/handoff/SKILL.md
             app_dir = Path(tmp) / "portable_app"
@@ -391,6 +399,9 @@ class InstallerAndPackagingTests(unittest.TestCase):
             new_cursor = json.loads(cursor_cfg.read_text(encoding="utf-8"))
             self.assertEqual(new_cursor["mcpServers"]["handoff"]["command"], "C:\\App\\handoff-mcp.exe")
             self.assertEqual(new_cursor["mcpServers"]["handoff"]["args"], [])
+            new_agy_alt = json.loads(agy_alt.read_text(encoding="utf-8"))
+            self.assertEqual(new_agy_alt["mcpServers"]["handoff"]["command"], "C:\\App\\handoff-mcp.exe")
+            self.assertEqual(new_agy_alt["mcpServers"]["handoff"]["args"], [])
             # 未曾配置的客户端不应被凭空创建
             self.assertFalse((home / ".claude.json").exists())
 
