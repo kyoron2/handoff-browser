@@ -23,7 +23,7 @@ import psutil
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _PROTOCOL_VERSION = "2024-11-05"
-_IDLE_TTL_SECONDS = 180.0
+_IDLE_TTL_SECONDS = 600.0
 _ACTIVE_PIDS: set[int] = set()
 
 # 常见内置 @playwright/mcp 工具清单兜底，避免首次 npx 冷启动卡死 tools/list。
@@ -85,7 +85,8 @@ def find_playwright_mcp_cmd() -> list[str] | None:
         return [direct]
     npx = shutil.which("npx.cmd" if sys.platform == "win32" else "npx") or shutil.which("npx")
     if npx:
-        return [npx, "-y", "@playwright/mcp@latest"]
+        # 避免使用 @latest 导致每次冷启动联网查询 npm registry；直接复用本地 npx 缓存。
+        return [npx, "-y", "@playwright/mcp"]
     return None
 
 
@@ -247,6 +248,10 @@ class PlaywrightMCPPool:
             self._workers[account_id] = worker
         forwarded = {k: v for k, v in arguments.items() if k != "account"}
         return await worker.call_tool(tool_name, forwarded)
+
+    def has_live_worker(self, account_id: str, cdp_http: str) -> bool:
+        worker = self._workers.get(account_id)
+        return worker is not None and worker.cdp_http == cdp_http and worker.is_alive()
 
     def evict_account(self, account_id: str) -> None:
         worker = self._workers.pop(account_id, None)

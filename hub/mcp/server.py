@@ -51,6 +51,8 @@ class HandoffMCPService:
         self.holder_id = f"mcp-{os.getpid()}-{uuid.uuid4().hex[:6]}"
         self.holder_label = f"MCP(pid={os.getpid()})"
         self._auto_reload_config = auto_reload_config
+        self._cdp_cache: dict[str, tuple[str, float]] = {}
+        self._cdp_cache_ttl = 10.0
         cfg_file = user_config_path()
         try:
             self._cfg_mtime = cfg_file.stat().st_mtime if cfg_file.is_file() else 0.0
@@ -72,6 +74,7 @@ class HandoffMCPService:
         target_dir = resolve_data_dir(BASE_DIR)
         target_db = (target_dir / "vault.db").resolve()
         if target_db != self.ctx.db.db_path.resolve():
+            self._cdp_cache.clear()
             self.pool.close_all()
             self.ctx.db.switch_db_path(target_db)
             self.ctx.playbooks.migrate_legacy_markdown()
@@ -83,6 +86,23 @@ class HandoffMCPService:
             for t in raw
         ]
 
+    async def _resolve_cdp_http(self, account_id: str, *, force_refresh: bool = False) -> str:
+        """短时复用已活跃窗口的 CDP 地址，避免连续交互时每次重复执行 browser.launch() 探活。"""
+        now = time.monotonic()
+        if not force_refresh:
+            cached = self._cdp_cache.get(account_id)
+            if cached and (now - cached[1]) <= self._cdp_cache_ttl and self.pool.has_live_worker(account_id, cached[0]):
+                return cached[0]
+        launch_res = await asyncio.to_thread(
+            self.ctx.browser.launch, account_id, mode="normal", enable_cdp=True
+        )
+        cdp_http = str(launch_res.get("cdp_http") or "")
+        if not cdp_http:
+            self._cdp_cache.pop(account_id, None)
+            raise RuntimeError("未能获取该窗口的 CDP 调试地址")
+        self._cdp_cache[account_id] = (cdp_http, time.monotonic())
+        return cdp_http
+
     async def _run_proxied_tool(
         self,
         acc: dict[str, Any] | None,
@@ -93,12 +113,8 @@ class HandoffMCPService:
         """转发 browser_* 工具到对应账号的 Playwright MCP 实例并记录审计日志。"""
         if acc is None:
             raise ValueError("Missing required parameter 'account'")
-        launch_res = await asyncio.to_thread(
-            self.ctx.browser.launch, acc["id"], mode="normal", enable_cdp=True
-        )
-        cdp_http = str(launch_res.get("cdp_http") or "")
-        if not cdp_http:
-            raise RuntimeError("未能获取该窗口的 CDP 调试地址")
+        used_cache = acc["id"] in self._cdp_cache
+        cdp_http = await self._resolve_cdp_http(acc["id"])
 
         # 常规视口/整页截图优先直连本地 CDP Page.captureScreenshot，绕过 Playwright scale='css' 引起的高分屏闪缩。
         if name == "browser_take_screenshot" and not (args.get("element") or args.get("ref")):
@@ -109,6 +125,7 @@ class HandoffMCPService:
                     full_page=bool(args.get("fullPage")),
                     filename=str(args.get("filename") or "") or None,
                 )
+                self._cdp_cache[acc["id"]] = (cdp_http, time.monotonic())
                 target_desc = "full page" if shot["full_page"] else "viewport"
                 msg = f"Captured {target_desc} screenshot natively via CDP (zero DPI flicker)."
                 if shot["saved_path"]:
@@ -130,10 +147,21 @@ class HandoffMCPService:
                     is_error=False,
                 )
             except Exception:
-                # 兜底回退到 @playwright/mcp
-                pass
+                # 若缓存失效或页面不可直连，刷新一次后再回退到 @playwright/mcp
+                self._cdp_cache.pop(acc["id"], None)
 
-        res = await self.pool.call(acc["id"], cdp_http, name, args)
+        try:
+            res = await self.pool.call(acc["id"], cdp_http, name, args)
+            self._cdp_cache[acc["id"]] = (cdp_http, time.monotonic())
+        except Exception:
+            if not used_cache:
+                self._cdp_cache.pop(acc["id"], None)
+                raise
+            # 缓存窗口可能被用户手动关闭：清缓存后强制重拉一次再重试。
+            self._cdp_cache.pop(acc["id"], None)
+            cdp_http = await self._resolve_cdp_http(acc["id"], force_refresh=True)
+            res = await self.pool.call(acc["id"], cdp_http, name, args)
+            self._cdp_cache[acc["id"]] = (cdp_http, time.monotonic())
         content = res.get("content") or [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}]
         self.ctx.ai_guard.append_audit(
             account_id=acc["id"],
@@ -175,6 +203,9 @@ class HandoffMCPService:
 
             if self.pool.is_proxied_tool(name):
                 return await self._run_proxied_tool(acc, name, args, t0)
+
+            if acc is not None and name in ("request_login", "complete_login", "stop_account"):
+                self._cdp_cache.pop(acc["id"], None)
 
             payload = await asyncio.to_thread(dispatch_core_tool, self.ctx, self.pool, name, args, acc)
             detail_raw = (
@@ -223,7 +254,9 @@ MCP_SERVER_INSTRUCTIONS = (
     "严禁尝试修改 AI 护栏或读写明文密码/2FA 密钥。\n"
     "4. 严格遵守全局急停与单窗口护栏（只读/暂停/域名白名单），禁止尝试直连 CDP 绕过拦截。\n"
     "5. 严禁直接读取 data/profiles/ 或 data/vault.db；严禁向用户索要明文密码或 2FA 密钥。\n"
-    "6. 网页直连工具 browser_* 每次调用必须传入 account（ID / 名称 / 邮箱）。"
+    "6. 网页直连工具 browser_* 每次调用必须传入 account（ID / 名称 / 邮箱）。\n"
+    "7. 提速规矩：browser_click/browser_type 等交互返回已包含最新页面状态，禁止每步重复调用全量 browser_snapshot；"
+    "多项信息读取或断言检查优先合并为一次 browser_evaluate；仅在需要视觉核对的关键节点调用 browser_take_screenshot。"
 )
 
 

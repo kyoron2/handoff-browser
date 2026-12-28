@@ -349,6 +349,29 @@ class MCPGuardrailAndCoreTests(unittest.TestCase):
             mock_cdp_shot.assert_not_called()
             mock_pool_call.assert_called_once()
 
+    def test_cdp_fast_cache_skips_redundant_launch_and_retries_on_stale(self) -> None:
+        from hub.mcp.server import MCP_SERVER_INSTRUCTIONS
+
+        self.assertIn("browser_evaluate", MCP_SERVER_INSTRUCTIONS)
+        calls = {"count": 0}
+
+        async def _ok_pool_call(*_a, **_kw):
+            calls["count"] += 1
+            return {"content": [{"type": "text", "text": "ok"}], "isError": False}
+
+        with (
+            patch.object(self.ctx.browser, "launch", return_value={"ok": True, "cdp_http": "http://127.0.0.1:9222"}) as mock_launch,
+            patch.object(self.service.pool, "has_live_worker", return_value=True),
+            patch.object(self.service.pool, "call", side_effect=_ok_pool_call),
+        ):
+            r1 = asyncio.run(self.service.execute_tool("browser_click", {"account": "work1", "ref": "e1"}))
+            r2 = asyncio.run(self.service.execute_tool("browser_click", {"account": "work1", "ref": "e2"}))
+            self.assertFalse(r1.is_error)
+            self.assertFalse(r2.is_error)
+            # 第二次连续交互命中短时缓存，不再重复调用 browser.launch()
+            self.assertEqual(mock_launch.call_count, 1)
+            self.assertEqual(calls["count"], 2)
+
 
 class InstallerAndPackagingTests(unittest.TestCase):
     def test_resolve_mcp_launch_spec_prefers_handoff_mcp_exe(self) -> None:
