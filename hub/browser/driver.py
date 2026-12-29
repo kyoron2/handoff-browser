@@ -43,7 +43,8 @@ _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 _BARE_HOST_URL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}(?::\d{1,5})?(?:[/?#].*)?$")
 
 _EDGE_NO_SIGNIN_FLAGS: tuple[str, ...] = (
-    "--disable-features=msImplicitSignIn,msEdgeAccountSync,msEdgeOnRamp,msEdgeFRE",
+    "--disable-sync",
+    "--disable-features=msImplicitSignin,msEdgeOnRampFRE,msEdgeOnRampNewProfileFRE,msEnableWebToBrowserSignIn,msSeamlessWebToBrowserSignIn,msQuickAuthToBrowserSignIn",
     "--no-pings",
 )
 SAFE_CACHE_SUBDIRS: tuple[str, ...] = (
@@ -150,27 +151,46 @@ def detect_browsers() -> dict[str, str | None]:
 
 
 def _seed_edge_no_signin(profile_dir: Path) -> None:
-    """预设 Edge 首启偏好，抑制自动登录系统微软账号弹窗。"""
+    """预设 Edge 首启哨兵与偏好，阻止隐式登录 Windows 微软账号及自动同步。"""
     default_dir = profile_dir / "Default"
     default_dir.mkdir(parents=True, exist_ok=True)
+    first_run = profile_dir / "First Run"
+    if not first_run.exists():
+        try:
+            first_run.write_text("", encoding="utf-8")
+        except OSError:
+            pass
     prefs_path = default_dir / "Preferences"
     data: dict[str, Any] = {}
     if prefs_path.is_file():
         try:
             parsed = json.loads(prefs_path.read_text(encoding="utf-8", errors="ignore"))
-            if isinstance(parsed, dict):
-                data = parsed
-        except ValueError:
-            data = {}
+        except (OSError, ValueError):
+            return
+        if not isinstance(parsed, dict):
+            return
+        data = parsed
     browser_sec = data.setdefault("browser", {})
     if isinstance(browser_sec, dict):
         browser_sec.setdefault("has_seen_welcome_page", True)
     signin_sec = data.setdefault("signin", {})
     if isinstance(signin_sec, dict):
         signin_sec["allowed"] = False
+        signin_sec["allowed_on_next_startup"] = False
+    profiles_sec = data.setdefault("profiles", {})
+    if isinstance(profiles_sec, dict):
+        profiles_sec["edge_implicit_sign_in_enabled"] = False
+        profiles_sec["edge_web_to_browser_enabled"] = False
+        profiles_sec["edge_seamless_web_to_browser_enabled_from_settings"] = False
+    tmp_path = prefs_path.with_suffix(".handoff.tmp")
     try:
-        prefs_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_path, prefs_path)
     except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         return
 
 

@@ -378,5 +378,116 @@ class DesktopWindowedTests(unittest.TestCase):
         browser.launch.assert_any_call("acc_2", mode="normal", allow_delegate=False)
 
 
+class BrowserDriverEdgeIsolationTests(unittest.TestCase):
+    def test_edge_no_signin_flags_contain_sync_and_exact_case_implicit_signin(self) -> None:
+        from hub.browser.driver import _EDGE_NO_SIGNIN_FLAGS
+
+        self.assertIn("--disable-sync", _EDGE_NO_SIGNIN_FLAGS)
+        feat_args = [a for a in _EDGE_NO_SIGNIN_FLAGS if a.startswith("--disable-features=")]
+        self.assertEqual(len(feat_args), 1)
+        features = set(feat_args[0].split("=", 1)[1].split(","))
+        # Chromium feature 名称严格区分大小写，Edge 真实开关为 msImplicitSignin（小写 i）。
+        self.assertIn("msImplicitSignin", features)
+        self.assertIn("msEdgeOnRampFRE", features)
+        self.assertIn("msEdgeOnRampNewProfileFRE", features)
+        self.assertIn("msEnableWebToBrowserSignIn", features)
+        self.assertIn("msSeamlessWebToBrowserSignIn", features)
+        self.assertIn("msQuickAuthToBrowserSignIn", features)
+
+    def test_seed_edge_no_signin_creates_first_run_and_heals_polluted_prefs(self) -> None:
+        from hub.browser.driver import _seed_edge_no_signin
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            fresh = root / "fresh"
+            _seed_edge_no_signin(fresh)
+            self.assertTrue((fresh / "First Run").is_file())
+            prefs = json.loads((fresh / "Default" / "Preferences").read_text(encoding="utf-8"))
+            self.assertTrue(prefs["browser"]["has_seen_welcome_page"])
+            self.assertIs(prefs["signin"]["allowed"], False)
+            self.assertIs(prefs["signin"]["allowed_on_next_startup"], False)
+            self.assertIs(prefs["profiles"]["edge_implicit_sign_in_enabled"], False)
+            self.assertIs(prefs["profiles"]["edge_web_to_browser_enabled"], False)
+            self.assertIs(prefs["profiles"]["edge_seamless_web_to_browser_enabled_from_settings"], False)
+            self.assertFalse((fresh / "Default" / "Preferences.handoff.tmp").exists())
+
+            polluted = root / "polluted"
+            (polluted / "Default").mkdir(parents=True)
+            (polluted / "Default" / "Preferences").write_text(
+                json.dumps(
+                    {
+                        "profile": {"name": "Work"},
+                        "signin": {"allowed": True},
+                        "profiles": {"edge_implicit_sign_in_enabled": True},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            _seed_edge_no_signin(polluted)
+            self.assertTrue((polluted / "First Run").is_file())
+            healed = json.loads((polluted / "Default" / "Preferences").read_text(encoding="utf-8"))
+            self.assertEqual(healed["profile"]["name"], "Work")
+            self.assertIs(healed["signin"]["allowed"], False)
+            self.assertIs(healed["signin"]["allowed_on_next_startup"], False)
+            self.assertIs(healed["profiles"]["edge_implicit_sign_in_enabled"], False)
+            self.assertIs(healed["profiles"]["edge_web_to_browser_enabled"], False)
+            self.assertIs(healed["profiles"]["edge_seamless_web_to_browser_enabled_from_settings"], False)
+
+            corrupt = root / "corrupt"
+            (corrupt / "Default").mkdir(parents=True)
+            corrupt_prefs = corrupt / "Default" / "Preferences"
+            corrupt_prefs.write_text("{not-json", encoding="utf-8")
+            _seed_edge_no_signin(corrupt)
+            self.assertEqual(corrupt_prefs.read_text(encoding="utf-8"), "{not-json")
+
+    def test_launch_and_clean_login_pass_edge_isolation_flags_and_seed_profile(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from hub.browser.driver import BrowserDriver, _EDGE_NO_SIGNIN_FLAGS
+
+        fake_edge = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+        captured_args: list[list[str]] = []
+
+        def _fake_spawn(args: list[str], *, minimized: bool = False):
+            captured_args.append(list(args))
+            proc = MagicMock()
+            proc.pid = 4321
+            return proc
+
+        driver = BrowserDriver()
+        with tempfile.TemporaryDirectory() as tmp:
+            profiles_dir = Path(tmp) / "profiles"
+            with (
+                patch("hub.browser.driver.detect_browsers", return_value={"edge": fake_edge, "chrome": None}),
+                patch("hub.browser.driver._spawn_detached", side_effect=_fake_spawn),
+                patch.object(driver, "_scan", return_value=({}, {})),
+            ):
+                driver.launch_window(
+                    profiles_dir=profiles_dir,
+                    account={"id": "acc1", "label": "Work", "browser": "edge", "app_url": "https://mail.google.com"},
+                    effective_proxy="",
+                    raw_proxy_setting="",
+                )
+                driver.start_clean_login(
+                    profiles_dir=profiles_dir,
+                    profile_id="login1",
+                    browser="edge",
+                    effective_proxy="",
+                    raw_proxy_setting="",
+                    start_url="https://accounts.google.com",
+                )
+
+            self.assertEqual(len(captured_args), 2)
+            for idx, pid in enumerate(("acc1", "login1")):
+                for flag in _EDGE_NO_SIGNIN_FLAGS:
+                    self.assertIn(flag, captured_args[idx])
+                self.assertTrue((profiles_dir / pid / "First Run").is_file())
+                prefs = json.loads((profiles_dir / pid / "Default" / "Preferences").read_text(encoding="utf-8"))
+                self.assertIs(prefs["signin"]["allowed"], False)
+                self.assertIs(prefs["signin"]["allowed_on_next_startup"], False)
+                self.assertIs(prefs["profiles"]["edge_implicit_sign_in_enabled"], False)
+
+
 if __name__ == "__main__":
     unittest.main()
