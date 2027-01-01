@@ -127,7 +127,7 @@ class AIGuardService:
         if self.is_global_paused():
             # 全局急停下仅允许查询账号清单，其余操作一律拦截。
             if tool_name != "list_accounts":
-                raise GuardrailBlockedError("全局 AI 急停已开启，所有 AI 操作已暂停（请在桌面端恢复）")
+                raise GuardrailBlockedError("全局 AI 急停已开启，所有 AI 操作已暂停（请在桌面端或终端 handoff guard 恢复）")
         if account is None:
             return
         label = account.get("label") or account.get("id")

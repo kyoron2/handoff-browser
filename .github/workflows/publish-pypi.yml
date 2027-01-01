@@ -1,0 +1,171 @@
+name: Publish to PyPI
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      testpypi:
+        description: "Publish to TestPyPI instead of production PyPI"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+          twine check dist/*
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist/*
+          if-no-files-found: error
+
+  smoke-test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist
+
+      - name: Install wheel without [desktop] and run CLI smoke checks
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          import tempfile
+          import venv
+          from pathlib import Path
+
+          wheels = sorted(Path("dist").glob("*.whl"))
+          assert len(wheels) == 1, f"Expected 1 wheel in dist/, found {wheels}"
+          wheel = wheels[0].resolve()
+
+          with tempfile.TemporaryDirectory() as tmp:
+              tmp_path = Path(tmp)
+              venv_dir = tmp_path / "venv"
+              venv.EnvBuilder(with_pip=True).create(venv_dir)
+              bin_dir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+              py = bin_dir / ("python.exe" if os.name == "nt" else "python")
+              handoff_exe = bin_dir / ("handoff.exe" if os.name == "nt" else "handoff")
+              handoff_mcp_exe = bin_dir / ("handoff-mcp.exe" if os.name == "nt" else "handoff-mcp")
+
+              subprocess.run([str(py), "-m", "pip", "install", "--no-cache-dir", str(wheel)], check=True)
+              assert handoff_exe.is_file(), f"Missing console script: {handoff_exe}"
+              assert handoff_mcp_exe.is_file(), f"Missing console script: {handoff_mcp_exe}"
+
+              data_dir = tmp_path / "data"
+
+              ver = subprocess.run([str(handoff_exe), "--version"], check=True, capture_output=True, text=True)
+              print("handoff --version:", ver.stdout.strip())
+              assert ver.stdout.strip(), "Empty --version output"
+
+              doc = subprocess.run(
+                  [str(handoff_exe), "doctor", "--json", "--data-dir", str(data_dir)],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+              )
+              doc_json = json.loads(doc.stdout)
+              assert doc_json.get("version"), f"doctor missing version: {doc_json}"
+              assert (doc_json.get("data_dir") or {}).get("exists") is True, f"doctor data_dir missing: {doc_json}"
+              assert "browsers" in doc_json, f"doctor missing browsers section: {doc_json}"
+
+              ls_res = subprocess.run(
+                  [str(handoff_exe), "ls", "--json", "--data-dir", str(data_dir)],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+              )
+              ls_json = json.loads(ls_res.stdout)
+              assert isinstance(ls_json, (dict, list)), f"Unexpected ls JSON: {ls_json}"
+
+              verify_pkg = (
+                  "import importlib.util, pathlib, hub; "
+                  "from hub.core.config import resolve_web_dir; "
+                  "web = pathlib.Path(hub.__file__).resolve().parent / '_web'; "
+                  "assert (web / 'index.html').is_file(), f'Missing {web}/index.html'; "
+                  "assert (web / 'css' / 'base.css').is_file(), 'Missing css/base.css'; "
+                  "assert (web / 'js' / 'main.js').is_file(), 'Missing js/main.js'; "
+                  "assert (web / 'partials' / 'view-accounts.html').is_file(), 'Missing partials/view-accounts.html'; "
+                  "assert resolve_web_dir().resolve() == web.resolve(), f'resolve_web_dir mismatch: {resolve_web_dir()}'; "
+                  "assert importlib.util.find_spec('webview') is None, 'pywebview must NOT be installed in core wheel'; "
+                  "assert importlib.util.find_spec('pystray') is None, 'pystray must NOT be installed in core wheel'; "
+                  "print('Wheel smoke test passed:', web)"
+              )
+              subprocess.run([str(py), "-c", verify_pkg], check=True)
+          PY
+
+  publish-testpypi:
+    needs: smoke-test
+    if: github.event_name == 'workflow_dispatch' && inputs.testpypi == true
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/handoff-browser
+    permissions:
+      id-token: write
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist
+
+      - name: Publish to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish-pypi:
+    needs: smoke-test
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.testpypi != true)
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/handoff-browser
+    permissions:
+      id-token: write
+    steps:
+      - name: Download built distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: pypi-dist
+          path: dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

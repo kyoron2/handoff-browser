@@ -9,13 +9,14 @@ import socket
 import sys
 import threading
 import webbrowser
+from pathlib import Path
 from typing import Any
 
 import httpx
 import uvicorn
 
 from hub.core.app_factory import AppContext, create_app
-from hub.core.config import WEB_DIR
+from hub.core.config import BASE_DIR, WEB_DIR, resolve_data_dir
 from hub.system.win_os import is_autostart_enabled, is_router_registered, register_as_browser, set_autostart
 
 DEFAULT_HOST = "127.0.0.1"
@@ -92,7 +93,36 @@ def _build_uvicorn_config(app: Any, host: str, port: int) -> uvicorn.Config:
     return uvicorn.Config(app, host=host, port=port, log_level="warning", log_config=None)
 
 
-def run_desktop(argv: list[str] | None = None) -> int:
+def _missing_desktop_deps(*, need_webview: bool, need_tray: bool) -> list[str]:
+    """检查桌面 GUI 可选依赖是否已安装，避免缺少 [desktop] extra 时抛出原始 ImportError。"""
+    missing: list[str] = []
+    if need_webview:
+        try:
+            import webview  # noqa: F401
+        except ImportError:
+            missing.append("pywebview")
+    if need_tray:
+        try:
+            import pystray  # noqa: F401
+        except ImportError:
+            missing.append("pystray")
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            missing.append("Pillow")
+    return missing
+
+
+def _print_missing_desktop_hint(missing: list[str]) -> None:
+    print(
+        f"缺少桌面 GUI 可选依赖（{', '.join(missing)}）。\n"
+        '请先安装桌面组件：pip install "handoff-browser[desktop]"\n'
+        "或直接启动跨平台浏览器控制台：handoff web",
+        file=sys.stderr,
+    )
+
+
+def run_desktop(argv: list[str] | None = None, *, db_path: Path | None = None) -> int:
     """启动 Handoff 桌面应用主流程。"""
     _ensure_stdio()
     parser = argparse.ArgumentParser(description="Handoff — Isolated Browser & Agent Bridge")
@@ -110,6 +140,13 @@ def run_desktop(argv: list[str] | None = None) -> int:
 
         route_url(args.route_url, force_picker=bool(args.test))
         return 0
+
+    need_webview = not args.no_window and not args.browser
+    need_tray = not args.no_tray
+    missing_deps = _missing_desktop_deps(need_webview=need_webview, need_tray=need_tray)
+    if missing_deps:
+        _print_missing_desktop_hint(missing_deps)
+        return 1
 
     os.environ["HANDOFF_INSIDE_DESKTOP"] = "1"
     active_port = args.port
@@ -160,7 +197,14 @@ def run_desktop(argv: list[str] | None = None) -> int:
                 return ""
         return ""
 
+    resolved_db: Path | None = Path(db_path) if db_path is not None else None
+    if resolved_db is None:
+        env_data_dir = os.environ.get("HANDOFF_DATA_DIR", "").strip()
+        if env_data_dir:
+            resolved_db = resolve_data_dir(BASE_DIR, env_value=env_data_dir) / "vault.db"
+
     ctx = AppContext.build(
+        db_path=resolved_db,
         on_accounts_changed=on_accounts_changed,
         on_show_window=show_window,
         on_pick_folder=pick_folder,
@@ -185,11 +229,21 @@ def run_desktop(argv: list[str] | None = None) -> int:
             state["tray"].stop()
 
     if not args.no_window and not args.browser:
-        import webview
+        try:
+            import webview
+        except ImportError:
+            quit_app()
+            _print_missing_desktop_hint(["pywebview"])
+            return 1
 
         webview.settings["ALLOW_DOWNLOADS"] = True
         if not args.no_tray:
-            from hub.desktop.tray import TrayController
+            try:
+                from hub.desktop.tray import TrayController
+            except ImportError:
+                quit_app()
+                _print_missing_desktop_hint(["pystray", "Pillow"])
+                return 1
 
             tray = TrayController(ctx.accounts, ctx.browser, url, on_quit=quit_app, on_open_window=show_window)
             state["tray"] = tray
@@ -244,7 +298,12 @@ def run_desktop(argv: list[str] | None = None) -> int:
             uv_server.should_exit = True
         return 0
 
-    from hub.desktop.tray import TrayController
+    try:
+        from hub.desktop.tray import TrayController
+    except ImportError:
+        quit_app()
+        _print_missing_desktop_hint(["pystray", "Pillow"])
+        return 1
 
     tray = TrayController(ctx.accounts, ctx.browser, url, on_quit=quit_app, on_open_window=show_window if args.browser else None)
     state["tray"] = tray

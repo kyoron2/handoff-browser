@@ -8,15 +8,16 @@
 
 | 目录 / 文件 | 职责说明 |
 | :--- | :--- |
-| `hub/core/` | 公共底座：路径配置（`config.py`）、SQLAlchemy 2.x 数据库与幂等迁移（`database.py`）、DPAPI/`.ghub`/TOTP/剪贴板（`crypto.py`）、统一业务异常（`errors.py`）、FastAPI 应用工厂与 Token 鉴权（`app_factory.py`）。 |
+| `hub/core/` | 公共底座：路径配置与静态目录解析（`config.py`）、轻量依赖容器 `AppContext`（`context.py`，零 FastAPI/Uvicorn 顶层导入）、SQLAlchemy 2.x 数据库与幂等迁移（`database.py`）、DPAPI/`.ghub`/TOTP/剪贴板（`crypto.py`）、统一业务异常（`errors.py`）、FastAPI 应用工厂与 Token 鉴权（`app_factory.py`）。 |
 | `hub/accounts/` | 账号模块：ORM（`Account`/`ProxyProfile`/`WorkspaceSet`/`RecentLaunch`）、Pydantic Schema、业务逻辑（`service.py`）与 HTTP 路由（`router.py`）。 |
 | `hub/browser/` | 浏览器运行态模块：基于 `psutil` + `httpx` 的驱动（`driver.py`）、通用代理校验与探测（`proxy.py`）、窗口启停与 localhost IPC 委托服务（`service.py`）、HTTP 路由（`router.py`）。 |
 | `hub/ai/` | AI 治理与手册模块：ORM（`AuditLog`/`AILease`/`Playbook`）、独立全局急停/护栏/带 `holder_pid` 租约/审计（`guard_service.py`）、SQLite Playbooks 与旧 `.md` 迁移（`playbook_service.py`）、HTTP 路由（`router.py`）。 |
 | `hub/system/` | 系统模块：`Setting` 表、Windows 注册表/自启（`win_os.py`）、自更新（`updater.py`）、全库加密备份与云同步（`backup.py`）、设置/`sqlite3.backup` 迁移/诊断（`service.py`）、HTTP 路由（`router.py`）。 |
-| `hub/mcp/` | 唯一 AI 入口（官方 `mcp` 2.x SDK）：`playwright_pool.py`、一键客户端配置注入（`installer.py`）、统一门禁服务端（`server.py`）与入口（`__main__.py`，打包为 `handoff-mcp.exe`）。 |
-| `hub/desktop/` | 桌面壳层：`main.py`（Uvicorn + pywebview）、`tray.py`（系统托盘）、`router_picker.py`（OAuth 路由弹窗）。 |
-| `web/` | 原生桌面窗口前端静态资源（`index.html`、`partials/`、`js/`、`css/`、`i18n.js`）。 |
-| `tests/` | 自动化测试套件（`test_hub.py` 与 `test_mcp_and_features.py`，使用 FastAPI `TestClient`）。 |
+| `hub/mcp/` | 唯一 AI 入口（官方 `mcp` 2.x SDK）：`playwright_pool.py`、一键客户端配置注入与跨平台探测（`installer.py`）、统一门禁服务端（`server.py`）、原生工具分发（`core_tools.py`）与入口（`__main__.py`，打包为 `handoff-mcp.exe` / PyPI `handoff-mcp`）。 |
+| `hub/cli/` | 跨平台独立 CLI 模块（PyPI `handoff` 入口，零桌面 GUI 依赖）：`__init__.py`、`__main__.py`、`parser.py`、`output.py`、`commands_accounts.py`、`commands_resources.py`、`commands_governance.py`、`commands_system.py`，与桌面端共享 `vault.db` 与 `profiles/`。 |
+| `hub/desktop/` | 桌面壳层（依赖可选 `[desktop]` extra）：`main.py`（Uvicorn + pywebview，缺省依赖时友好降级提示）、`tray.py`（系统托盘）、`router_picker.py`（OAuth 路由弹窗）。 |
+| `web/` | 桌面窗口与 `handoff web` 共用的前端静态资源（`index.html`、`partials/`、`js/`、`css/`、`i18n.js`，在 PyPI wheel 中自动映射为 `hub._web`）。 |
+| `tests/` | 自动化测试套件（`test_hub.py`、`test_mcp_and_features.py`、`test_cli_and_pypi.py`，使用 FastAPI `TestClient` 与 CLI/打包验证）。 |
 
 ---
 
@@ -32,7 +33,7 @@
 
 1. **密钥与备份向后兼容**：绝不修改 `hub/core/crypto.py` 中的 DPAPI entropy（`GoogleAccountHub::DPAPI::v1`）以及便携备份（`.ghub`）加密格式（`GoogleAccountHub::Portable::v1`）。
 2. **浏览器会话隔离底线**：绝不实现 Cookie 提取或注入，绝不复制 `Login Data` / `Web Data`。
-3. **AI 护栏统一门禁**：所有 MCP 原生工具与转发 `browser_*` 工具必须经过 `hub/ai/guard_service.py` 校验护栏、租约与审计。
+3. **AI 护栏统一门禁**：所有 MCP 原生工具与转发 `browser_*` 工具必须经过 `hub/ai/guard_service.py` 校验护栏、租约与审计；护栏仅允许人工通过桌面端或本地终端 `handoff guard` 修改。
 
 ---
 
@@ -43,12 +44,16 @@
    ```powershell
    .venv\Scripts\python.exe tests\test_hub.py
    .venv\Scripts\python.exe tests\test_mcp_and_features.py
+   .venv\Scripts\python.exe tests\test_cli_and_pypi.py
    node --check web\app.js
    ```
 
 ---
 
-## 5. 文案规范
+## 5. 文案与分发规范
 
 - 统一称呼「**独立窗口**」，面向用户清晰直白；
-- 产品仅保留「桌面端 + 统一 MCP 服务」（使用规矩原生内嵌于 `Server(instructions=...)`），不再对外提供 CLI、独立 SDK 或额外 Skill。
+- 产品采用清晰的**双分发形态**：
+  1. **Windows 桌面端安装包**（`Handoff-Setup-x64.exe` / 便携 zip）：保持精简干净，仅保留 `Handoff.exe` + `handoff-mcp.exe`，绝不向 Windows 安装包塞回旧版 `handoff-cli.exe` 或独立 Skill；
+  2. **PyPI 跨平台独立 CLI / MCP 包**（`handoff-browser`，提供 `handoff` 与 `handoff-mcp` 命令）：零桌面 GUI 依赖（`pywebview`/`pystray`/`Pillow` 归入可选 `[desktop]` extra），与桌面端共享 `vault.db` 与 `profiles/`；
+- AI 使用规矩原生内嵌于 `Server(instructions=...)`，不再对外提供独立 SDK 或额外 Skill。

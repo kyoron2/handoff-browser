@@ -117,10 +117,24 @@ def resolve_data_dir(
 
 
 BASE_DIR, RESOURCE_DIR = resolve_app_dirs()
+
+
+def resolve_web_dir(resource_dir: Path | None = None) -> Path:
+    """按优先级解析前端静态资源目录：源码/PyInstaller web/ → wheel 内置 hub/_web/ → 回退路径。"""
+    root = resource_dir if resource_dir is not None else RESOURCE_DIR
+    direct = root / "web"
+    if (direct / "index.html").is_file():
+        return direct
+    bundled = Path(__file__).resolve().parent.parent / "_web"
+    if (bundled / "index.html").is_file():
+        return bundled
+    return direct
+
+
 DATA_DIR = resolve_data_dir(BASE_DIR)
 PROFILES_DIR = DATA_DIR / "profiles"
 DB_PATH = DATA_DIR / "vault.db"
-WEB_DIR = RESOURCE_DIR / "web"
+WEB_DIR = resolve_web_dir(RESOURCE_DIR)
 
 
 def get_data_dir() -> Path:

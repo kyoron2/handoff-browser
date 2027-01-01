@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "handoff-browser"
 version = "2.0.0"
-description = "You log in. Your AI agent drives. Isolated, logged-in browser profiles for every account."
+description = "You log in. Your AI agent drives. Cross-platform isolated browser profiles, standalone CLI, and unified MCP bridge."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
@@ -18,29 +18,36 @@ keywords = [
     "browser-automation",
     "playwright",
     "cdp",
+    "cli",
+    "cross-platform",
     "chrome",
     "edge",
     "claude-code",
     "cursor",
+    "codex",
     "local-first",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: Web Environment",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Internet :: WWW/HTTP :: Browsers",
     "Topic :: Software Development :: Testing",
+    "Topic :: Utilities",
 ]
 dependencies = [
     "cryptography>=42.0.0",
-    "pystray>=0.19.5",
-    "Pillow>=10.0.0",
-    "pywebview>=5.0.0",
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
     "pydantic>=2.9.0",
@@ -50,10 +57,57 @@ dependencies = [
     "mcp>=1.2.0",
 ]
 
+[project.optional-dependencies]
+desktop = [
+    "pystray>=0.19.5",
+    "Pillow>=10.0.0",
+    "pywebview>=5.0.0",
+]
+dev = [
+    "build>=1.2.0",
+    "twine>=5.0.0",
+    "pyinstaller>=6.0.0",
+]
+
+[project.scripts]
+handoff = "hub.cli:main"
+handoff-mcp = "hub.mcp.__main__:main"
+
 [project.urls]
 Homepage = "https://github.com/kyoron2/handoff-browser"
 Repository = "https://github.com/kyoron2/handoff-browser"
+Documentation = "https://github.com/kyoron2/handoff-browser#readme"
+Changelog = "https://github.com/kyoron2/handoff-browser/releases"
 Issues = "https://github.com/kyoron2/handoff-browser/issues"
 
-[tool.setuptools.packages.find]
-include = ["hub*"]
+[tool.setuptools]
+include-package-data = false
+packages = [
+    "hub",
+    "hub.accounts",
+    "hub.ai",
+    "hub.browser",
+    "hub.cli",
+    "hub.core",
+    "hub.desktop",
+    "hub.mcp",
+    "hub.system",
+    "hub._web",
+]
+
+[tool.setuptools.package-dir]
+hub = "hub"
+"hub._web" = "web"
+
+[tool.setuptools.package-data]
+"hub._web" = [
+    "*.html",
+    "*.js",
+    "*.css",
+    "*.ico",
+    "*.svg",
+    "css/*.css",
+    "js/*.js",
+    "js/*/*.js",
+    "partials/*.html",
+]

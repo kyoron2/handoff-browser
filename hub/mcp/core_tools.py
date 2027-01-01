@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from hub.accounts.schemas import reject_sensitive_fields
-from hub.core.app_factory import AppContext
+from hub.core.context import AppContext
 from hub.core.crypto import generate_totp
 from hub.core.errors import NotFoundError, ValidationError
 from hub.mcp.playwright_pool import PlaywrightMCPPool
@@ -62,7 +62,7 @@ def _reject_forbidden_mcp_fields(payload: dict[str, Any]) -> None:
     reject_sensitive_fields(payload)
     forbidden = sorted(k for k in payload.keys() if k in GUARDRAIL_ACCOUNT_FIELDS)
     if forbidden:
-        raise ValueError("AI 护栏设置仅允许在桌面端手动修改：" + ", ".join(forbidden))
+        raise ValueError("AI 护栏设置仅允许在桌面端或终端 handoff guard 手动修改：" + ", ".join(forbidden))
 
 
 def _handle_list_accounts(ctx: AppContext) -> dict[str, Any]:

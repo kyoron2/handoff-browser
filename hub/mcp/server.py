@@ -23,8 +23,8 @@ from mcp.server.stdio import stdio_server
 
 from hub import __version__
 from hub.browser.proxy import redact_proxy_url
-from hub.core.app_factory import AppContext
-from hub.core.config import resolve_data_dir, BASE_DIR, user_config_path
+from hub.core.config import BASE_DIR, resolve_data_dir, user_config_path
+from hub.core.context import AppContext
 from hub.core.errors import HubError
 from hub.mcp.cdp_screenshot import capture_cdp_screenshot
 from hub.mcp.core_tools import CORE_TOOLS_SPEC, dispatch_core_tool

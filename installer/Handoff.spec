@@ -14,6 +14,7 @@ hiddenimports = [
     "hub",
     "hub.core",
     "hub.core.config",
+    "hub.core.context",
     "hub.core.crypto",
     "hub.core.database",
     "hub.core.errors",
