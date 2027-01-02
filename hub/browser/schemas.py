@@ -15,6 +15,17 @@ class LaunchWindowSchema(BaseModel):
     enable_cdp: bool = False
     minimize: bool | None = None
     show: bool = False
+    restart_for_cdp: bool = False
+    allow_direct_fallback: bool = False
+
+
+class CdpAttachSchema(BaseModel):
+    """单账号 CDP 桥接请求参数。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    restart_for_cdp: bool = False
+    url: str | None = None
 
 
 class OfficialLoginStartSchema(BaseModel):
@@ -69,6 +80,7 @@ class BatchAccountIdsSchema(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     account_ids: list[str] = Field(default_factory=list)
+    scope: str = ""
 
 
 class BundleLaunchSchema(BaseModel):

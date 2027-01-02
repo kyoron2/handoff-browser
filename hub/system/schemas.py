@@ -87,15 +87,31 @@ class SyncConfigSchema(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     folder: str = ""
+    sync_folder: str = ""
     passphrase: str = ""
-    auto: bool = False
+    auto: bool | None = None
+    sync_auto: bool | None = None
+
+    def resolved_folder(self) -> str:
+        return (self.folder or self.sync_folder or "").strip()
+
+    def resolved_auto(self) -> bool:
+        if self.auto is not None:
+            return bool(self.auto)
+        if self.sync_auto is not None:
+            return bool(self.sync_auto)
+        return False
 
 
 class SyncActionSchema(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     folder: str = ""
+    sync_folder: str = ""
     passphrase: str = ""
+
+    def resolved_folder(self) -> str:
+        return (self.folder or self.sync_folder or "").strip()
 
 
 class ClipboardSchema(BaseModel):

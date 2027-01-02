@@ -71,8 +71,20 @@ async def _read_ws_message(reader: asyncio.StreamReader) -> tuple[int, bytes]:
             return first_opcode, b"".join(chunks)
 
 
-def _select_active_page_ws(cdp_http: str, timeout: float = 3.0) -> tuple[str, str]:
-    """从本地 CDP `/json/list` 选取当前活跃的 page 目标，返回 (ws_url, page_url)。"""
+def _normalize_match_url(url: str) -> str:
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    if not parsed.scheme or not parsed.netloc:
+        return raw.rstrip("/")
+    path = (parsed.path or "").rstrip("/")
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{path}{query}"
+
+
+def _list_page_targets(cdp_http: str, timeout: float = 3.0) -> list[dict[str, Any]]:
+    """从本地 CDP `/json/list` 过滤出全部有效 page 目标（剔除 devtools）。"""
     base = cdp_http.rstrip("/")
     with httpx.Client(trust_env=False, timeout=timeout) as client:
         resp = client.get(f"{base}/json/list")
@@ -80,6 +92,7 @@ def _select_active_page_ws(cdp_http: str, timeout: float = 3.0) -> tuple[str, st
         targets = resp.json()
     if not isinstance(targets, list):
         raise RuntimeError("CDP /json/list 返回格式异常")
+    pages: list[dict[str, Any]] = []
     for item in targets:
         if not isinstance(item, dict):
             continue
@@ -89,8 +102,133 @@ def _select_active_page_ws(cdp_http: str, timeout: float = 3.0) -> tuple[str, st
         ws_url = str(item.get("webSocketDebuggerUrl") or "")
         if not ws_url or url.startswith("devtools://"):
             continue
-        return ws_url, url
-    raise RuntimeError("当前窗口没有可截图的活跃标签页")
+        pages.append(item)
+    return pages
+
+
+def _match_page_by_hint(
+    pages: list[dict[str, Any]],
+    *,
+    target_id: str | None = None,
+    preferred_url: str | None = None,
+    preferred_title: str | None = None,
+) -> dict[str, Any] | None:
+    if target_id:
+        tid = str(target_id).strip()
+        for item in pages:
+            if str(item.get("id") or "") == tid:
+                return item
+    if preferred_url:
+        raw_pref = str(preferred_url).strip()
+        for item in pages:
+            if str(item.get("url") or "").strip() == raw_pref:
+                return item
+        norm_pref = _normalize_match_url(raw_pref)
+        if norm_pref:
+            for item in pages:
+                if _normalize_match_url(str(item.get("url") or "")) == norm_pref:
+                    return item
+    if preferred_title:
+        title_low = str(preferred_title).strip().lower()
+        if title_low:
+            for item in pages:
+                if str(item.get("title") or "").strip().lower() == title_low:
+                    return item
+    return None
+
+
+def _select_active_page_ws(
+    cdp_http: str,
+    timeout: float = 3.0,
+    *,
+    target_id: str | None = None,
+    preferred_url: str | None = None,
+    preferred_title: str | None = None,
+) -> tuple[str, str]:
+    """从本地 CDP `/json/list` 按提示选取活跃 page 目标，返回 (ws_url, page_url)。"""
+    pages = _list_page_targets(cdp_http, timeout=timeout)
+    if not pages:
+        raise RuntimeError("当前窗口没有可截图的活跃标签页")
+    matched = _match_page_by_hint(
+        pages,
+        target_id=target_id,
+        preferred_url=preferred_url,
+        preferred_title=preferred_title,
+    )
+    chosen = matched or next(
+        (p for p in pages if str(p.get("url") or "").strip().lower() not in ("", "about:blank")),
+        pages[0],
+    )
+    return str(chosen["webSocketDebuggerUrl"]), str(chosen.get("url") or "")
+
+
+async def _probe_page_activity(ws_url: str, timeout: float = 1.2) -> tuple[bool, bool]:
+    """轻量探测单个标签页的焦点与可见状态，返回 (has_focus, is_visible)。"""
+    try:
+        res = await _cdp_call_once(
+            ws_url,
+            "Runtime.evaluate",
+            {
+                "expression": "({v: document.visibilityState === 'visible', f: document.hasFocus()})",
+                "returnByValue": True,
+            },
+            timeout=timeout,
+        )
+        val = (res.get("result") or {}).get("value")
+        if isinstance(val, dict):
+            return bool(val.get("f")), bool(val.get("v"))
+    except Exception:
+        return False, False
+    return False, False
+
+
+async def select_active_page_target(
+    cdp_http: str,
+    *,
+    target_id: str | None = None,
+    preferred_url: str | None = None,
+    preferred_title: str | None = None,
+    timeout: float = 3.0,
+) -> dict[str, Any]:
+    """多标签页活跃页精准对齐：优先匹配显式目标/URL/标题，其次并行探测焦点与可见页。"""
+    pages = await asyncio.to_thread(_list_page_targets, cdp_http, timeout)
+    if not pages:
+        raise RuntimeError("当前窗口没有可截图的活跃标签页")
+    if len(pages) == 1:
+        return pages[0]
+
+    matched = _match_page_by_hint(
+        pages,
+        target_id=target_id,
+        preferred_url=preferred_url,
+        preferred_title=preferred_title,
+    )
+    if matched is not None:
+        return matched
+
+    # 多 Tab 且无显式提示时，并发探测各页面焦点/可见态，杜绝盲选首个标签页截错图。
+    candidates = pages[:12]
+    states = await asyncio.gather(
+        *(_probe_page_activity(str(p["webSocketDebuggerUrl"]), timeout=min(timeout, 1.2)) for p in candidates),
+        return_exceptions=True,
+    )
+    focused_match: dict[str, Any] | None = None
+    visible_match: dict[str, Any] | None = None
+    for page, st in zip(candidates, states):
+        if isinstance(st, tuple):
+            has_focus, is_visible = st
+            if has_focus and focused_match is None:
+                focused_match = page
+            if is_visible and visible_match is None:
+                visible_match = page
+    if focused_match is not None:
+        return focused_match
+    if visible_match is not None:
+        return visible_match
+    return next(
+        (p for p in pages if str(p.get("url") or "").strip().lower() not in ("", "about:blank")),
+        pages[0],
+    )
 
 
 async def _cdp_call_once(ws_url: str, method: str, params: dict[str, Any], timeout: float = 15.0) -> dict[str, Any]:
@@ -164,12 +302,25 @@ async def capture_cdp_screenshot(
     image_type: str = "png",
     full_page: bool = False,
     filename: str | None = None,
+    target_id: str | None = None,
+    preferred_url: str | None = None,
+    preferred_title: str | None = None,
     timeout: float = 15.0,
 ) -> dict[str, Any]:
-    """原生 CDP 截图（不改 DPI / 视口），返回 base64 数据与元信息。"""
+    """原生 CDP 截图（不改 DPI / 视口，支持多 Tab 活跃页对齐），返回 base64 数据与元信息。"""
     fmt = "jpeg" if str(image_type or "").strip().lower() in ("jpg", "jpeg") else "png"
     mime_type = "image/jpeg" if fmt == "jpeg" else "image/png"
-    ws_url, page_url = await asyncio.to_thread(_select_active_page_ws, cdp_http, min(timeout, 5.0))
+    target = await select_active_page_target(
+        cdp_http,
+        target_id=target_id,
+        preferred_url=preferred_url,
+        preferred_title=preferred_title,
+        timeout=min(timeout, 5.0),
+    )
+    ws_url = str(target["webSocketDebuggerUrl"])
+    page_url = str(target.get("url") or "")
+    page_title = str(target.get("title") or "")
+    page_id = str(target.get("id") or "")
     params: dict[str, Any] = {"format": fmt}
     if fmt == "jpeg":
         params["quality"] = 90
@@ -192,6 +343,8 @@ async def capture_cdp_screenshot(
         "mime_type": mime_type,
         "format": fmt,
         "page_url": page_url,
+        "page_title": page_title,
+        "target_id": page_id,
         "saved_path": saved_path,
         "full_page": bool(full_page),
     }

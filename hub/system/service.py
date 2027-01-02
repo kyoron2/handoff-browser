@@ -145,7 +145,13 @@ class SystemService:
         if migrate and old_dir.resolve() != target.resolve():
             migrated_info = _copy_data_dir_contents(old_dir, target)
         self.db.switch_db_path(target / "vault.db")
-        return {"ok": True, "data_dir": str(target), **migrated_info}
+        return {
+            "ok": True,
+            "data_dir": str(target),
+            "migrated": bool(migrate and migrated_info.get("copied_db")),
+            "accounts_count": len(self.accounts.list_accounts()),
+            **migrated_info,
+        }
 
     def import_legacy_dir(self, source_dir: str) -> dict[str, Any]:
         src = Path(source_dir).expanduser().resolve()

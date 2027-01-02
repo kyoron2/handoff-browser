@@ -36,8 +36,10 @@ def _validate_http_url(raw: str, *, allow_empty: bool = False) -> str:
         if allow_empty:
             return ""
         raise ValidationError("网址不能为空")
+    if text.lower() == "about:blank":
+        return "about:blank"
     if not re.match(r"^https?://[^\s/]+", text, re.IGNORECASE):
-        raise ValidationError(f"仅支持 http:// 或 https:// 网址：{text}")
+        raise ValidationError(f"仅支持 http://、https:// 或 about:blank 网址：{text}")
     return text
 
 
@@ -239,7 +241,13 @@ class AccountService:
         if "browser" in data and data["browser"] is not None:
             row.browser = "chrome" if str(data["browser"]) == "chrome" else "edge"
         if "proxy_url" in data and data["proxy_url"] is not None:
-            row.proxy_url = self._safe_validate_proxy(data["proxy_url"])
+            incoming_proxy = str(data["proxy_url"]).strip()
+            existing_raw = (row.proxy_url or "").strip()
+            # 前端抽屉回填脱敏代理（含 ***@）时若用户未改动，绝不覆写破坏原代理凭据。
+            if existing_raw and incoming_proxy and incoming_proxy == redact_proxy_url(existing_raw):
+                pass
+            else:
+                row.proxy_url = self._safe_validate_proxy(incoming_proxy)
         if "proxy_profile_id" in data and data["proxy_profile_id"] is not None:
             row.proxy_profile_id = str(data["proxy_profile_id"]).strip()
         if "app_url" in data and data["app_url"] is not None:
@@ -328,10 +336,10 @@ class AccountService:
             for row in rows:
                 if action in ("pin", "unpin"):
                     row.pinned = 1 if action == "pin" else 0
-                elif action == "add_tag":
+                elif action in ("add_tag", "add_tags"):
                     tags = normalize_tags(parse_tags_json(row.tags) + normalize_tags(value))
                     row.tags = json.dumps(tags, ensure_ascii=False)
-                elif action == "remove_tag":
+                elif action in ("remove_tag", "remove_tags"):
                     rm = set(normalize_tags(value))
                     tags = [t for t in parse_tags_json(row.tags) if t not in rm]
                     row.tags = json.dumps(tags, ensure_ascii=False)
@@ -469,10 +477,12 @@ class AccountService:
 
     @staticmethod
     def _proxy_dict(row: ProxyProfile, *, include_raw_url: bool = False) -> dict[str, Any]:
+        masked = redact_proxy_url(row.proxy_url)
         out: dict[str, Any] = {
             "id": row.id,
             "name": row.name,
-            "proxy_url": row.proxy_url if include_raw_url else redact_proxy_url(row.proxy_url),
+            "proxy_url": row.proxy_url if include_raw_url else masked,
+            "proxy_url_masked": masked,
             "has_auth": proxy_has_auth(row.proxy_url),
             "note": row.note or "",
             "created_at": float(row.created_at),
@@ -568,6 +578,40 @@ class AccountService:
                 {"name": ws["name"], "color": ws["color"]} for ws in self.list_workspace_sets()
             ],
         }
+
+    def export_inventory_markdown(self) -> str:
+        """导出 100% 脱敏的 Markdown 资产清单。"""
+        accounts = self.list_accounts()
+        lines = [
+            "# Handoff 脱敏独立窗口资产清单",
+            "",
+            f"- 账号数量：{len(accounts)}",
+            "",
+            "| 名称 | 邮箱 | 浏览器 | 标签 | 代理（已脱敏） | AI 护栏 | 使用次数 |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | ---: |",
+        ]
+        for a in accounts:
+            tags = ", ".join(a.get("tags") or []) or "-"
+            guards = []
+            if a.get("ai_paused"):
+                guards.append("暂停")
+            if a.get("ai_readonly"):
+                guards.append("只读")
+            if a.get("ai_allowed_domains"):
+                guards.append(f"白名单({a['ai_allowed_domains']})")
+            guard_txt = " / ".join(guards) if guards else "正常"
+            proxy_txt = a.get("proxy_url") or "默认/直连"
+            cells = [
+                str(a.get("label") or "").replace("|", "\\|"),
+                str(a.get("email") or "-").replace("|", "\\|"),
+                str(a.get("browser") or "edge"),
+                tags.replace("|", "\\|"),
+                str(proxy_txt).replace("|", "\\|"),
+                guard_txt.replace("|", "\\|"),
+                str(int(a.get("open_count") or 0)),
+            ]
+            lines.append("| " + " | ".join(cells) + " |")
+        return "\n".join(lines) + "\n"
 
     def import_inventory(self, payload: dict[str, Any] | list[dict[str, Any]]) -> dict[str, Any]:
         items = payload.get("accounts", []) if isinstance(payload, dict) else payload

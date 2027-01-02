@@ -231,6 +231,23 @@ class BatchUpdateSchema(BaseModel):
     account_ids: list[str] = Field(default_factory=list)
     action: str = ""
     value: Any = None
+    tags: Any = None
+
+
+class AccountCopySchema(BaseModel):
+    """复制单个保险库字段到剪贴板请求体。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    field: str = "totp"
+
+
+class ShortcutCreateSchema(BaseModel):
+    """创建桌面快捷方式请求体。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    app_mode: bool = False
 
 
 class ProxyProfileSchema(BaseModel):

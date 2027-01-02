@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from urllib.parse import urlsplit
+
 from fastapi import APIRouter, Request
 
 from hub.browser.proxy import (
@@ -14,6 +16,7 @@ from hub.browser.proxy import (
 from hub.browser.schemas import (
     BatchAccountIdsSchema,
     BundleLaunchSchema,
+    CdpAttachSchema,
     LaunchWindowSchema,
     OfficialLoginCancelSchema,
     OfficialLoginFinishSchema,
@@ -21,9 +24,47 @@ from hub.browser.schemas import (
     ProxyTestSchema,
 )
 from hub.core.app_factory import get_ctx
+from hub.core.crypto import copy_secret_to_clipboard, generate_totp
 from hub.core.errors import NotFoundError, ValidationError
 
 router = APIRouter(prefix="/api", tags=["browser"])
+
+
+def _build_per_account_cdp_snippets(account_label: str, cdp_http: str) -> dict[str, str]:
+    safe_name = account_label.replace('"', "").strip() or "account"
+    pw_mcp = (
+        '{\n'
+        '  "mcpServers": {\n'
+        f'    "playwright-{safe_name}": {{\n'
+        '      "command": "npx",\n'
+        f'      "args": ["-y", "@playwright/mcp", "--cdp-endpoint", "{cdp_http}"]\n'
+        '    }\n'
+        '  }\n'
+        '}'
+    )
+    dt_mcp = (
+        '{\n'
+        '  "mcpServers": {\n'
+        f'    "devtools-{safe_name}": {{\n'
+        '      "command": "npx",\n'
+        f'      "args": ["-y", "chrome-devtools-mcp@latest", "--browserUrl", "{cdp_http}"]\n'
+        '    }\n'
+        '  }\n'
+        '}'
+    )
+    py_code = (
+        "from playwright.sync_api import sync_playwright\n\n"
+        "with sync_playwright() as p:\n"
+        f'    browser = p.chromium.connect_over_cdp("{cdp_http}")\n'
+        "    page = browser.contexts[0].pages[0]\n"
+        "    print(page.title(), page.url)\n"
+    )
+    return {
+        "claude_code": f'claude mcp add playwright -- npx -y @playwright/mcp --cdp-endpoint {cdp_http}',
+        "playwright_mcp": pw_mcp,
+        "chrome_devtools_mcp": dt_mcp,
+        "playwright_py": py_code,
+    }
 
 
 @router.post("/accounts/{account_id}/launch")
@@ -38,9 +79,75 @@ async def launch_account(account_id: str, payload: LaunchWindowSchema, request: 
         enable_cdp=payload.enable_cdp,
         minimize=minimize,
         allow_delegate=False,
+        restart_if_no_cdp=payload.restart_for_cdp,
+        allow_direct_fallback=payload.allow_direct_fallback,
     )
     ctx.notify_accounts_changed()
     return res
+
+
+@router.post("/accounts/{account_id}/cdp")
+async def attach_account_cdp(account_id: str, request: Request) -> dict[str, Any]:
+    ctx = get_ctx(request)
+    acc = ctx.accounts.get_account(account_id)
+    if acc is None:
+        raise NotFoundError("账号不存在")
+    payload = CdpAttachSchema()
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            payload = CdpAttachSchema(**body)
+    except Exception:
+        pass
+    res = ctx.browser.launch(
+        account_id,
+        mode="normal",
+        target_url=payload.url,
+        enable_cdp=True,
+        minimize=False,
+        allow_delegate=False,
+        restart_if_no_cdp=payload.restart_for_cdp,
+    )
+    ctx.notify_accounts_changed()
+    cdp_http = str(res.get("cdp_http") or "")
+    snippets = _build_per_account_cdp_snippets(acc["label"], cdp_http) if cdp_http else {}
+    return {**res, "snippets": snippets}
+
+
+@router.post("/accounts/{account_id}/reauth")
+async def reauth_account(account_id: str, request: Request) -> dict[str, Any]:
+    ctx = get_ctx(request)
+    acc = ctx.accounts.get_account(account_id)
+    if acc is None:
+        raise NotFoundError("账号不存在")
+    ctx.browser.stop(account_id)
+    proxy_url = ctx.accounts.resolve_proxy_for_account(account_id)
+    login_res = ctx.browser.start_official_login(
+        profile_id=account_id,
+        browser=acc["browser"],
+        proxy_url=proxy_url,
+        start_url=acc["app_url"],
+    )
+    secrets = ctx.accounts.get_account_secrets(account_id)
+    copied = ""
+    clear_sec = int(ctx.system.get_settings().get("clipboard_clear_sec", "30") or "30")
+    if secrets.get("password"):
+        try:
+            copy_secret_to_clipboard(secrets["password"], clear_after_seconds=max(0, clear_sec))
+            copied = "password"
+        except Exception:
+            copied = ""
+    totp = generate_totp(secrets["totp_secret"]) if secrets.get("totp_secret") else None
+    ctx.notify_accounts_changed()
+    return {
+        "ok": True,
+        "account_id": account_id,
+        "login_window": login_res,
+        "copied": copied,
+        "clear_after_sec": clear_sec,
+        "has_totp": bool(totp),
+        "totp": totp,
+    }
 
 
 @router.post("/accounts/{account_id}/stop")
@@ -49,6 +156,40 @@ async def stop_account(account_id: str, request: Request) -> dict[str, Any]:
     res = ctx.browser.stop(account_id)
     ctx.notify_accounts_changed()
     return res
+
+
+@router.post("/accounts/{account_id}/health-check")
+async def check_single_account_health(account_id: str, request: Request) -> dict[str, Any]:
+    ctx = get_ctx(request)
+    if ctx.accounts.get_account(account_id) is None:
+        raise NotFoundError("账号不存在")
+    res = ctx.browser.check_health(account_id)
+    return {"ok": True, **res}
+
+
+@router.post("/accounts/{account_id}/test-proxy")
+async def test_account_proxy(account_id: str, request: Request) -> dict[str, Any]:
+    ctx = get_ctx(request)
+    if ctx.accounts.get_account(account_id) is None:
+        raise NotFoundError("账号不存在")
+    raw = ctx.accounts.resolve_proxy_for_account(account_id)
+    if not raw or raw.strip().lower() == "direct":
+        return {"ok": True, "mode": "direct", "reachable": True, "latency_ms": 0.0, "message": "当前为直连模式"}
+    res = probe_proxy_tcp(raw, timeout=3.0)
+    return {"ok": bool(res.get("reachable")), **res}
+
+
+@router.post("/proxy-profiles/{profile_id}/test")
+async def test_proxy_profile_speed(profile_id: str, request: Request) -> dict[str, Any]:
+    ctx = get_ctx(request)
+    prof = ctx.accounts.get_proxy_profile(profile_id, include_raw_url=True)
+    if prof is None:
+        raise NotFoundError("代理预设不存在")
+    raw = str(prof.get("proxy_url") or "").strip()
+    if not raw or raw.lower() == "direct":
+        return {"ok": True, "mode": "direct", "reachable": True, "latency_ms": 0.0, "message": "直连预设"}
+    res = probe_proxy_tcp(raw, timeout=3.0)
+    return {"ok": bool(res.get("reachable")), **res}
 
 
 @router.post("/accounts/{account_id}/clear-cache")
@@ -62,14 +203,25 @@ async def clear_account_cache(account_id: str, request: Request) -> dict[str, An
 @router.post("/accounts/clear-cache/batch")
 async def batch_clear_cache(payload: BatchAccountIdsSchema, request: Request) -> dict[str, Any]:
     ctx = get_ctx(request)
-    return ctx.browser.batch_clear_cache(payload.account_ids)
+    ids = list(payload.account_ids)
+    if not ids:
+        running = set(ctx.browser.running_ids()) | set(ctx.browser.running_cdp_ports(force=True).keys())
+        ids = [a["id"] for a in ctx.accounts.list_accounts() if a["id"] not in running]
+    return ctx.browser.batch_clear_cache(ids)
 
 
 @router.post("/accounts/health/batch")
 async def batch_health_check(payload: BatchAccountIdsSchema, request: Request) -> dict[str, Any]:
     ctx = get_ctx(request)
-    ids = payload.account_ids or [a["id"] for a in ctx.accounts.list_accounts()]
-    return {"ok": True, "results": ctx.browser.batch_check_health(ids)}
+    ids = list(payload.account_ids)
+    if not ids:
+        if (payload.scope or "").strip().lower() == "running":
+            running = set(ctx.browser.running_ids()) | set(ctx.browser.running_cdp_ports(force=True).keys())
+            ids = [a["id"] for a in ctx.accounts.list_accounts() if a["id"] in running]
+        else:
+            ids = [a["id"] for a in ctx.accounts.list_accounts()]
+    results = ctx.browser.batch_check_health(ids)
+    return {"ok": True, "checked": len(results), "results": results}
 
 
 @router.post("/accounts/launch-recent")
@@ -162,8 +314,15 @@ async def detect_local_proxy_candidates() -> dict[str, Any]:
         ok, latency = probe_tcp_port("127.0.0.1", port, timeout=0.2)
         if ok:
             scheme = "socks5" if port == 10808 else "http"
-            candidates.append({"label": label, "proxy_url": f"{scheme}://127.0.0.1:{port}", "latency_ms": latency})
-    return {"ok": True, "candidates": candidates}
+            candidates.append({"label": label, "proxy_url": f"{scheme}://127.0.0.1:{port}", "host": "127.0.0.1", "port": str(port), "latency_ms": latency})
+    first = candidates[0] if candidates else None
+    return {
+        "ok": True,
+        "found": bool(first),
+        "host": first["host"] if first else "",
+        "port": first["port"] if first else "",
+        "candidates": candidates,
+    }
 
 
 @router.post("/proxy/test")
@@ -176,10 +335,11 @@ async def test_proxy(payload: ProxyTestSchema, request: Request) -> dict[str, An
     if not raw and payload.account_id:
         raw = ctx.accounts.resolve_proxy_for_account(payload.account_id)
     if not raw:
-        raise ValidationError("请提供待测试的代理地址")
-    if payload.check_exit_ip:
+        raw = "direct"
+    if payload.check_exit_ip or raw.lower() == "direct":
         return test_proxy_connectivity(raw, timeout=max(2.0, min(15.0, payload.timeout)))
-    return {"ok": True, **probe_proxy_tcp(raw, timeout=max(1.0, min(8.0, payload.timeout)))}
+    tcp = probe_proxy_tcp(raw, timeout=max(1.0, min(8.0, payload.timeout)))
+    return {"ok": bool(tcp.get("reachable")), **tcp}
 
 
 @router.get("/flclash/probe")

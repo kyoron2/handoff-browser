@@ -122,6 +122,8 @@ class BackupService:
         existing_ids = {a["id"] for a in self.accounts.list_accounts()}
         old_to_new_id: dict[str, str] = {}
         imported_accounts = 0
+        created_accounts = 0
+        updated_accounts = 0
 
         for item in payload.get("accounts") or []:
             if not isinstance(item, dict):
@@ -132,11 +134,13 @@ class BackupService:
                 old_to_new_id[old_id] = old_id
                 self.accounts.update_account(old_id, item)
                 imported_accounts += 1
+                updated_accounts += 1
                 continue
             if mode == "merge" and key in existing_by_key and not old_id:
                 mapped = existing_by_key[key]
                 self.accounts.update_account(mapped, item)
                 imported_accounts += 1
+                updated_accounts += 1
                 continue
             create_data = dict(item)
             if old_id and old_id in existing_ids:
@@ -146,6 +150,7 @@ class BackupService:
                 old_to_new_id[old_id] = created["id"]
             existing_ids.add(created["id"])
             imported_accounts += 1
+            created_accounts += 1
 
         imported_sets = 0
         for ws in payload.get("workspace_sets") or []:
@@ -188,6 +193,8 @@ class BackupService:
         return {
             "ok": True,
             "accounts": imported_accounts,
+            "imported": created_accounts,
+            "updated": updated_accounts,
             "proxy_profiles": imported_profiles,
             "workspace_sets": imported_sets,
             "playbooks": imported_playbooks,
@@ -199,8 +206,10 @@ class BackupService:
     def get_sync_status(self) -> dict[str, Any]:
         s = self._get_settings_raw()
         folder = s.get("sync_folder", "").strip()
+        has_pw = bool(s.get("sync_passphrase_enc", ""))
         return {
-            "configured": bool(folder and s.get("sync_passphrase_enc", "")),
+            "configured": bool(folder and has_pw),
+            "has_passphrase": has_pw,
             "folder": folder,
             "auto": s.get("sync_auto") == "1",
             "last_at": float(s.get("sync_last_at") or 0),
@@ -231,6 +240,7 @@ class BackupService:
     def sync_push(self, folder: str = "", passphrase: str = "") -> dict[str, Any]:
         target_dir, pw = self._resolve_sync_params(folder, passphrase)
         target_dir.mkdir(parents=True, exist_ok=True)
+        accounts_count = len(self.accounts.list_accounts())
         bundle = self.export_portable(pw)
         dest = target_dir / SYNC_FILENAME
         tmp = dest.with_suffix(".ghub.tmp")
@@ -238,7 +248,7 @@ class BackupService:
         os.replace(tmp, dest)
         now = time.time()
         self._set_setting("sync_last_at", str(now))
-        return {"ok": True, "path": str(dest), "last_at": now}
+        return {"ok": True, "path": str(dest), "accounts_count": accounts_count, "last_at": now}
 
     def sync_pull(self, folder: str = "", passphrase: str = "") -> dict[str, Any]:
         target_dir, pw = self._resolve_sync_params(folder, passphrase)

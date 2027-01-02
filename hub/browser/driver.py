@@ -28,7 +28,7 @@ import httpx
 import psutil
 
 from hub.browser.proxy import format_chromium_proxy_arg, probe_tcp_port, redact_proxy_url
-from hub.core.errors import ProxyUnreachableError, ValidationError
+from hub.core.errors import ConflictError, ProxyUnreachableError, ValidationError
 
 if sys.platform == "win32":
     import ctypes
@@ -39,7 +39,7 @@ else:
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _USER_DATA_DIR_RE = re.compile(r'--user-data-dir=(?:"([^"]+)"|([^\s]+))', re.IGNORECASE)
 _CDP_PORT_RE = re.compile(r"--remote-debugging-port=(\d+)", re.IGNORECASE)
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_EMAIL_RE = re.compile(r"([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})")
 _BARE_HOST_URL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}(?::\d{1,5})?(?:[/?#].*)?$")
 
 _EDGE_NO_SIGNIN_FLAGS: tuple[str, ...] = (
@@ -397,14 +397,72 @@ class BrowserDriver:
         _pids_map, ports_map = self._scan(profiles_dir, force=force)
         return dict(ports_map)
 
+    def get_window_state(self, profiles_dir: Path, account_id: str, *, force: bool = False) -> dict[str, Any]:
+        """精确识别独立窗口运行形态：stopped / manual_no_cdp / cdp_ready / cdp_stale。"""
+        pid_str = validate_profile_id(account_id)
+        pids_map, ports_map = self._scan(profiles_dir, force=force)
+        pids = pids_map.get(pid_str, set())
+        port = ports_map.get(pid_str)
+        if not pids and not port:
+            with self._lock:
+                self._cdp_ports.pop(pid_str, None)
+            return {
+                "account_id": pid_str,
+                "running": False,
+                "window_mode": "stopped",
+                "cdp_port": None,
+                "cdp_ready": False,
+                "cdp_http": "",
+                "cdp_ws": "",
+            }
+        if port:
+            ver = query_cdp_version(port, timeout=0.6)
+            if ver is not None:
+                return {
+                    "account_id": pid_str,
+                    "running": True,
+                    "window_mode": "cdp_ready",
+                    "cdp_port": port,
+                    "cdp_ready": True,
+                    "cdp_http": f"http://127.0.0.1:{port}",
+                    "cdp_ws": str(ver.get("webSocketDebuggerUrl") or ""),
+                }
+            with self._lock:
+                if self._cdp_ports.get(pid_str) == port:
+                    self._cdp_ports.pop(pid_str, None)
+            return {
+                "account_id": pid_str,
+                "running": bool(pids),
+                "window_mode": "cdp_stale",
+                "cdp_port": port,
+                "cdp_ready": False,
+                "cdp_http": f"http://127.0.0.1:{port}",
+                "cdp_ws": "",
+            }
+        has_window = os.name != "nt" or bool(_find_visible_windows(pids))
+        return {
+            "account_id": pid_str,
+            "running": has_window or bool(pids),
+            "window_mode": "manual_no_cdp",
+            "cdp_port": None,
+            "cdp_ready": False,
+            "cdp_http": "",
+            "cdp_ws": "",
+        }
+
     def get_cdp_info(self, profiles_dir: Path, account_id: str, *, force: bool = False) -> dict[str, Any] | None:
         """查询并验证账号的实时 CDP 调试端点（强制校验进程归属）。"""
         ports = self.running_cdp_ports(profiles_dir, force=force)
         port = ports.get(account_id)
         if not port:
+            with self._lock:
+                self._cdp_ports.pop(account_id, None)
             return None
         ver = query_cdp_version(port, timeout=0.6)
         if ver is None:
+            with self._lock:
+                if self._cdp_ports.get(account_id) == port:
+                    self._cdp_ports.pop(account_id, None)
             return {"ready": False, "cdp_port": port, "cdp_http": f"http://127.0.0.1:{port}", "cdp_ws": ""}
         return {
             "ready": True,
@@ -424,43 +482,123 @@ class BrowserDriver:
         target_url: str | None = None,
         enable_cdp: bool = False,
         minimize: bool | None = None,
+        restart_if_no_cdp: bool = False,
+        allow_direct_fallback: bool = False,
     ) -> dict[str, Any]:
-        """启动独立浏览器窗口或复用已有存活窗口；本地代理不可达时拒绝直连降级。"""
+        """启动独立浏览器窗口或复用已有存活窗口；精准识别手动无 CDP 冲突并拒绝静默降级直连。"""
         pid_str = validate_profile_id(account["id"])
         browsers = detect_browsers()
         exe = browsers.get(account.get("browser", "edge")) or browsers.get("edge") or browsers.get("chrome")
         if not exe:
             raise RuntimeError("未在系统中找到 Edge 或 Chrome 浏览器")
 
-        if effective_proxy and raw_proxy_setting.lower() != "direct":
-            parsed = urlparse(effective_proxy)
+        eff_clean = (effective_proxy or "").strip()
+        raw_clean = (raw_proxy_setting or "").strip()
+        is_direct = eff_clean.lower() == "direct" or raw_clean.lower() == "direct"
+        if is_direct:
+            eff_clean = ""
+
+        if eff_clean and not allow_direct_fallback:
+            parsed = urlparse(eff_clean)
             if (parsed.hostname or "").lower() in ("127.0.0.1", "localhost") and parsed.port:
+                host_port = f"{parsed.hostname}:{parsed.port}"
                 if not probe_tcp_port(parsed.hostname or "127.0.0.1", int(parsed.port), timeout=0.6)[0]:
-                    raise ProxyUnreachableError(f"本地代理 {redact_proxy_url(effective_proxy)} 不可达，已拒绝降级直连")
+                    raise ProxyUnreachableError(
+                        f"本地代理 {redact_proxy_url(eff_clean)} 不可达，已拒绝降级直连",
+                        extra={"proxy": redact_proxy_url(eff_clean), "host_port": host_port},
+                    )
+        elif eff_clean and allow_direct_fallback:
+            eff_clean = ""
+            is_direct = True
 
         pids_map, ports_map = self._scan(profiles_dir, force=True)
         existing_pids = pids_map.get(pid_str, set())
         existing_port = ports_map.get(pid_str)
+        restarted_for_cdp = False
 
-        if existing_pids and (not enable_cdp or existing_port):
-            if minimize is False:
-                bring_window_to_front(existing_pids)
-            info = self.get_cdp_info(profiles_dir, pid_str, force=False) if existing_port else None
-            if target_url and existing_port:
-                try:
-                    cdp_open_new_tab(existing_port, validate_browser_url(target_url))
-                except httpx.HTTPError:
-                    pass
-            return {
-                "ok": True,
-                "reused": True,
-                "account_id": pid_str,
-                "cdp_port": existing_port,
-                "cdp_http": (info or {}).get("cdp_http", f"http://127.0.0.1:{existing_port}" if existing_port else ""),
-                "cdp_ws": (info or {}).get("cdp_ws", ""),
-                "proxy": redact_proxy_url(effective_proxy) or "direct",
-                "message": f"已复用运行中的独立窗口：{account.get('label', pid_str)}",
-            }
+        if existing_pids:
+            if not enable_cdp:
+                if minimize is False:
+                    bring_window_to_front(existing_pids)
+                info = self.get_cdp_info(profiles_dir, pid_str, force=False) if existing_port else None
+                if target_url and existing_port and info and info.get("ready"):
+                    try:
+                        cdp_open_new_tab(existing_port, validate_browser_url(target_url))
+                    except httpx.HTTPError:
+                        pass
+                return {
+                    "ok": True,
+                    "reused": True,
+                    "account_id": pid_str,
+                    "window_mode": "cdp_ready" if (info and info.get("ready")) else "manual_no_cdp",
+                    "cdp_ready": bool(info and info.get("ready")),
+                    "cdp_port": existing_port if (info and info.get("ready")) else None,
+                    "cdp_http": (info or {}).get("cdp_http", "") if (info and info.get("ready")) else "",
+                    "cdp_ws": (info or {}).get("cdp_ws", ""),
+                    "proxy": redact_proxy_url(eff_clean) or "direct",
+                    "message": f"已复用运行中的独立窗口：{account.get('label', pid_str)}",
+                }
+
+            # enable_cdp=True 且已有同目录运行进程：校验 CDP 存活，严禁撞 SingletonLock 空等 6s 或缓存死端口。
+            if existing_port:
+                info = self.get_cdp_info(profiles_dir, pid_str, force=False)
+                if info and info.get("ready"):
+                    if minimize is False:
+                        bring_window_to_front(existing_pids)
+                    if target_url:
+                        try:
+                            cdp_open_new_tab(existing_port, validate_browser_url(target_url))
+                        except httpx.HTTPError:
+                            pass
+                    return {
+                        "ok": True,
+                        "reused": True,
+                        "account_id": pid_str,
+                        "window_mode": "cdp_ready",
+                        "cdp_ready": True,
+                        "cdp_port": existing_port,
+                        "cdp_http": info["cdp_http"],
+                        "cdp_ws": info["cdp_ws"],
+                        "proxy": redact_proxy_url(eff_clean) or "direct",
+                        "message": f"已复用运行中的 CDP 独立窗口：{account.get('label', pid_str)}",
+                    }
+                if not restart_if_no_cdp:
+                    with self._lock:
+                        self._cdp_ports.pop(pid_str, None)
+                    raise ConflictError(
+                        f"独立窗口「{account.get('label', pid_str)}」的 CDP 调试端口（{existing_port}）已失效无响应。"
+                        "请关闭窗口或开启 restart_for_cdp 优雅重启后重试。",
+                        error_code="CDP_PORT_STALE",
+                        extra={
+                            "account_id": pid_str,
+                            "window_mode": "cdp_stale",
+                            "stale_cdp_port": existing_port,
+                            "can_restart_for_cdp": True,
+                        },
+                    )
+                self.stop(profiles_dir, pid_str)
+                time.sleep(0.35)
+                restarted_for_cdp = True
+                pids_map, ports_map = self._scan(profiles_dir, force=True)
+            else:
+                if not restart_if_no_cdp:
+                    with self._lock:
+                        self._cdp_ports.pop(pid_str, None)
+                    raise ConflictError(
+                        f"独立窗口「{account.get('label', pid_str)}」当前以手动无 CDP 模式运行，"
+                        "受浏览器单实例锁（SingletonLock）限制无法直接挂载 AI 调试端口。"
+                        "请先关闭该窗口，或使用「切换为 AI 调试模式（restart_for_cdp=True）」优雅重启。",
+                        error_code="MANUAL_WINDOW_NO_CDP",
+                        extra={
+                            "account_id": pid_str,
+                            "window_mode": "manual_no_cdp",
+                            "can_restart_for_cdp": True,
+                        },
+                    )
+                self.stop(profiles_dir, pid_str)
+                time.sleep(0.35)
+                restarted_for_cdp = True
+                pids_map, ports_map = self._scan(profiles_dir, force=True)
 
         profile_dir = profiles_dir / pid_str
         profile_dir.mkdir(parents=True, exist_ok=True)
@@ -475,9 +613,9 @@ class BrowserDriver:
         if "msedge" in Path(exe).name.lower():
             _seed_edge_no_signin(profile_dir)
             args.extend(_EDGE_NO_SIGNIN_FLAGS)
-        if effective_proxy:
-            args.append(f"--proxy-server={format_chromium_proxy_arg(effective_proxy)}")
-        elif raw_proxy_setting.lower() == "direct":
+        if eff_clean:
+            args.append(f"--proxy-server={format_chromium_proxy_arg(eff_clean)}")
+        elif is_direct:
             args.append("--no-proxy-server")
 
         cdp_port: int | None = None
@@ -500,25 +638,46 @@ class BrowserDriver:
         self._invalidate_cache()
 
         cdp_ws = ""
+        cdp_ready = False
         if cdp_port:
             deadline = time.monotonic() + 6.0
+            exited_at: float | None = None
             while time.monotonic() < deadline:
                 ver = query_cdp_version(cdp_port, timeout=0.4)
                 if ver is not None:
                     cdp_ws = str(ver.get("webSocketDebuggerUrl") or "")
+                    cdp_ready = True
                     break
+                if proc.poll() is not None:
+                    if exited_at is None:
+                        exited_at = time.monotonic()
+                    elif (time.monotonic() - exited_at) >= 1.2:
+                        # 进程已迅速退出且端口始终未监听（如被外部单实例锁拦截），立即中止空等。
+                        break
                 time.sleep(0.2)
+            if not cdp_ready:
+                with self._lock:
+                    if self._cdp_ports.get(pid_str) == cdp_port:
+                        self._cdp_ports.pop(pid_str, None)
+                cdp_port = None
 
         return {
             "ok": True,
             "reused": False,
+            "restarted_for_cdp": restarted_for_cdp,
             "account_id": pid_str,
             "pid": proc.pid,
+            "window_mode": "cdp_ready" if cdp_ready else ("manual_no_cdp" if not enable_cdp else "cdp_stale"),
+            "cdp_ready": cdp_ready,
             "cdp_port": cdp_port,
             "cdp_http": f"http://127.0.0.1:{cdp_port}" if cdp_port else "",
             "cdp_ws": cdp_ws,
-            "proxy": redact_proxy_url(effective_proxy) or "direct",
-            "message": f"已启动独立窗口：{account.get('label', pid_str)}",
+            "proxy": redact_proxy_url(eff_clean) or "direct",
+            "message": (
+                f"已切换并重启为 AI 调试窗口：{account.get('label', pid_str)}"
+                if restarted_for_cdp
+                else f"已启动独立窗口：{account.get('label', pid_str)}"
+            ),
         }
 
     def start_clean_login(
@@ -537,6 +696,12 @@ class BrowserDriver:
         exe = browsers.get(browser) or browsers.get("edge") or browsers.get("chrome")
         if not exe:
             raise RuntimeError("未在系统中找到 Edge 或 Chrome 浏览器")
+        eff_clean = (effective_proxy or "").strip()
+        raw_clean = (raw_proxy_setting or "").strip()
+        is_direct = eff_clean.lower() == "direct" or raw_clean.lower() == "direct"
+        if is_direct:
+            eff_clean = ""
+
         profile_dir = profiles_dir / pid_str
         profile_dir.mkdir(parents=True, exist_ok=True)
         args = [
@@ -550,9 +715,9 @@ class BrowserDriver:
         if "msedge" in Path(exe).name.lower():
             _seed_edge_no_signin(profile_dir)
             args.extend(_EDGE_NO_SIGNIN_FLAGS)
-        if effective_proxy:
-            args.append(f"--proxy-server={format_chromium_proxy_arg(effective_proxy)}")
-        elif raw_proxy_setting.lower() == "direct":
+        if eff_clean:
+            args.append(f"--proxy-server={format_chromium_proxy_arg(eff_clean)}")
+        elif is_direct:
             args.append("--no-proxy-server")
         dest = validate_browser_url(start_url, allow_empty=True) or "about:blank"
         args.extend(["--", dest])
@@ -563,7 +728,7 @@ class BrowserDriver:
         return {
             "profile_id": pid_str,
             "browser": "chrome" if "chrome" in Path(exe).name.lower() else "edge",
-            "proxy": redact_proxy_url(effective_proxy) or "direct",
+            "proxy": redact_proxy_url(eff_clean) or "direct",
             "pid": proc.pid,
         }
 
