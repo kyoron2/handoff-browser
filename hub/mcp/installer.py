@@ -90,11 +90,15 @@ def resolve_mcp_launch_spec(
     is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
     exe_path = Path(executable if executable is not None else sys.executable).resolve()
     if is_frozen:
-        if os.name == "nt":
-            mcp_sibling = exe_path.parent / "handoff-mcp.exe"
+        sibling_names = ("handoff-mcp.exe", "handoff-mcp") if os.name == "nt" else ("handoff-mcp",)
+        for name in sibling_names:
+            mcp_sibling = exe_path.parent / name
             if mcp_sibling.is_file():
                 return str(mcp_sibling), []
-        return str(exe_path), []
+        stem = exe_path.stem.lower()
+        if stem == "handoff-mcp":
+            return str(exe_path), []
+        return str(exe_path), ["mcp"]
     return str(exe_path), ["-m", "hub.mcp"]
 
 

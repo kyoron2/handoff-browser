@@ -12,9 +12,10 @@
 2. **Chrome 136+ 默认目录禁止远程调试**，直接挂载日常浏览器会暴露银行、邮箱与密码管理器会话。
 3. **多账号缺少统一受控的 AI 入口**，各家 Agent 需要一个集中管理、带护栏与审计的 MCP 服务。
 
-**Handoff 提供清晰的双分发形态，且共享同一份本地 `vault.db` 与 `profiles/`：**
+**Handoff 提供清晰的多形态分发，且全部共享同一份本地 `vault.db` 与 `profiles/`：**
 - **Windows 桌面端安装包**：`Handoff.exe`（图形界面）+ `handoff-mcp.exe`（统一 MCP 服务端）。
-- **跨平台独立 CLI（PyPI，零桌面 GUI 依赖）**：`handoff`（完整终端管理与本地 Web 控制台）+ `handoff-mcp`（统一 MCP 服务端），支持 macOS / Linux / Windows。
+- **免环境独立 CLI 二进制包（GitHub Releases）**：自带 Python 运行时、`--onedir` 秒开（含 `handoff` + 内置 `web/` 控制台 + `handoff mcp`），支持 Windows x64 / macOS (arm64 & x64) / Linux x64，无需安装 Python 或 `uv`。
+- **PyPI 独立 CLI 包（`handoff-browser`）**：零桌面 GUI 依赖，适合已有 Python / `uv` / `pipx` 环境的开发者。
 
 ---
 
@@ -39,7 +40,17 @@
 
 打开 **Handoff** → **Agent 接入**，点击对应客户端的一键安装即可自动写入 `handoff-mcp` 配置（无需额外安装 Skill）。
 
-### 方式 B：跨平台独立 CLI（PyPI · macOS / Linux / Windows）
+### 方式 B：免环境独立 CLI 二进制包（GitHub Releases · 开箱即用，无需 Python）
+
+前往 [GitHub Releases](https://github.com/kyoron2/handoff-browser/releases) 下载对应平台的独立 CLI 压缩包（与桌面端共享数据目录，且可配合 winget / Scoop / Homebrew 托管 PATH）：
+- **Windows x64**：`handoff-cli-windows-x64.zip`（解压后将目录加入 PATH，直接运行 `handoff`）
+- **macOS (Apple Silicon / Intel)**：`handoff-cli-macos-arm64.tar.gz` / `handoff-cli-macos-x64.tar.gz`
+- **Linux x64**：`handoff-cli-linux-x64.tar.gz`
+- 统一校验文件：`SHA256SUMS.txt`
+
+> 独立二进制已内置完整 Python 运行时与前端 `web/` 资源：直接支持 `handoff ls`、`handoff web` 与 `handoff mcp`（运行 `handoff install-mcp` 时会自动将 AI 客户端配置指向 `<绝对路径>/handoff mcp`）。
+
+### 方式 C：PyPI 独立 CLI（已有 Python / `uv` / `pipx` 环境）
 
 默认安装零桌面 GUI 依赖（不安装 `pywebview` / `pystray` / `Pillow`），所有命令均支持 `--json` 与 `--data-dir <path>`：
 

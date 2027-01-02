@@ -53,7 +53,8 @@
 ## 5. 文案与分发规范
 
 - 统一称呼「**独立窗口**」，面向用户清晰直白；
-- 产品采用清晰的**双分发形态**：
+- 产品采用清晰的**多形态分发**（全部共享 `vault.db` 与 `profiles/`）：
   1. **Windows 桌面端安装包**（`Handoff-Setup-x64.exe` / 便携 zip）：保持精简干净，仅保留 `Handoff.exe` + `handoff-mcp.exe`，绝不向 Windows 安装包塞回旧版 `handoff-cli.exe` 或独立 Skill；
-  2. **PyPI 跨平台独立 CLI / MCP 包**（`handoff-browser`，提供 `handoff` 与 `handoff-mcp` 命令）：零桌面 GUI 依赖（`pywebview`/`pystray`/`Pillow` 归入可选 `[desktop]` extra），与桌面端共享 `vault.db` 与 `profiles/`；
+  2. **免环境独立 CLI 二进制包**（GitHub Releases：`handoff-cli-{windows-x64.zip,macos-arm64.tar.gz,macos-x64.tar.gz,linux-x64.tar.gz}`，由 `installer/HandoffCLI.spec` + `installer/build_cli.py` 构建）：`--onedir` 自带 Python 运行时、零桌面 GUI 依赖、内置 `web/`，单二进制同时承接 CLI 与 `handoff mcp`；
+  3. **PyPI 跨平台独立 CLI / MCP 包**（`handoff-browser`，提供 `handoff` 与 `handoff-mcp` 命令）：零桌面 GUI 依赖（`pywebview`/`pystray`/`Pillow` 归入可选 `[desktop]` extra）；
 - AI 使用规矩原生内嵌于 `Server(instructions=...)`，不再对外提供独立 SDK 或额外 Skill。

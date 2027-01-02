@@ -1143,11 +1143,28 @@ class PackagingMetadataAndIsolationTests(unittest.TestCase):
         self.assertIn("handoff-mcp", spec_text)
         self.assertNotIn("handoff-cli", spec_text)
 
+        cli_spec_text = (REPO_ROOT / "installer" / "HandoffCLI.spec").read_text(encoding="utf-8")
+        self.assertIn('"hub.cli.__main__"', cli_spec_text)
+        self.assertIn('name="handoff"', cli_spec_text)
+        self.assertIn('name="handoff-cli"', cli_spec_text)
+        for excluded in ('"webview"', '"pystray"', '"PIL"', '"mcp.cli"'):
+            self.assertIn(excluded, cli_spec_text)
+
         rel_yml = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn('.[desktop]', rel_yml)
         self.assertIn("unittest discover", rel_yml)
         self.assertIn("Handoff.exe", rel_yml)
         self.assertIn("handoff-mcp.exe", rel_yml)
+        for needle in (
+            "build-cli:",
+            "windows-x64",
+            "macos-arm64",
+            "macos-x64",
+            "linux-x64",
+            "installer/build_cli.py",
+            "SHA256SUMS.txt",
+        ):
+            self.assertIn(needle, rel_yml)
 
         pypi_yml = (REPO_ROOT / ".github" / "workflows" / "publish-pypi.yml").read_text(encoding="utf-8")
         for needle in (
@@ -1161,6 +1178,55 @@ class PackagingMetadataAndIsolationTests(unittest.TestCase):
             "pypa/gh-action-pypi-publish",
         ):
             self.assertIn(needle, pypi_yml)
+
+    def test_frozen_cli_mcp_launch_spec_and_build_cli_helpers(self) -> None:
+        import importlib.util
+        from hub.mcp.installer import resolve_mcp_launch_spec
+
+        build_cli_path = REPO_ROOT / "installer" / "build_cli.py"
+        spec = importlib.util.spec_from_file_location("handoff_build_cli_test", build_cli_path)
+        assert spec is not None and spec.loader is not None
+        build_cli_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build_cli_mod)
+        detect_target_triple = build_cli_mod.detect_target_triple
+        default_archive_name = build_cli_mod.default_archive_name
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # 1) 独立 CLI 二进制（旁边没有 handoff-mcp 伴生程序）-> 必须带 ["mcp"]
+            cli_bin = tmp_path / ("handoff.exe" if os.name == "nt" else "handoff")
+            cli_bin.write_bytes(b"")
+            cmd, args = resolve_mcp_launch_spec(frozen=True, executable=str(cli_bin))
+            self.assertEqual(Path(cmd).resolve(), cli_bin.resolve())
+            self.assertEqual(args, ["mcp"])
+
+            # 2) 独立 handoff-mcp 二进制 -> 无参数
+            mcp_only_dir = tmp_path / "mcp_only"
+            mcp_only_dir.mkdir()
+            mcp_bin = mcp_only_dir / ("handoff-mcp.exe" if os.name == "nt" else "handoff-mcp")
+            mcp_bin.write_bytes(b"")
+            cmd2, args2 = resolve_mcp_launch_spec(frozen=True, executable=str(mcp_bin))
+            self.assertEqual(Path(cmd2).resolve(), mcp_bin.resolve())
+            self.assertEqual(args2, [])
+
+            # 3) 桌面端目录存在伴生 handoff-mcp -> 优先返回伴生程序且无参数
+            desk_dir = tmp_path / "desktop"
+            desk_dir.mkdir()
+            desk_bin = desk_dir / ("Handoff.exe" if os.name == "nt" else "Handoff")
+            sib_mcp = desk_dir / ("handoff-mcp.exe" if os.name == "nt" else "handoff-mcp")
+            desk_bin.write_bytes(b"")
+            sib_mcp.write_bytes(b"")
+            cmd3, args3 = resolve_mcp_launch_spec(frozen=True, executable=str(desk_bin))
+            self.assertEqual(Path(cmd3).resolve(), sib_mcp.resolve())
+            self.assertEqual(args3, [])
+
+        self.assertEqual(detect_target_triple("Windows", "AMD64"), "windows-x64")
+        self.assertEqual(detect_target_triple("Darwin", "arm64"), "macos-arm64")
+        self.assertEqual(detect_target_triple("Darwin", "x86_64"), "macos-x64")
+        self.assertEqual(detect_target_triple("Linux", "x86_64"), "linux-x64")
+        self.assertEqual(default_archive_name("windows-x64"), "handoff-cli-windows-x64.zip")
+        self.assertEqual(default_archive_name("macos-arm64"), "handoff-cli-macos-arm64.tar.gz")
+        self.assertEqual(default_archive_name("linux-x64"), "handoff-cli-linux-x64.tar.gz")
 
 
 if __name__ == "__main__":

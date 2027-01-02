@@ -1,4 +1,4 @@
-name: Release Windows Bundle
+name: Release Bundles (Windows Desktop + Cross-Platform CLI)
 
 on:
   push:
@@ -48,7 +48,7 @@ jobs:
         run: |
           python installer/build_exe.py --clean --zip --installer --zip-name Handoff-windows-x64.zip
 
-      - name: Verify built executables, installer, and skill bundle
+      - name: Verify built executables and installer
         shell: pwsh
         run: |
           if (-not (Test-Path "dist/Handoff/Handoff.exe")) {
@@ -64,7 +64,7 @@ jobs:
             throw "Handoff-Setup-x64.exe was not generated!"
           }
 
-      - name: Upload build artifacts
+      - name: Upload Windows desktop artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Handoff-windows-x64
@@ -73,11 +73,73 @@ jobs:
             dist/Handoff-windows-x64.zip
           if-no-files-found: error
 
+  build-cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+          - os: macos-14
+            target: macos-arm64
+          - os: macos-15-intel
+            target: macos-x64
+          - os: ubuntu-latest
+            target: linux-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install core CLI dependencies and PyInstaller (zero desktop GUI deps)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install pyinstaller
+
+      - name: Build and smoke-test standalone CLI bundle
+        run: |
+          python installer/build_cli.py --clean --smoke-test --archive --target ${{ matrix.target }}
+
+      - name: Upload standalone CLI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: handoff-cli-${{ matrix.target }}
+          path: |
+            dist/handoff-cli-${{ matrix.target }}.*
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-windows, build-cli]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          rm -f *.sha256 SHA256SUMS.txt
+          sha256sum Handoff-Setup-x64.exe Handoff-windows-x64.zip handoff-cli-*.zip handoff-cli-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            dist/Handoff-Setup-x64.exe
-            dist/Handoff-windows-x64.zip
+            release-assets/Handoff-Setup-x64.exe
+            release-assets/Handoff-windows-x64.zip
+            release-assets/handoff-cli-*.zip
+            release-assets/handoff-cli-*.tar.gz
+            release-assets/SHA256SUMS.txt
