@@ -912,43 +912,41 @@ class CLISystemAndWebCommandsTests(unittest.TestCase):
         self.assertEqual(json.loads(out_ii)["created"], 1)
 
     def test_install_mcp_aliases_uvx_print_all_detected_and_macos_paths(self) -> None:
-        # 1) 简称解析
-        self.assertEqual(resolve_client_key("claude"), "claude_code")
+        # 1) 仅 Antigravity 支持一键写入解析；其他客户端返回 --prompt 提示
+        self.assertEqual(resolve_client_key("antigravity"), "antigravity_json")
         self.assertEqual(resolve_client_key("agy"), "antigravity_json")
-        self.assertEqual(resolve_client_key("codex"), "codex_toml")
-        self.assertEqual(resolve_client_key("vscode"), "vscode_json")
-        self.assertEqual(resolve_client_key("gemini-cli"), "gemini_cli_json")
+        self.assertEqual(resolve_client_key("antigravity_json"), "antigravity_json")
+        with self.assertRaises(ValueError):
+            resolve_client_key("cursor")
         with self.assertRaises(ValueError):
             resolve_client_key("unknown_ai_ide")
 
-        # 2) macOS ~/Library/Application Support 路径验证
-        fake_home = self.tmp_path / "mac_home"
-        with patch("hub.mcp.installer.os.name", "posix"), patch("hub.mcp.installer.sys.platform", "darwin"):
-            vsc_path, vsc_kind = _mcp_client_config_path("vscode", home_dir=fake_home)
-            trae_path, _ = _mcp_client_config_path("trae", home_dir=fake_home)
-            cline_path, _ = _mcp_client_config_path("cline", home_dir=fake_home)
-        self.assertEqual(vsc_kind, "vscode")
-        self.assertEqual(vsc_path, fake_home.resolve() / "Library" / "Application Support" / "Code" / "User" / "mcp.json")
-        self.assertEqual(trae_path, fake_home.resolve() / "Library" / "Application Support" / "Trae" / "User" / "mcp.json")
-        self.assertIn("Library", cline_path.parts)
-        self.assertIn("Application Support", cline_path.parts)
+        # 2) --prompt --uvx 输出可直接发给其他 AI 的完整项目与 MCP 说明
+        rc_prompt, out_prompt, err_prompt = _run_cli(["install-mcp", "--prompt", "--uvx", "--json"])
+        self.assertEqual(rc_prompt, 0, err_prompt)
+        prompt_data = json.loads(out_prompt)
+        self.assertTrue(prompt_data["ok"])
+        self.assertEqual(prompt_data["command"], "uvx")
+        self.assertEqual(prompt_data["args"], ["--from", "handoff-browser", "handoff-mcp"])
+        self.assertIn("【一、项目说明】", prompt_data["ai_prompt"])
+        self.assertIn("uvx", prompt_data["ai_prompt"])
+        self.assertIn("browser_navigate", prompt_data["ai_prompt"])
 
-        # 3) --print --uvx 不改写任何文件
+        # 3) --print --uvx 不改写任何文件；非 Antigravity 名称友好回退为 ai_prompt
         rc_pr, out_pr, err_pr = _run_cli(["install-mcp", "cursor", "--print", "--uvx", "--json"])
         self.assertEqual(rc_pr, 0, err_pr)
         pr_data = json.loads(out_pr)
-        self.assertEqual(pr_data["client"], "cursor_json")
+        self.assertEqual(pr_data["client"], "ai_prompt")
         self.assertEqual(pr_data["command"], "uvx")
         self.assertEqual(pr_data["args"], ["--from", "handoff-browser", "handoff-mcp"])
         self.assertIn("uvx", pr_data["snippet"])
 
-        # 4) 默认列表模式与 --all-detected（隔离 home/appdata）
+        # 4) 默认列表模式与 --all-detected（隔离 home/appdata，仅覆盖 Antigravity）
         iso_home = self.tmp_path / "iso_home"
         iso_appdata = self.tmp_path / "iso_appdata"
-        (iso_home / ".cursor").mkdir(parents=True)
-        (iso_home / ".codex").mkdir(parents=True)
+        (iso_home / ".gemini" / "config").mkdir(parents=True)
         # 预置旧条目检验非破坏合并与自动备份
-        (iso_home / ".cursor" / "mcp.json").write_text(
+        (iso_home / ".gemini" / "config" / "mcp_config.json").write_text(
             json.dumps({"mcpServers": {"other": {"command": "echo", "args": []}}}),
             encoding="utf-8",
         )
@@ -970,23 +968,20 @@ class CLISystemAndWebCommandsTests(unittest.TestCase):
             self.assertEqual(rc_ls, 0, err_ls)
             ls_clients = json.loads(out_ls)["clients"]
             self.assertEqual(len(ls_clients), len(SUPPORTED_CLIENTS))
-            detected_keys = {c["client"] for c in ls_clients if c["detected"]}
-            self.assertEqual(detected_keys, {"cursor_json", "codex_toml"})
+            self.assertEqual(ls_clients[0]["client"], "antigravity_json")
+            self.assertTrue(ls_clients[0]["detected"])
 
             rc_all, out_all, err_all = _run_cli(["install-mcp", "--all-detected", "--uvx", "--json"])
             self.assertEqual(rc_all, 0, err_all)
             all_res = json.loads(out_all)
             self.assertTrue(all_res["ok"])
-            self.assertEqual(all_res["installed"], 2)
+            self.assertEqual(all_res["installed"], 1)
 
-        cursor_cfg = json.loads((iso_home / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
-        self.assertIn("other", cursor_cfg["mcpServers"])
-        self.assertEqual(cursor_cfg["mcpServers"]["handoff"]["command"], "uvx")
-        self.assertEqual(cursor_cfg["mcpServers"]["handoff"]["args"], ["--from", "handoff-browser", "handoff-mcp"])
-        self.assertTrue((iso_home / ".cursor" / "mcp.json.handoff.bak").is_file())
-
-        codex_cfg = tomllib.loads((iso_home / ".codex" / "config.toml").read_text(encoding="utf-8"))
-        self.assertEqual(codex_cfg["mcp_servers"]["handoff"]["command"], "uvx")
+        agy_cfg = json.loads((iso_home / ".gemini" / "config" / "mcp_config.json").read_text(encoding="utf-8"))
+        self.assertIn("other", agy_cfg["mcpServers"])
+        self.assertEqual(agy_cfg["mcpServers"]["handoff"]["command"], "uvx")
+        self.assertEqual(agy_cfg["mcpServers"]["handoff"]["args"], ["--from", "handoff-browser", "handoff-mcp"])
+        self.assertTrue((iso_home / ".gemini" / "config" / "mcp_config.json.handoff.bak").is_file())
 
     def test_web_server_live_on_temp_port_18429_and_clean_shutdown(self) -> None:
         """真实启动 handoff web 到临时端口 18429，校验 / token 注入、/api/health 与优雅退出。"""

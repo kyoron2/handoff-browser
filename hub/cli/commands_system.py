@@ -95,6 +95,7 @@ def cmd_install_mcp(
     data_dir: Path | None = None,
 ) -> int:
     del data_dir
+    from hub.mcp.core_tools import CORE_TOOLS_SPEC
     from hub.mcp.installer import (
         build_unified_mcp_snippets,
         detect_installed_clients,
@@ -116,11 +117,40 @@ def cmd_install_mcp(
         command_override = args.command
         args_override = list(args.extra_args) if args.extra_args else None
 
-    # 1) 默认无参数模式：列出所有受支持客户端及本机检测/配置状态。
+    prompt_only = bool(getattr(args, "prompt_only", False))
+
+    # 1) --prompt 模式：直接输出可复制发给任意 AI 让它自行配置的完整说明。
+    if prompt_only:
+        snippets = build_unified_mcp_snippets(
+            command_override=command_override,
+            tools=CORE_TOOLS_SPEC,
+            args_override=args_override,
+        )
+        if json_output:
+            emit_json(
+                {
+                    "ok": True,
+                    "command": snippets["command"],
+                    "args": snippets["args"],
+                    "ai_prompt": snippets["ai_prompt"],
+                }
+            )
+            return 0
+        print(snippets["ai_prompt"])
+        return 0
+
+    # 2) 默认无参数模式：列出支持一键写入的客户端（仅 Antigravity）及本机状态。
     if not args.client and not args.all_detected and not args.print_only:
         clients = detect_installed_clients()
         if json_output:
-            emit_json({"ok": True, "clients": clients, "count": len(clients)})
+            emit_json(
+                {
+                    "ok": True,
+                    "clients": clients,
+                    "count": len(clients),
+                    "other_clients_hint": "运行 'handoff install-mcp --prompt' 获取完整项目与 MCP 说明，直接发给其他 AI 自动配置。",
+                }
+            )
             return 0
         rows = [
             [
@@ -139,18 +169,26 @@ def cmd_install_mcp(
                 max_col_widths=[14, 18, 10, 12, 64],
             )
         )
-        print(dim("\n提示：运行 'handoff install-mcp <client>' 或 'handoff install-mcp --all-detected' 一键写入配置。"))
+        print(dim("\n提示："))
+        print(dim("  - Antigravity 一键写入：handoff install-mcp antigravity"))
+        print(dim("  - 其他 AI（Claude Code / Cursor / Codex / VS Code 等）：handoff install-mcp --prompt"))
+        print(dim("    将输出的项目说明与 MCP 参数直接发给你的 AI，让它自动完成配置。"))
         return 0
 
-    # 2) --print 模式：仅打印即拷即用配置片段，不改写任何文件。
+    # 3) --print 模式：仅打印配置片段与发给 AI 的说明，不改写任何文件。
     if args.print_only:
         snippets = build_unified_mcp_snippets(
             command_override=command_override,
+            tools=CORE_TOOLS_SPEC,
             args_override=args_override,
         )
         if args.client:
-            key = resolve_client_key(args.client)
-            snippet = snippets.get(key) or snippets["generic_json"]
+            try:
+                key = resolve_client_key(args.client)
+                snippet = snippets.get(key) or snippets["generic_json"]
+            except ValueError:
+                key = "ai_prompt"
+                snippet = snippets["ai_prompt"]
             if json_output:
                 emit_json(
                     {
@@ -168,22 +206,14 @@ def cmd_install_mcp(
         if json_output:
             emit_json({"ok": True, **snippets})
             return 0
-        print(bold("Handoff Unified MCP Launch Command:"))
-        print(f"  command: {snippets['command']}")
-        print(f"  args   : {snippets['args']}\n")
-        for title, key in (
-            ("Claude Code CLI", "claude_code"),
-            ("Generic JSON (Cursor / Antigravity / Gemini CLI / Trae / Cline)", "generic_json"),
-            ("VS Code (mcp.json)", "vscode_json"),
-            ("Codex (~/.codex/config.toml)", "codex_toml"),
-            ("OpenCode (~/.config/opencode/opencode.json)", "opencode_json"),
-        ):
-            print(bold(f"[{title}]"))
-            print(snippets[key])
-            print()
+        print(bold("[Antigravity (mcp_config.json)]"))
+        print(snippets["antigravity_json"])
+        print()
+        print(bold("[其他 AI — 把下面这段话发给你的 AI 让它帮你配]"))
+        print(snippets["ai_prompt"])
         return 0
 
-    # 3) --all-detected 模式：为本机检测到的所有客户端自动写入配置。
+    # 4) --all-detected 模式：为本机检测到的支持一键写入的客户端（Antigravity）写入配置。
     if args.all_detected:
         detected = [c for c in detect_installed_clients() if c.get("detected")]
         results: list[dict[str, Any]] = []
@@ -210,7 +240,7 @@ def cmd_install_mcp(
             return 0 if overall_ok else 1
 
         if not detected:
-            print(yellow("未检测到已安装的受支持 AI 客户端（可指定具体客户端名称或使用 --print 查看片段）。"))
+            print(yellow("未检测到本机 Antigravity 配置目录；其他 AI 请运行 'handoff install-mcp --prompt' 复制说明发给 AI 自动配置。"))
             return 0
         for r in results:
             if r.get("ok"):
@@ -219,7 +249,7 @@ def cmd_install_mcp(
                 print(red(f"[FAIL] {r['client']}: {r.get('error', '')}", stream=sys.stderr), file=sys.stderr)
         return 0 if overall_ok else 1
 
-    # 4) 单客户端安装模式。
+    # 5) 单客户端一键写入模式（仅 Antigravity）。
     key = resolve_client_key(args.client)
     res = install_mcp_config_for_client(
         key,

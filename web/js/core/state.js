@@ -87,7 +87,7 @@ export const store = {
 
   // Agent Unified MCP state
   unifiedMcpData: null,
-  unifiedMcpTab: 'claude_code',
+  unifiedMcpTab: 'antigravity_json',
 
   // Drawer state
   drawerAccountId: null,

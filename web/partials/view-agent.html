@@ -23,7 +23,7 @@
     <div class="panel-head">
       <div>
         <h3 data-i18n="agent.mcp_title">接入 AI 工具</h3>
-        <p data-i18n="agent.mcp_desc">配置一次后，Claude Code、Cursor 等工具就能打开你保存的任意账号，替你操作网页。</p>
+        <p data-i18n="agent.mcp_desc">Antigravity 支持一键写入；其他 AI 工具直接把配置说明发给 AI，让它自动帮你接好。</p>
       </div>
       <button class="btn btn-ghost btn-icon" id="agentRefreshMcpBtn" type="button" data-i18n-title="agent.mcp_refresh" data-i18n-aria="agent.mcp_refresh" title="重新生成配置" aria-label="重新生成配置">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
@@ -46,29 +46,22 @@
           <div class="setup-step-body">
             <h4 data-i18n="agent.step1_title">选择你用的工具</h4>
             <div class="snippet-tabs" role="tablist">
-              <button class="snippet-tab active" data-unified-tab="claude_code" type="button">Claude Code</button>
-              <button class="snippet-tab" data-unified-tab="cursor_json" type="button">Cursor</button>
-              <button class="snippet-tab" data-unified-tab="antigravity_json" type="button">Antigravity</button>
-              <button class="snippet-tab" data-unified-tab="codex_toml" type="button">Codex</button>
-              <button class="snippet-tab" data-unified-tab="opencode_json" type="button">OpenCode</button>
-              <button class="snippet-tab" data-unified-tab="gemini_cli_json" type="button">Gemini CLI</button>
-              <button class="snippet-tab" data-unified-tab="vscode_json" type="button">VS Code</button>
-              <button class="snippet-tab" data-unified-tab="trae_json" type="button">Trae</button>
-              <button class="snippet-tab" data-unified-tab="cline_json" type="button">Cline / Roo</button>
-              <button class="snippet-tab" data-unified-tab="generic_json" type="button" data-i18n="agent.tab_generic">其他工具</button>
+              <button class="snippet-tab active" data-unified-tab="antigravity_json" type="button">Antigravity</button>
+              <button class="snippet-tab" data-unified-tab="ai_prompt" type="button" data-i18n="agent.tab_other_ai">其他 AI（发给 AI 帮我配）</button>
             </div>
           </div>
         </li>
         <li class="setup-step">
           <span class="setup-step-num">2</span>
           <div class="setup-step-body">
-            <h4 data-i18n="agent.step2_title">一键接入 MCP</h4>
+            <h4 id="agentStep2Title" data-i18n="agent.step2_title">一键接入 MCP</h4>
             <p class="setup-step-desc" id="agentMcpHint"></p>
             <div class="code-window">
               <div class="code-toolbar">
-                <span class="code-lang" id="agentMcpFilename">终端</span>
+                <span class="code-lang" id="agentMcpFilename">mcp_config.json</span>
                 <div style="display:flex;align-items:center;gap:6px">
-                  <button class="btn btn-sm btn-primary" id="installAgentMcpBtn" type="button" style="display:none;padding:3px 10px;font-size:12px">一键接入 MCP</button>
+                  <button class="btn btn-sm btn-primary" id="installAgentMcpBtn" type="button" style="display:none;padding:3px 10px;font-size:12px" data-i18n="agent.btn_install">一键接入 MCP</button>
+                  <button class="btn btn-sm btn-primary" id="copyAgentPromptPrimaryBtn" type="button" style="display:none;padding:3px 10px;font-size:12px" data-i18n="agent.btn_copy_prompt">复制发给 AI</button>
                   <button class="code-copy-btn" id="copyAgentMcpBtn" type="button" data-i18n-title="common.copy" data-i18n-aria="common.copy" title="复制" aria-label="复制"><svg class="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><svg class="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></button>
                 </div>
               </div>

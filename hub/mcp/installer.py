@@ -1,7 +1,8 @@
-"""一键为主流 AI 客户端写入 Handoff 统一 MCP 服务配置（零额外 Skill 依赖）。
+"""Handoff 统一 MCP 接入助手（零额外 Skill 依赖）。
 
-- 打包环境指向伴生控制台程序 ``handoff-mcp.exe``（无参数）；
-- 源码或 PyPI 环境支持默认 ``python -m hub.mcp``，或通过 ``command_override`` + ``args_override`` 定制启动命令。
+- 仅对已实测的 Antigravity 提供一键写入本地配置功能；
+- 其他所有 AI 客户端（Claude Code / Cursor / Codex / VS Code / OpenCode 等）统一生成
+  「项目说明 + 本机 MCP 启动方式 + 功能说明」提示词，直接发给 AI 即可完成配置。
 """
 
 from __future__ import annotations
@@ -14,7 +15,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-SUPPORTED_CLIENTS: tuple[str, ...] = (
+SUPPORTED_CLIENTS: tuple[str, ...] = ("antigravity_json",)
+
+_LEGACY_MIGRATION_CLIENTS: tuple[str, ...] = (
     "claude_code",
     "cursor_json",
     "antigravity_json",
@@ -27,53 +30,24 @@ SUPPORTED_CLIENTS: tuple[str, ...] = (
 )
 
 _PRIMARY_ALIAS: dict[str, str] = {
-    "claude_code": "claude",
-    "cursor_json": "cursor",
     "antigravity_json": "antigravity",
-    "codex_toml": "codex",
-    "opencode_json": "opencode",
-    "gemini_cli_json": "gemini",
-    "vscode_json": "vscode",
-    "trae_json": "trae",
-    "cline_json": "cline",
 }
 
 CLIENT_ALIASES: dict[str, str] = {
-    # Short aliases
-    "claude": "claude_code",
-    "claude-code": "claude_code",
-    "cursor": "cursor_json",
     "antigravity": "antigravity_json",
     "agy": "antigravity_json",
-    "codex": "codex_toml",
-    "opencode": "opencode_json",
-    "gemini": "gemini_cli_json",
-    "gemini-cli": "gemini_cli_json",
-    "vscode": "vscode_json",
-    "trae": "trae_json",
-    "cline": "cline_json",
-    # Canonical keys
-    "claude_code": "claude_code",
-    "cursor_json": "cursor_json",
     "antigravity_json": "antigravity_json",
-    "codex_toml": "codex_toml",
-    "opencode_json": "opencode_json",
-    "gemini_cli_json": "gemini_cli_json",
-    "vscode_json": "vscode_json",
-    "trae_json": "trae_json",
-    "cline_json": "cline_json",
 }
 
 
 def resolve_client_key(name: str) -> str:
-    """将客户端简称或规范键解析为规范客户端键；未知名称抛出 ValueError。"""
+    """将一键安装客户端名称解析为规范键；目前仅 Antigravity 支持一键写入。"""
     key = str(name or "").strip().lower()
     if key in CLIENT_ALIASES:
         return CLIENT_ALIASES[key]
-    supported_aliases = ", ".join(_PRIMARY_ALIAS[c] for c in SUPPORTED_CLIENTS)
-    supported_canonical = ", ".join(SUPPORTED_CLIENTS)
     raise ValueError(
-        f"暂不支持自动写入客户端 '{name}'。支持的客户端：{supported_aliases}（规范键：{supported_canonical}）。"
+        f"仅 Antigravity 支持一键写入配置（不支持自动写入 '{name}'）。"
+        "其他 AI 客户端请运行 'handoff install-mcp --prompt' 复制配置说明发给 AI，让 AI 自动完成接入。"
     )
 
 
@@ -84,7 +58,7 @@ def resolve_mcp_launch_spec(
     frozen: bool | None = None,
     executable: str | None = None,
 ) -> tuple[str, list[str]]:
-    """返回 (command, args) 用于写入各 AI 客户端的 MCP 配置。"""
+    """返回 (command, args) 用于写入或展示 Handoff MCP 启动配置。"""
     if command_override and command_override.strip():
         return command_override.strip(), [str(a) for a in (args_override or [])]
     is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
@@ -106,57 +80,87 @@ def _quote_cmd(cmd: str) -> str:
     return f'"{cmd}"' if (" " in cmd and not (cmd.startswith('"') and cmd.endswith('"'))) else cmd
 
 
+def build_ai_setup_prompt(
+    command_override: str | None = None,
+    *,
+    args_override: list[str] | None = None,
+    tools: list[dict[str, Any]] | None = None,
+) -> str:
+    """生成可直接发给任意 AI 客户端的配置与功能说明提示词。"""
+    cmd, args = resolve_mcp_launch_spec(command_override, args_override=args_override)
+    full_cmd = " ".join([_quote_cmd(cmd), *(_quote_cmd(a) for a in args)])
+    mcp_entry = {"mcpServers": {"handoff": {"command": cmd, "args": args}}}
+    json_config = json.dumps(mcp_entry, indent=2, ensure_ascii=False)
+
+    native_names = [
+        str(t.get("name"))
+        for t in (tools or [])
+        if isinstance(t, dict) and t.get("name")
+    ]
+    tools_line = (
+        ", ".join(native_names)
+        if native_names
+        else (
+            "list_accounts, create_account, update_account, delete_account, open_account, stop_account, "
+            "list_tabs, open_url_in_account, request_login, complete_login, get_totp, "
+            "get_playbooks, save_playbook, list_proxy_profiles, list_workspace_sets"
+        )
+    )
+
+    return (
+        "请帮我把本地的 Handoff MCP 服务接入你当前的客户端（服务名：handoff，传输方式：stdio）。\n"
+        "请按照你当前客户端的 MCP 配置文件路径与格式（JSON / TOML / CLI 命令）写入下方启动参数，完成后告诉我改了哪个文件以及是否需要重启或刷新生效。\n\n"
+        "【一、项目说明】\n"
+        "- 项目名称：Handoff（handoff-browser）\n"
+        "- 核心定位：本地优先的多账号独立浏览器窗口管理与统一 MCP 桥接工具。为每个账号提供独立持久登录的 Edge/Chrome 窗口，不碰日常主浏览器、不解密或导出浏览器 Cookie，CLI / MCP / 桌面端共享同一份本地 vault.db 与 profiles/。\n\n"
+        "【二、本机 MCP 启动信息】\n"
+        f"- Server Name: handoff\n"
+        f"- Transport  : stdio\n"
+        f"- Command    : {cmd}\n"
+        f"- Args       : {json.dumps(args, ensure_ascii=False)}\n"
+        f"- Full Cmd   : {full_cmd}\n\n"
+        "标准 MCP JSON 参考（如你的客户端使用 TOML 或其他字段名，请按你的格式转换）：\n"
+        f"```json\n{json_config}\n```\n\n"
+        "【三、MCP 与功能说明】\n"
+        f"- 原生账号与窗口工具：{tools_line}\n"
+        "- 网页自动化工具（browser_*）：基于 @playwright/mcp 转发，支持 browser_navigate、browser_snapshot、browser_click、browser_type、browser_take_screenshot 等；调用任意 browser_* 时需传入 account 参数指定目标独立窗口。\n"
+        "- 人工登录接力：遇到未登录站点可调用 request_login 打开纯净零 CDP 窗口让用户完成扫码/2FA/Passkey 登录，用户确认后再调用 complete_login 接管。\n"
+        "- 2FA 与操作手册：get_totp 仅返回当次 6 位动态验证码（绝不暴露密码或密钥）；get_playbooks / save_playbook 可读写站点操作手册。\n"
+        "- 独立 CLI 能力：终端可直接运行 handoff ls / login / open / stop / doctor / web 等命令，全部支持 --json 输出。\n"
+        "- 运行前提：所有调试端口仅监听本机 127.0.0.1；browser_* 网页自动化需要本机已安装 Node.js（用于运行 @playwright/mcp）。"
+    )
+
+
 def build_unified_mcp_snippets(
     command_override: str | None = None,
     tools: list[dict[str, Any]] | None = None,
     *,
     args_override: list[str] | None = None,
 ) -> dict[str, Any]:
-    """生成主流 AI 客户端的即拷即用统一 MCP 配置片段与 Skill 安装信息。"""
+    """生成 Antigravity 一键配置片段与面向其他 AI 客户端的自包含配置提示词。"""
     cmd, args = resolve_mcp_launch_spec(command_override, args_override=args_override)
-    full_cmd = " ".join([_quote_cmd(cmd), *(_quote_cmd(a) for a in args)])
-
     mcp_entry = {"mcpServers": {"handoff": {"command": cmd, "args": args}}}
     json_config = json.dumps(mcp_entry, indent=2, ensure_ascii=False)
-    opencode_config = json.dumps(
-        {"$schema": "https://opencode.ai/config.json", "mcp": {"handoff": {"type": "local", "command": [cmd, *args], "enabled": True}}},
-        indent=2,
-        ensure_ascii=False,
-    )
-    vscode_config = json.dumps(
-        {"servers": {"handoff": {"type": "stdio", "command": cmd, "args": args}}},
-        indent=2,
-        ensure_ascii=False,
-    )
-    toml_cmd = cmd.replace("\\", "\\\\").replace('"', '\\"')
-    toml_args = json.dumps(args, ensure_ascii=False)
-    codex_toml = (
-        f"# ~/.codex/config.toml\n[mcp_servers.handoff]\n"
-        f'command = "{toml_cmd}"\nargs = {toml_args}\n\n'
-        f"# 或直接执行:\n# codex mcp add handoff -- {full_cmd}"
-    )
+    ai_prompt = build_ai_setup_prompt(command_override, args_override=args_override, tools=tools)
 
     return {
         "server_name": "handoff",
         "command": cmd,
         "args": args,
         "tools": tools or [],
-        "claude_code": f"claude mcp add handoff -- {full_cmd}",
-        "cursor_json": json_config,
         "antigravity_json": json_config,
-        "codex_toml": codex_toml,
-        "opencode_json": opencode_config,
-        "gemini_cli_json": json_config,
-        "vscode_json": vscode_config,
-        "trae_json": json_config,
-        "cline_json": json_config,
+        "ai_prompt": ai_prompt,
         "generic_json": json_config,
         "auto_install_clients": list(SUPPORTED_CLIENTS),
     }
 
 
 def _mcp_client_config_path(client: str, home_dir: Path | None = None, appdata_dir: Path | None = None) -> tuple[Path, str]:
-    canonical = resolve_client_key(client)
+    canonical = str(client or "").strip().lower()
+    if canonical in CLIENT_ALIASES:
+        canonical = CLIENT_ALIASES[canonical]
+    elif canonical not in _LEGACY_MIGRATION_CLIENTS:
+        canonical = resolve_client_key(client)
     home = (home_dir if home_dir is not None else Path.home()).resolve()
     if appdata_dir is not None:
         appdata = appdata_dir.resolve()
@@ -436,7 +440,7 @@ def cleanup_legacy_v1_artifacts(
     migrated_clients: list[str] = []
     cmd, args = resolve_mcp_launch_spec(command_override, args_override=args_override)
     checked_paths: set[Path] = set()
-    for client in SUPPORTED_CLIENTS:
+    for client in _LEGACY_MIGRATION_CLIENTS:
         try:
             target_path, kind = _mcp_client_config_path(client, home_dir=home_dir, appdata_dir=appdata_dir)
             checked_paths.add(target_path.resolve())

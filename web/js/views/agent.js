@@ -7,28 +7,13 @@ import { store, refreshState } from '../core/state.js';
 import { $, t, esc, codeLabel, toast, withButtonBusy } from '../core/utils.js';
 
 export const UNIFIED_TAB_FILES = {
-  claude_code: '@terminal',
-  cursor_json: 'mcp.json',
   antigravity_json: 'mcp_config.json',
-  codex_toml: 'config.toml',
-  opencode_json: 'opencode.json',
-  gemini_cli_json: 'settings.json',
-  vscode_json: 'mcp.json',
-  trae_json: 'mcp.json',
-  cline_json: 'cline_mcp_settings.json',
-  generic_json: 'JSON',
+  ai_prompt: '@ai_prompt',
 };
 
 export const UNIFIED_TOOL_NAMES = {
-  claude_code: 'Claude Code',
-  cursor_json: 'Cursor',
   antigravity_json: 'Antigravity',
-  codex_toml: 'Codex',
-  opencode_json: 'OpenCode',
-  gemini_cli_json: 'Gemini CLI',
-  vscode_json: 'VS Code',
-  trae_json: 'Trae',
-  cline_json: 'Cline / Roo',
+  ai_prompt: '其他 AI',
 };
 
 export const AGENT_SETUP_KEY = 'handoff_agent_setup_v1';
@@ -57,22 +42,35 @@ export function renderUnifiedMcpCapabilities(tools) {
 }
 
 export function renderUnifiedMcpTab(tab) {
-  store.unifiedMcpTab = tab;
+  const safeTab = Object.prototype.hasOwnProperty.call(UNIFIED_TAB_FILES, tab) ? tab : 'antigravity_json';
+  store.unifiedMcpTab = safeTab;
   document.querySelectorAll('[data-unified-tab]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.unifiedTab === tab);
+    btn.classList.toggle('active', btn.dataset.unifiedTab === safeTab);
   });
+  const step2Title = $('agentStep2Title');
+  if (step2Title) {
+    step2Title.textContent = safeTab === 'ai_prompt' ? t('agent.step2_title_prompt') : t('agent.step2_title');
+  }
   const hintEl = $('agentMcpHint');
   if (hintEl) {
-    const hintKey = `agent.hint_${tab}`;
+    const hintKey = `agent.hint_${safeTab}`;
     const hintText = t(hintKey);
     hintEl.textContent = hintText !== hintKey ? hintText : '';
   }
-  $('agentMcpFilename').textContent = codeLabel(UNIFIED_TAB_FILES[tab] || 'JSON');
-  $('agentMcpPre').textContent = (store.unifiedMcpData && store.unifiedMcpData[tab]) || t('agent.mcp_empty_snippet');
+  const rawLabel = UNIFIED_TAB_FILES[safeTab] || 'JSON';
+  $('agentMcpFilename').textContent = rawLabel === '@ai_prompt' ? t('agent.label_ai_prompt') : codeLabel(rawLabel);
+  const preEl = $('agentMcpPre');
+  preEl.textContent = (store.unifiedMcpData && store.unifiedMcpData[safeTab]) || t('agent.mcp_empty_snippet');
+  preEl.style.whiteSpace = safeTab === 'ai_prompt' ? 'pre-wrap' : '';
+  preEl.style.wordBreak = safeTab === 'ai_prompt' ? 'break-word' : '';
   const installBtn = $('installAgentMcpBtn');
   if (installBtn) {
     const supported = (store.unifiedMcpData && store.unifiedMcpData.auto_install_clients) || [];
-    installBtn.style.display = supported.includes(tab) ? '' : 'none';
+    installBtn.style.display = supported.includes(safeTab) ? '' : 'none';
+  }
+  const promptCopyBtn = $('copyAgentPromptPrimaryBtn');
+  if (promptCopyBtn) {
+    promptCopyBtn.style.display = safeTab === 'ai_prompt' ? '' : 'none';
   }
 }
 
@@ -107,7 +105,8 @@ export function writeAgentSetup(data) {
 }
 
 export function unifiedToolName(tab) {
-  return UNIFIED_TOOL_NAMES[tab] || t('agent.tab_generic');
+  if (tab === 'ai_prompt') return t('agent.tab_other_ai_short');
+  return UNIFIED_TOOL_NAMES[tab] || t('agent.tab_other_ai_short');
 }
 
 export function renderAgentRuntimeBanner() {
@@ -154,7 +153,7 @@ export function renderAgentSetupState() {
   bar.style.display = done ? 'flex' : 'none';
   guide.style.display = done ? 'none' : '';
   if (done) {
-    $('agentDoneText').textContent = t('agent.done_text', { tool: unifiedToolName(setup.tool || 'claude_code') });
+    $('agentDoneText').textContent = t('agent.done_text', { tool: unifiedToolName(setup.tool || 'antigravity_json') });
   }
 }
 
@@ -186,11 +185,11 @@ export async function loadUnifiedMcp() {
     const data = await api('/api/mcp/unified');
     store.unifiedMcpData = data;
     const savedTool = readAgentSetup().tool;
-    if (savedTool && Object.prototype.hasOwnProperty.call(UNIFIED_TAB_FILES, savedTool) && store.unifiedMcpTab === 'claude_code') {
+    if (savedTool && Object.prototype.hasOwnProperty.call(UNIFIED_TAB_FILES, savedTool) && store.unifiedMcpTab === 'antigravity_json') {
       store.unifiedMcpTab = savedTool;
     }
     renderUnifiedMcpCapabilities(data.tools || []);
-    renderUnifiedMcpTab(store.unifiedMcpTab || 'claude_code');
+    renderUnifiedMcpTab(store.unifiedMcpTab || 'antigravity_json');
     $('agentMcpLoading').style.display = 'none';
     $('agentMcpReady').style.display = 'block';
   } catch (e) {

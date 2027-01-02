@@ -395,20 +395,29 @@ class InstallerAndPackagingTests(unittest.TestCase):
             home = Path(tmp) / "home"
             appdata = Path(tmp) / "appdata"
             res = install_mcp_config_for_client(
-                "cursor_json",
+                "antigravity_json",
                 command_override="C:\\App\\handoff-mcp.exe",
                 home_dir=home,
                 appdata_dir=appdata,
             )
             self.assertTrue(res["ok"])
-            cfg = json.loads((home / ".cursor" / "mcp.json").read_text(encoding="utf-8"))
+            cfg = json.loads((home / ".gemini" / "antigravity" / "mcp_config.json").read_text(encoding="utf-8"))
             self.assertEqual(cfg["mcpServers"]["handoff"]["command"], "C:\\App\\handoff-mcp.exe")
             self.assertEqual(cfg["mcpServers"]["handoff"]["args"], [])
-            self.assertFalse((home / ".cursor" / "skills" / "handoff" / "SKILL.md").exists())
+            self.assertFalse((home / ".gemini" / "antigravity" / "skills" / "handoff" / "SKILL.md").exists())
+            with self.assertRaises(ValueError) as ctx_err:
+                install_mcp_config_for_client("cursor_json", home_dir=home, appdata_dir=appdata)
+            self.assertIn("install-mcp --prompt", str(ctx_err.exception))
 
     def test_snippets_and_packaging_clean_of_cli(self) -> None:
         snips = build_unified_mcp_snippets(command_override="handoff-mcp.exe")
-        self.assertNotIn("mcp-server", snips["claude_code"])
+        self.assertEqual(snips["auto_install_clients"], ["antigravity_json"])
+        self.assertIn("handoff-mcp.exe", snips["antigravity_json"])
+        self.assertIn("【一、项目说明】", snips["ai_prompt"])
+        self.assertIn("【二、本机 MCP 启动信息】", snips["ai_prompt"])
+        self.assertIn("【三、MCP 与功能说明】", snips["ai_prompt"])
+        self.assertIn("handoff-mcp.exe", snips["ai_prompt"])
+        self.assertNotIn("mcp-server", snips["ai_prompt"])
         spec_text = Path("installer/Handoff.spec").read_text(encoding="utf-8")
         self.assertIn("handoff-mcp", spec_text)
         self.assertNotIn("handoff-cli", spec_text)

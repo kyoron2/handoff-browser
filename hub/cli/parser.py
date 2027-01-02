@@ -23,7 +23,8 @@ _ROOT_EPILOG = """\
   handoff open work --restart-for-cdp       打开窗口并自动重启挂载 CDP 端口
   handoff guard set work --readonly on      将指定账号切换为 AI 只读模式
   handoff hitl ls --status pending          查看待人工审批的高危 AI 操作请求
-  handoff install-mcp --all-detected        为本机已检测到的 AI 客户端一键配置 MCP
+  handoff install-mcp antigravity           为 Antigravity 一键写入 MCP 配置
+  handoff install-mcp --prompt              输出项目与 MCP 说明（发给其他 AI 自动配置）
   handoff web --port 18420                  启动无桌面依赖的本地 Web 控制台
 
 退出码说明:
@@ -684,12 +685,16 @@ def _add_system_commands(
     p_imcp = subparsers.add_parser(
         "install-mcp",
         parents=[gp],
-        help="检测或一键写入 AI 客户端 MCP 配置",
-        description="检测本机已安装的 AI 客户端并一键写入、自动备份或打印 Handoff 统一 MCP 配置片段。",
+        help="一键配置 Antigravity 或生成发给其他 AI 的配置说明",
+        description=(
+            "仅对已实测的 Antigravity 提供一键写入 MCP 配置；"
+            "其他 AI 客户端可通过 --prompt 输出包含项目说明、启动命令与工具介绍的完整提示词，直接发给 AI 让它自动配好。"
+        ),
     )
-    p_imcp.add_argument("client", nargs="?", default=None, help="目标客户端（如 claude, cursor, antigravity, codex, vscode）")
-    p_imcp.add_argument("--all-detected", action="store_true", help="自动安装到本机检测到的全部客户端")
-    p_imcp.add_argument("--print", dest="print_only", action="store_true", help="仅打印配置片段，不改写本地文件")
+    p_imcp.add_argument("client", nargs="?", default=None, help="一键写入目标（仅支持 antigravity / agy）")
+    p_imcp.add_argument("--prompt", dest="prompt_only", action="store_true", help="输出可直接发给其他 AI 自动配置的项目与 MCP 完整说明")
+    p_imcp.add_argument("--all-detected", action="store_true", help="如检测到本机 Antigravity 则一键写入配置")
+    p_imcp.add_argument("--print", dest="print_only", action="store_true", help="仅打印配置片段与 AI 配置说明，不改写本地文件")
     p_imcp.add_argument("--uvx", action="store_true", help="使用 uvx --from handoff-browser handoff-mcp 启动")
     p_imcp.add_argument("--command", default=None, help="自定义 MCP 可执行命令")
     p_imcp.add_argument("--args", dest="extra_args", action="append", help="自定义启动参数（可重复指定）")

@@ -292,7 +292,7 @@ function rerenderForLanguage() {
 
   if (store.unifiedMcpData) {
     renderUnifiedMcpCapabilities(store.unifiedMcpData.tools || []);
-    renderUnifiedMcpTab(store.unifiedMcpTab || 'claude_code');
+    renderUnifiedMcpTab(store.unifiedMcpTab || 'antigravity_json');
   }
   renderAgentSetupState();
   renderTryPrompt();
@@ -1164,11 +1164,18 @@ function bindEvents() {
     const txt = (store.unifiedMcpData && store.unifiedMcpData[store.unifiedMcpTab]) || '';
     if (txt) copyPlainText(txt, t('toast.copied_unified'), e.currentTarget);
   });
+  const copyPromptPrimaryBtn = $('copyAgentPromptPrimaryBtn');
+  if (copyPromptPrimaryBtn) {
+    copyPromptPrimaryBtn.addEventListener('click', (e) => {
+      const txt = (store.unifiedMcpData && store.unifiedMcpData.ai_prompt) || '';
+      if (txt) copyPlainText(txt, t('toast.copied_unified'), e.currentTarget);
+    });
+  }
   $('copyTryPromptBtn').addEventListener('click', (e) => {
     copyPlainText(getTryPromptText(), t('toast.copied_clip'), e.currentTarget);
   });
   $('agentMarkDoneBtn').addEventListener('click', () => {
-    writeAgentSetup({ done: true, tool: store.unifiedMcpTab || 'claude_code', at: Date.now() });
+    writeAgentSetup({ done: true, tool: store.unifiedMcpTab || 'antigravity_json', at: Date.now() });
     renderAgentSetupState();
     $('view-agent').scrollIntoView({ block: 'start' });
   });
