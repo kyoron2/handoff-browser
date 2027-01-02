@@ -20,7 +20,7 @@ export const CACHED_SETTING_FIELDS = ['flclash_host', 'flclash_port', 'default_b
 // Form fields the 5s poll must not overwrite while they hold unsaved edits.
 export const DIRTY_TRACKED_FIELDS = [
   'setHost', 'setPort', 'setClipSec',
-  'setRouterFallback', 'setRouterPatterns', 'setDataDirInput',
+  'setRouterFallback', 'setRouterPatterns', 'setDataDirInput', 'syncFolderInput',
 ];
 
 export const store = {
@@ -184,6 +184,13 @@ export function applyStateToUI(nextState) {
   }
 
   const s = store.state.settings || {};
+  const dataDirStr = typeof store.state.data_dir === 'string'
+    ? store.state.data_dir
+    : (store.state.data_dir && store.state.data_dir.current) || '';
+  const dataDirCustom = typeof store.state.data_dir_custom === 'boolean'
+    ? store.state.data_dir_custom
+    : Boolean(store.state.data_dir && store.state.data_dir.is_custom);
+
   const fieldMap = {
     setHost: s.flclash_host,
     setPort: s.flclash_port,
@@ -193,18 +200,46 @@ export function applyStateToUI(nextState) {
     setRouterFallback: s.router_fallback_browser || 'edge',
     setRouterPatterns: s.router_patterns ?? '',
     syncFolderInput: s.sync_folder ?? '',
-    setDataDirInput: store.state.data_dir ?? '',
+    setDataDirInput: dataDirStr,
   };
   for (const [id, val] of Object.entries(fieldMap)) {
     const el = $(id);
     if (el && document.activeElement !== el && !store.dirtyFields.has(id)) el.value = val ?? '';
   }
 
+  const syncPill = $('syncStatusPill');
+  if (syncPill) {
+    const configured = Boolean(store.state.sync_configured || (store.state.sync && store.state.sync.configured));
+    syncPill.textContent = configured ? t('settings.cloud_configured') : t('settings.cloud_unconfigured');
+    syncPill.className = configured ? 'pill-tag running' : 'pill-tag';
+  }
+  const syncPassInput = $('syncPassInput');
+  if (syncPassInput) {
+    const hasPass = Boolean(store.state.sync_has_passphrase || (store.state.sync && store.state.sync.has_passphrase));
+    syncPassInput.placeholder = hasPass ? t('settings.cloud_pass_saved_ph') : t('settings.backup_pass_ph');
+  }
+  const syncLastEl = $('syncLastAtText');
+  if (syncLastEl) {
+    const lastTs = Number(store.state.sync_last_at || (store.state.sync && store.state.sync.last_at) || 0);
+    if (lastTs > 0) {
+      const d = new Date(lastTs > 1e12 ? lastTs : lastTs * 1000);
+      syncLastEl.textContent = t('settings.cloud_last_at', { time: d.toLocaleString() });
+    } else {
+      syncLastEl.textContent = t('settings.cloud_last_never');
+    }
+  }
+
+  const pendingCount = Number(store.state.hitl_pending_count || 0);
+  const pendingBadge = $('cockpitPendingBadge');
+  if (pendingBadge) {
+    pendingBadge.textContent = String(pendingCount);
+    pendingBadge.style.display = pendingCount > 0 ? 'inline-flex' : 'none';
+  }
+
   const dataDirPill = $('dataDirModePill');
   if (dataDirPill) {
-    const isCustom = Boolean(store.state.data_dir_custom);
-    dataDirPill.textContent = isCustom ? t('settings.data_dir_custom_pill') : t('settings.data_dir_default_pill');
-    dataDirPill.className = isCustom ? 'pill-tag on' : 'pill-tag';
+    dataDirPill.textContent = dataDirCustom ? t('settings.data_dir_custom_pill') : t('settings.data_dir_default_pill');
+    dataDirPill.className = dataDirCustom ? 'pill-tag on' : 'pill-tag';
   }
   const verPill = $('appVersionPill');
   if (verPill && store.state.version) {

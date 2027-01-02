@@ -93,21 +93,46 @@ def check_for_updates(proxy_url: str = "", timeout: float = 8.0) -> dict[str, An
             resp.raise_for_status()
             data = resp.json()
     except httpx.HTTPError as exc:
-        return {"ok": False, "current_version": __version__, "has_update": False, "error": f"检查更新失败：{exc}"}
+        err_msg = f"检查更新失败：{exc}"
+        return {
+            "ok": False,
+            "current_version": __version__,
+            "has_update": False,
+            "error": err_msg,
+            "message": err_msg,
+            "asset_url": "",
+            "asset_name": "",
+            "asset_size": 0,
+            "install_kind": "installer" if is_installer_install() else "portable",
+        }
 
     tag = str(data.get("tag_name") or "").strip()
     latest = tag.lstrip("vV")
     prefer_inst = is_installer_install()
     asset = select_windows_asset(data.get("assets") or [], prefer_installer=prefer_inst)
+    has_upd = is_newer_version(latest, __version__)
+    install_kind = "installer" if prefer_inst else "portable"
+    asset_url = str((asset or {}).get("browser_download_url") or "")
+    asset_name = str((asset or {}).get("name") or "")
+    asset_size = int((asset or {}).get("size") or 0)
     return {
         "ok": True,
         "current_version": __version__,
         "latest_version": latest,
-        "has_update": is_newer_version(latest, __version__),
+        "has_update": has_upd,
         "release_url": str(data.get("html_url") or ""),
         "notes": str(data.get("body") or "")[:2000],
         "asset": asset,
-        "install_mode": "installer" if prefer_inst else "portable",
+        "asset_url": asset_url,
+        "asset_name": asset_name,
+        "asset_size": asset_size,
+        "install_mode": install_kind,
+        "install_kind": install_kind,
+        "message": (
+            f"发现新版本 v{latest}（当前 v{__version__}）"
+            if has_upd
+            else f"当前已是最新版本（v{__version__}）"
+        ),
     }
 
 
@@ -127,6 +152,12 @@ class UpdateManager:
             self._status.update(kwargs)
 
     def start_apply(self, asset: dict[str, Any], *, proxy_url: str = "") -> dict[str, Any]:
+        dl_url_preview = str(
+            (asset or {}).get("browser_download_url") or (asset or {}).get("asset_url") or ""
+        ).strip()
+        validate_update_asset_url(dl_url_preview)
+        asset_name = str((asset or {}).get("name") or (asset or {}).get("asset_name") or "handoff-update.zip").strip()
+
         with self._lock:
             if self._status.get("state") in ("downloading", "extracting", "ready"):
                 return dict(self._status)
@@ -134,8 +165,8 @@ class UpdateManager:
 
         def _worker() -> None:
             try:
-                dl_url = validate_update_asset_url(str(asset.get("browser_download_url") or ""))
-                name = Path(str(asset.get("name") or "handoff-update.zip")).name
+                dl_url = validate_update_asset_url(dl_url_preview)
+                name = Path(asset_name or "handoff-update.zip").name
                 tmp_dir = Path(tempfile.mkdtemp(prefix="handoff_update_"))
                 dest_file = tmp_dir / name
                 kwargs: dict[str, Any] = {"timeout": 120.0, "follow_redirects": True}
@@ -156,7 +187,7 @@ class UpdateManager:
                 if os.name == "nt" and dest_file.suffix.lower() == ".exe":
                     subprocess.Popen([str(dest_file)], close_fds=True)
             except Exception as exc:
-                self._set_status(state="error", progress=0, error=str(exc), message="更新失败")
+                self._set_status(state="error", progress=0, error=str(exc), message=f"更新失败：{exc}")
 
         threading.Thread(target=_worker, daemon=True).start()
         return self.get_status()

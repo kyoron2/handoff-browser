@@ -522,8 +522,8 @@ export function renderAccounts() {
       } else if (h.status === 'needs_login') {
         const tip = h.matched_url ? `命中登录页：${h.matched_url}（点击唤起独立窗口重新登录）` : (h.reason || '点击唤起独立窗口重新登录');
         badges.push(`<button type="button" class="health-badge is-warn is-clickable" data-action="launch" data-id="${esc(a.id)}" data-mode="normal" title="${esc(tip)}">需重新登录</button>`);
-      } else if (h.status === 'not_running') {
-        badges.push(`<span class="health-badge is-muted" title="${esc(h.reason || '独立窗口未运行')}">未运行</span>`);
+      } else if (h.status === 'not_running' || h.status === 'stopped') {
+        badges.push(`<span class="health-badge is-muted" title="${esc(h.reason || '独立窗口未运行或未开启 CDP')}">未运行</span>`);
       }
     }
     if (!badges.length) return '';
@@ -713,7 +713,7 @@ export function renderAccounts() {
           <div class="card-actions card-actions-v2">
             ${a.running ? `
               <div class="running-cta-group">
-                <span class="running-status-pill"><span class="running-pulse-dot"></span>运行中</span>
+                <span class="running-status-pill" title="${a.cdp_port ? `已挂载 CDP :${a.cdp_port}` : '手动无 CDP 模式运行（需 AI 接入时可一键重启切换）'}"><span class="running-pulse-dot"></span>${a.cdp_port ? 'AI 调试中' : '运行中'}</span>
                 <div class="running-cta-btns">
                   <button class="btn btn-sm btn-card-focus-ghost" type="button" data-action="launch" data-id="${esc(a.id)}" data-mode="normal">聚焦</button>
                   <button class="btn btn-sm btn-card-stop-ghost" type="button" data-action="stop" data-id="${esc(a.id)}" title="${esc(t('card.stop_title'))}">关闭</button>
@@ -813,6 +813,14 @@ export function renderAccounts() {
       </div>`;
   };
 
+  const globalPauseBanner = store.state.global_ai_paused
+    ? `<div class="cdp-banner warn" id="globalAiPausedBanner" style="margin-bottom:14px;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div style="font-size:13px;line-height:1.5">
+          <strong>全局 AI 急停已开启</strong>：已暂停所有 AI / MCP 操控（不影响手动浏览），各账号独立护栏设置保持不变。
+        </div>
+        <button class="btn btn-sm btn-primary" type="button" data-action="resume-global-ai">一键恢复 AI 访问</button>
+      </div>`
+    : '';
   const dpapiBanner = store.state.dpapi_mismatch
     ? `<div class="cdp-banner error" style="margin-bottom:14px;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
         <div style="font-size:13px;line-height:1.5">
@@ -837,7 +845,7 @@ export function renderAccounts() {
         </div>
       </div>`
     : '';
-  const html = `${dpapiBanner}${bodyHtml}${batchBarHtml}`;
+  const html = `${globalPauseBanner}${dpapiBanner}${bodyHtml}${batchBarHtml}`;
   if (html !== store.lastAccountsHtml) {
     wrap.innerHTML = html;
     store.lastAccountsHtml = html;
@@ -898,8 +906,9 @@ export function tickTotpBars() {
 
 export async function togglePinAccount(id) {
   try {
-    const updated = await api(`/api/accounts/${id}/pin`, { method: 'POST', body: JSON.stringify({}) });
-    toast(updated.pinned ? t('toast.pinned', { label: updated.label }) : t('toast.unpinned', { label: updated.label }), 'success');
+    const res = await api(`/api/accounts/${id}/pin`, { method: 'POST', body: JSON.stringify({}) });
+    const updated = (res && res.account) || res || {};
+    toast(updated.pinned ? t('toast.pinned', { label: updated.label || id }) : t('toast.unpinned', { label: updated.label || id }), 'success');
     refreshState();
   } catch (e) {
     toast(t('toast.pin_fail', { msg: e.message }), 'error');
@@ -1097,9 +1106,15 @@ export async function runBundleAction(action, tag, btn = null) {
         body: JSON.stringify({ tag }),
       });
       if (isLaunch) {
-        const launched = (res.launched || []).length;
-        const reused = (res.reused || []).length;
-        const failed = (res.failed || []).length;
+        const launched = Array.isArray(res.launched_ids)
+          ? res.launched_ids.length
+          : (Array.isArray(res.launched) ? res.launched.length : Number(res.launched || 0));
+        const reused = Array.isArray(res.reused_ids)
+          ? res.reused_ids.length
+          : (Array.isArray(res.reused) ? res.reused.length : 0);
+        const failed = Array.isArray(res.failed_ids)
+          ? res.failed_ids.length
+          : (Array.isArray(res.failed) ? res.failed.length : 0);
         const parts = [];
         if (launched > 0) parts.push(`新启动 ${launched} 个`);
         if (reused > 0) parts.push(`已复用 ${reused} 个`);
@@ -1109,8 +1124,12 @@ export async function runBundleAction(action, tag, btn = null) {
           failed > 0 ? 'info' : 'success'
         );
       } else {
-        const stopped = (res.stopped || []).length;
-        const already = (res.already_stopped || []).length;
+        const stopped = Array.isArray(res.stopped_ids)
+          ? res.stopped_ids.length
+          : (Array.isArray(res.stopped) ? res.stopped.length : Number(res.stopped || 0));
+        const already = Array.isArray(res.already_stopped_ids)
+          ? res.already_stopped_ids.length
+          : (Array.isArray(res.already_stopped) ? res.already_stopped.length : 0);
         toast(
           stopped > 0
             ? `已关闭分组「${tag}」的 ${stopped} 个独立窗口`
@@ -1204,8 +1223,8 @@ export async function checkAccountHealth(id, btn = null) {
         toast(`独立窗口登录态正常（已检查 ${res.tabs_checked || 0} 个标签页）`, 'success');
       } else if (res.status === 'needs_login') {
         toast('检测到独立窗口停留在登录页，可点击「需重新登录」直接唤起窗口', 'info');
-      } else if (res.status === 'not_running') {
-        toast('该独立窗口当前未运行，请先打开窗口后再检测', 'info');
+      } else if (res.status === 'not_running' || res.status === 'stopped') {
+        toast('该独立窗口当前未运行或未开启 CDP，请先打开窗口后再检测', 'info');
       } else {
         toast(res.reason || '当前独立窗口暂无法检测登录态', 'info');
       }
@@ -1341,9 +1360,15 @@ export async function launchRecentAccounts(btn = null) {
         method: 'POST',
         body: JSON.stringify({ days: 2 }),
       });
-      const launched = Array.isArray(res.launched) ? res.launched.length : Number(res.launched || 0);
-      const already = Array.isArray(res.already_running) ? res.already_running.length : Number(res.already_running || 0);
-      const failed = Array.isArray(res.failed) ? res.failed.length : Number(res.failed || 0);
+      const launched = Array.isArray(res.launched_ids)
+        ? res.launched_ids.length
+        : (Array.isArray(res.launched) ? res.launched.length : Number(res.launched || 0));
+      const already = Array.isArray(res.already_running_ids)
+        ? res.already_running_ids.length
+        : (Array.isArray(res.already_running) ? res.already_running.length : Number(res.already_running || 0));
+      const failed = Array.isArray(res.failed_ids)
+        ? res.failed_ids.length
+        : (Array.isArray(res.failed) ? res.failed.length : Number(res.failed || 0));
       if (launched === 0 && already === 0) {
         toast('近 2 天暂无可恢复的常用独立窗口', 'info');
       } else {
@@ -1478,9 +1503,15 @@ export async function launchWorkspaceSet(id, btn = null) {
         method: 'POST',
         body: JSON.stringify({}),
       });
-      const launched = Array.isArray(res.launched) ? res.launched.length : Number(res.launched || 0);
-      const already = Array.isArray(res.already_running) ? res.already_running.length : Number(res.already_running || 0);
-      const failed = Array.isArray(res.failed) ? res.failed.length : Number(res.failed || 0);
+      const launched = Array.isArray(res.launched_ids)
+        ? res.launched_ids.length
+        : (Array.isArray(res.launched) ? res.launched.length : Number(res.launched || 0));
+      const already = Array.isArray(res.already_running_ids)
+        ? res.already_running_ids.length
+        : (Array.isArray(res.already_running) ? res.already_running.length : Number(res.already_running || 0));
+      const failed = Array.isArray(res.failed_ids)
+        ? res.failed_ids.length
+        : (Array.isArray(res.failed) ? res.failed.length : Number(res.failed || 0));
       const parts = [];
       if (launched > 0) parts.push(`新启动 ${launched} 个`);
       if (already > 0) parts.push(`${already} 个已在运行`);

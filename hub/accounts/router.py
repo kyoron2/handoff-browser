@@ -9,16 +9,20 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
 from hub.accounts.schemas import (
+    AccountCopySchema,
     AccountCreateSchema,
     AccountUpdateSchema,
     BatchUpdateSchema,
     ProxyProfileSchema,
+    ShortcutCreateSchema,
     TagDeleteSchema,
     TagRenameSchema,
     WorkspaceSetSchema,
 )
 from hub.core.app_factory import get_ctx
+from hub.core.crypto import copy_secret_to_clipboard, generate_totp
 from hub.core.errors import NotFoundError, ValidationError
+from hub.system.win_os import create_account_desktop_shortcut
 
 router = APIRouter(prefix="/api", tags=["accounts"])
 
@@ -30,8 +34,15 @@ async def get_recent_accounts(request: Request, days: int = 2) -> dict[str, Any]
 
 
 @router.get("/accounts/export-inventory")
-async def export_inventory(request: Request) -> Response:
+async def export_inventory(request: Request, format: str = "json") -> Response:
     ctx = get_ctx(request)
+    if (format or "").strip().lower() in ("md", "markdown"):
+        md_bytes = ctx.accounts.export_inventory_markdown().encode("utf-8")
+        return Response(
+            content=md_bytes,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="handoff-inventory.md"'},
+        )
     data = json.dumps(ctx.accounts.export_inventory(), ensure_ascii=False, indent=2).encode("utf-8")
     return Response(
         content=data,
@@ -52,7 +63,8 @@ async def import_inventory(request: Request) -> dict[str, Any]:
 @router.post("/accounts/batch")
 async def batch_update_accounts(payload: BatchUpdateSchema, request: Request) -> dict[str, Any]:
     ctx = get_ctx(request)
-    res = ctx.accounts.batch_update_accounts(payload.account_ids, payload.action, payload.value)
+    effective_value = payload.value if payload.value is not None else payload.tags
+    res = ctx.accounts.batch_update_accounts(payload.account_ids, payload.action, effective_value)
     ctx.notify_accounts_changed()
     return res
 
@@ -77,6 +89,44 @@ async def get_account_secrets(account_id: str, request: Request) -> dict[str, An
     return {"ok": True, **ctx.accounts.get_account_secrets(account_id)}
 
 
+@router.post("/accounts/{account_id}/copy")
+async def copy_account_secret(account_id: str, payload: AccountCopySchema, request: Request) -> dict[str, Any]:
+    ctx = get_ctx(request)
+    acc = ctx.accounts.get_account(account_id)
+    if acc is None:
+        raise NotFoundError("账号不存在")
+    field = (payload.field or "").strip().lower()
+    secrets = ctx.accounts.get_account_secrets(account_id)
+    if field == "totp":
+        totp_secret = secrets.get("totp_secret", "")
+        if not totp_secret:
+            raise ValidationError("该账号尚未配置 2FA 密钥")
+        value = str(generate_totp(totp_secret)["code"])
+    elif field in ("password", "backup_codes", "extra_keys"):
+        value = secrets.get(field, "")
+        if not value:
+            raise ValidationError("该账号尚未保存对应凭据")
+    else:
+        raise ValidationError(f"不支持复制字段：{field}")
+    clear_sec = max(0, int(ctx.system.get_settings().get("clipboard_clear_sec", "30") or "30"))
+    copy_secret_to_clipboard(value, clear_after_seconds=clear_sec)
+    return {"ok": True, "field": field, "clear_after_sec": clear_sec}
+
+
+@router.post("/accounts/{account_id}/shortcut")
+async def create_account_shortcut(account_id: str, payload: ShortcutCreateSchema, request: Request) -> dict[str, Any]:
+    ctx = get_ctx(request)
+    acc = ctx.accounts.get_account(account_id)
+    if acc is None:
+        raise NotFoundError("账号不存在")
+    return create_account_desktop_shortcut(
+        account_id=acc["id"],
+        label=acc["label"],
+        app_mode=bool(payload.app_mode),
+        data_dir=ctx.db.data_dir,
+    )
+
+
 @router.put("/accounts/{account_id}")
 @router.patch("/accounts/{account_id}")
 async def update_account(account_id: str, payload: AccountUpdateSchema, request: Request) -> dict[str, Any]:
@@ -88,16 +138,22 @@ async def update_account(account_id: str, payload: AccountUpdateSchema, request:
 
 
 @router.delete("/accounts/{account_id}")
-async def delete_account(account_id: str, request: Request, delete_profile: bool = False) -> dict[str, Any]:
+async def delete_account(
+    account_id: str,
+    request: Request,
+    delete_profile: bool = False,
+    wipe: bool = False,
+) -> dict[str, Any]:
     ctx = get_ctx(request)
     ctx.browser.stop(account_id)
     deleted = ctx.accounts.delete_account(account_id)
     if not deleted:
         raise NotFoundError("账号不存在")
-    if delete_profile:
+    should_wipe = bool(delete_profile or wipe)
+    if should_wipe:
         ctx.browser.delete_profile_dir(account_id)
     ctx.notify_accounts_changed()
-    return {"ok": True, "deleted": True}
+    return {"ok": True, "deleted": True, "profile_deleted": should_wipe}
 
 
 @router.post("/accounts/{account_id}/duplicate")

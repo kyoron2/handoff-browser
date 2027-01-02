@@ -187,6 +187,16 @@ def _mcp_client_config_path(client: str, home_dir: Path | None = None, appdata_d
     return mapping[canonical]
 
 
+def _load_toml_module() -> Any:
+    """兼容 Python 3.10（tomli）与 Python 3.11+（stdlib tomllib）。"""
+    try:
+        import tomllib
+        return tomllib
+    except ModuleNotFoundError:
+        import tomli  # type: ignore[import-not-found]
+        return tomli
+
+
 def _read_handoff_mcp_entry(target_path: Path, kind: str) -> dict[str, Any] | None:
     """读取客户端配置文件中的 handoff MCP 服务条目；缺失或解析失败返回 None。"""
     if not target_path.is_file():
@@ -198,10 +208,10 @@ def _read_handoff_mcp_entry(target_path: Path, kind: str) -> dict[str, Any] | No
     if not raw.strip():
         return None
     if kind == "codex_toml":
-        import tomllib
+        toml_mod = _load_toml_module()
 
         try:
-            parsed = tomllib.loads(raw)
+            parsed = toml_mod.loads(raw)
         except Exception:
             return None
         srv = (parsed.get("mcp_servers") or {}).get("handoff")
@@ -257,13 +267,13 @@ def _write_mcp_config_at_path(
     """非破坏性合并写入单个 MCP 配置文件，返回备份路径（如有）。"""
     backup_path = ""
     if kind == "codex_toml":
-        import tomllib
+        toml_mod = _load_toml_module()
 
         raw = ""
         if target_path.is_file():
             raw = target_path.read_text(encoding="utf-8-sig")
             if raw.strip():
-                tomllib.loads(raw)
+                toml_mod.loads(raw)
             bak = target_path.with_name(f"{target_path.name}.handoff.bak")
             shutil.copy2(target_path, bak)
             backup_path = str(bak)
@@ -272,7 +282,7 @@ def _write_mcp_config_at_path(
         block = f'[mcp_servers.handoff]\ncommand = "{toml_cmd}"\nargs = {toml_args}\n'
         sec_re = re.compile(r"(?ms)^\[mcp_servers\.handoff\]\s*\r?\n.*?(?=^\[|\Z)")
         new_raw = sec_re.sub(lambda _m: block + "\n", raw, count=1) if sec_re.search(raw) else ((raw.rstrip() + "\n\n" + block) if raw.strip() else block)
-        tomllib.loads(new_raw)
+        toml_mod.loads(new_raw)
         target_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = target_path.with_suffix(target_path.suffix + ".tmp")
         tmp.write_text(new_raw, encoding="utf-8")

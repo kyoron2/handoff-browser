@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 import uuid
 from typing import Any
@@ -29,6 +30,33 @@ from hub.core.errors import HubError
 from hub.mcp.cdp_screenshot import capture_cdp_screenshot
 from hub.mcp.core_tools import CORE_TOOLS_SPEC, dispatch_core_tool
 from hub.mcp.playwright_pool import PlaywrightMCPPool
+
+
+_PW_PAGE_URL_RE = re.compile(r"-\s*Page\s+URL:\s*(\S+)", re.IGNORECASE)
+_PW_PAGE_TITLE_RE = re.compile(r"-\s*Page\s+Title:\s*(.+)", re.IGNORECASE)
+_PW_CURRENT_TAB_RE = re.compile(r"-\s*\d+:\s*\(current\)\s*\[([^\]]*)\]\(([^)\s]+)\)", re.IGNORECASE)
+
+
+def _extract_active_tab_hint(content: list[dict[str, Any]] | Any) -> dict[str, str]:
+    """从 @playwright/mcp 返回文本中解析当前活跃标签页 URL 与标题，用于多 Tab 截图对齐。"""
+    if not isinstance(content, list):
+        return {}
+    hint: dict[str, str] = {}
+    for item in content:
+        text = str(item.get("text") or "") if isinstance(item, dict) else ""
+        if not text:
+            continue
+        m_tab = _PW_CURRENT_TAB_RE.search(text)
+        if m_tab:
+            hint["title"] = m_tab.group(1).strip()
+            hint["url"] = m_tab.group(2).strip()
+        m_url = _PW_PAGE_URL_RE.search(text)
+        if m_url:
+            hint["url"] = m_url.group(1).strip()
+        m_title = _PW_PAGE_TITLE_RE.search(text)
+        if m_title:
+            hint["title"] = m_title.group(1).strip()
+    return hint
 
 
 def _json_result(payload: Any, *, is_error: bool = False) -> types.CallToolResult:
@@ -53,6 +81,7 @@ class HandoffMCPService:
         self._auto_reload_config = auto_reload_config
         self._cdp_cache: dict[str, tuple[str, float]] = {}
         self._cdp_cache_ttl = 10.0
+        self._active_tab_hints: dict[str, dict[str, str]] = {}
         cfg_file = user_config_path()
         try:
             self._cfg_mtime = cfg_file.stat().st_mtime if cfg_file.is_file() else 0.0
@@ -93,13 +122,17 @@ class HandoffMCPService:
             cached = self._cdp_cache.get(account_id)
             if cached and (now - cached[1]) <= self._cdp_cache_ttl and self.pool.has_live_worker(account_id, cached[0]):
                 return cached[0]
-        launch_res = await asyncio.to_thread(
-            self.ctx.browser.launch, account_id, mode="normal", enable_cdp=True
-        )
-        cdp_http = str(launch_res.get("cdp_http") or "")
-        if not cdp_http:
+        try:
+            launch_res = await asyncio.to_thread(
+                self.ctx.browser.launch, account_id, mode="normal", enable_cdp=True
+            )
+        except Exception:
             self._cdp_cache.pop(account_id, None)
-            raise RuntimeError("未能获取该窗口的 CDP 调试地址")
+            raise
+        cdp_http = str(launch_res.get("cdp_http") or "")
+        if not cdp_http or launch_res.get("cdp_ready") is False:
+            self._cdp_cache.pop(account_id, None)
+            raise RuntimeError("未能获取该窗口就绪的 CDP 调试地址（若窗口以手动模式运行，请先关闭或调用 open_account(..., restart_for_cdp=True) 切换）")
         self._cdp_cache[account_id] = (cdp_http, time.monotonic())
         return cdp_http
 
@@ -116,16 +149,25 @@ class HandoffMCPService:
         used_cache = acc["id"] in self._cdp_cache
         cdp_http = await self._resolve_cdp_http(acc["id"])
 
-        # 常规视口/整页截图优先直连本地 CDP Page.captureScreenshot，绕过 Playwright scale='css' 引起的高分屏闪缩。
+        # 常规视口/整页截图优先直连本地 CDP Page.captureScreenshot，绕过 Playwright scale='css' 引起的高分屏闪缩，
+        # 同时传入最近活跃标签页 URL/标题提示以在多 Tab 场景下精准对齐目标页。
         if name == "browser_take_screenshot" and not (args.get("element") or args.get("ref")):
+            hint = self._active_tab_hints.get(acc["id"]) or {}
             try:
                 shot = await capture_cdp_screenshot(
                     cdp_http,
                     image_type=str(args.get("type") or "png"),
                     full_page=bool(args.get("fullPage")),
                     filename=str(args.get("filename") or "") or None,
+                    preferred_url=hint.get("url") or None,
+                    preferred_title=hint.get("title") or None,
                 )
                 self._cdp_cache[acc["id"]] = (cdp_http, time.monotonic())
+                if shot.get("page_url"):
+                    self._active_tab_hints[acc["id"]] = {
+                        "url": str(shot["page_url"]),
+                        "title": str(shot.get("page_title") or hint.get("title") or ""),
+                    }
                 target_desc = "full page" if shot["full_page"] else "viewport"
                 msg = f"Captured {target_desc} screenshot natively via CDP (zero DPI flicker)."
                 if shot["saved_path"]:
@@ -163,6 +205,14 @@ class HandoffMCPService:
             res = await self.pool.call(acc["id"], cdp_http, name, args)
             self._cdp_cache[acc["id"]] = (cdp_http, time.monotonic())
         content = res.get("content") or [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}]
+        parsed_hint = _extract_active_tab_hint(content)
+        if name == "browser_close":
+            self._active_tab_hints.pop(acc["id"], None)
+        elif parsed_hint:
+            prev = self._active_tab_hints.get(acc["id"]) or {}
+            self._active_tab_hints[acc["id"]] = {**prev, **parsed_hint}
+        elif name == "browser_navigate" and args.get("url"):
+            self._active_tab_hints[acc["id"]] = {"url": str(args["url"]).strip()}
         self.ctx.ai_guard.append_audit(
             account_id=acc["id"],
             account_label=acc["label"],
@@ -178,7 +228,7 @@ class HandoffMCPService:
         )
 
     async def execute_tool(self, name: str, args: dict[str, Any]) -> types.CallToolResult:
-        """所有原生工具与 browser_* 工具的唯一执行入口，强制经过护栏/租约/审计。"""
+        """所有原生工具与 browser_* 工具的唯一执行入口，强制经过护栏/HITL审批/租约/审计。"""
         self._sync_data_dir_if_changed()
         t0 = time.perf_counter()
         acc: dict[str, Any] | None = None
@@ -190,6 +240,14 @@ class HandoffMCPService:
 
             # 统一护栏前置校验（全局急停 + 单账号暂停/只读 + 域名白名单）。
             self.ctx.ai_guard.check_tool_allowed(acc, name, args)
+
+            # 高危动作实时人工审批（HITL Action Gate）：命中规则时挂起等待人工放行/拒绝/切只读。
+            active_hint_url = (self._active_tab_hints.get(acc["id"], {}).get("url") if acc else "") or ""
+            eff_url = str(args.get("url") or active_hint_url or (acc.get("app_url", "") if acc else ""))
+            matched_rule = self.ctx.ai_guard.match_hitl_rule(acc, name, args, current_url=eff_url)
+            if matched_rule is not None:
+                approval = self.ctx.ai_guard.create_hitl_approval(acc, matched_rule, name, args, current_url=eff_url)
+                await self.ctx.ai_guard.await_hitl_approval_async(approval["id"])
 
             if acc is not None and name not in ("list_accounts", "list_tabs", "get_playbooks"):
                 self.ctx.ai_guard.acquire_lease(
@@ -206,8 +264,11 @@ class HandoffMCPService:
 
             if acc is not None and name in ("request_login", "complete_login", "stop_account"):
                 self._cdp_cache.pop(acc["id"], None)
+                self._active_tab_hints.pop(acc["id"], None)
 
             payload = await asyncio.to_thread(dispatch_core_tool, self.ctx, self.pool, name, args, acc)
+            if acc is not None and name in ("open_url_in_account", "open_account") and args.get("url"):
+                self._active_tab_hints[acc["id"]] = {"url": str(args["url"]).strip()}
             detail_raw = (
                 args.get("url")
                 or args.get("name")

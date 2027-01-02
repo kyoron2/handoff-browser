@@ -141,7 +141,9 @@ export async function testDrawerProxy(btn) {
         method: 'POST',
         body: JSON.stringify({
           proxy_url: proxyUrl,
+          proxy_profile_id: ($('accProxyProfileId')?.value || '').trim(),
           account_id: store.drawerAccountId || '',
+          check_exit_ip: true,
         }),
       });
       if (seq !== store.drawerProxyTestSeq) return;
@@ -256,7 +258,8 @@ export async function populateDrawerProxyProfiles(selectedId = '') {
   }
   const opts = ['<option value="">不绑定预设（按上方模式）</option>'];
   for (const p of profiles) {
-    const label = p.proxy_url_masked ? `${p.name} (${p.proxy_url_masked})` : p.name;
+    const shown = p.proxy_url_masked || p.proxy_url || '';
+    const label = shown ? `${p.name} (${shown})` : p.name;
     opts.push(`<option value="${esc(p.id)}"${p.id === selectedId ? ' selected' : ''}>${esc(label)}</option>`);
   }
   sel.innerHTML = opts.join('');

@@ -46,16 +46,19 @@ export function applyCdpReadyView(res) {
   renderCdpSnippetTab(store.cdpActiveTab || 'claude_code');
 }
 
-export async function openCdpModal(accId) {
+export async function openCdpModal(accId, opts = {}) {
+  const restartForCdp = Boolean(opts && opts.restartForCdp);
   const acc = (store.state.accounts || []).find((a) => a.id === accId);
   store.cdpAccountId = accId;
   store.cdpData = null;
 
   $('cdpModalTitle').textContent = t('cdp.title_with_label', { label: acc ? acc.label : accId });
   $('cdpErrorBox').style.display = 'none';
+  const restartBtn = $('cdpRestartForCdpBtn');
+  if (restartBtn) restartBtn.style.display = 'none';
 
   const activePort = acc && acc.cdp_port ? Number(acc.cdp_port) : 0;
-  const cacheKey = activePort ? `${accId}:${activePort}` : '';
+  const cacheKey = activePort && !restartForCdp ? `${accId}:${activePort}` : '';
   const cached = cacheKey ? store.cdpModalCache[cacheKey] : null;
 
   if (cached) {
@@ -63,9 +66,11 @@ export async function openCdpModal(accId) {
   } else {
     const loadingTitle = $('cdpLoadingTitle');
     if (loadingTitle) {
-      loadingTitle.textContent = activePort
-        ? t('cdp.loading_reading', { port: activePort })
-        : t('cdp.loading_starting');
+      loadingTitle.textContent = restartForCdp
+        ? '正在优雅关闭旧窗口并重新开启本机 CDP 调试端口...'
+        : activePort
+          ? t('cdp.loading_reading', { port: activePort })
+          : t('cdp.loading_starting');
     }
     $('cdpLoadingBox').style.display = 'flex';
     $('cdpReadyBox').style.display = 'none';
@@ -73,7 +78,10 @@ export async function openCdpModal(accId) {
   $('cdpModal').classList.add('open');
 
   try {
-    const res = await api(`/api/accounts/${accId}/cdp`, { method: 'POST', body: JSON.stringify({}) });
+    const res = await api(`/api/accounts/${accId}/cdp`, {
+      method: 'POST',
+      body: JSON.stringify({ restart_for_cdp: restartForCdp }),
+    });
     if (store.cdpAccountId !== accId) return;
     if (res.cdp_port) {
       store.cdpModalCache[`${accId}:${res.cdp_port}`] = res;
@@ -89,6 +97,14 @@ export async function openCdpModal(accId) {
     $('cdpReadyBox').style.display = 'none';
     $('cdpErrorBox').style.display = 'block';
     $('cdpErrorText').textContent = t('cdp.fail', { msg: e.message });
+    if (restartBtn) {
+      const canRestart = Boolean(
+        (e.data && e.data.can_restart_for_cdp)
+        || e.code === 'MANUAL_WINDOW_NO_CDP'
+        || e.code === 'CDP_PORT_STALE'
+      );
+      restartBtn.style.display = canRestart ? '' : 'none';
+    }
   }
 }
 
@@ -213,7 +229,7 @@ export async function finishOfficialLogin(btn) {
 
   return withButtonBusy(btn, t('common.busy_saving'), async () => {
     try {
-      const acc = await api('/api/official-login/finish', {
+      const res = await api('/api/official-login/finish', {
         method: 'POST',
         body: JSON.stringify({
           profile_id: pid,
@@ -224,9 +240,10 @@ export async function finishOfficialLogin(btn) {
           browser: store.olBrowser,
         }),
       });
+      const acc = (res && res.account) || res || {};
       store.olProfileId = null;
       $('officialLoginModal').classList.remove('open');
-      toast(t('toast.ol_saved', { label: acc.label }), 'success');
+      toast(t('toast.ol_saved', { label: acc.label || pid }), 'success');
       refreshState();
     } catch (e) {
       toast(t('toast.save_fail', { msg: e.message }), 'error');

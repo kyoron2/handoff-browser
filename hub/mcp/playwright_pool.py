@@ -44,6 +44,7 @@ BUILTIN_TOOL_NAMES: tuple[tuple[str, str], ...] = (
     ("browser_console_messages", "List browser console messages."),
     ("browser_network_requests", "List recent network requests."),
     ("browser_evaluate", "Evaluate JavaScript expression on the page."),
+    ("browser_file_upload", "Upload one or multiple files into the active file chooser."),
     ("browser_handle_dialog", "Accept or dismiss a browser dialog."),
     ("browser_resize", "Resize the browser viewport."),
     ("browser_close", "Close the current page."),

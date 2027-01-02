@@ -69,3 +69,47 @@ class Playbook(Base):
     risk_flags_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     created_at: Mapped[float] = mapped_column(Float, nullable=False)
     updated_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class HitlRule(Base):
+    """高危动作实时人工审批（HITL Action Gate）拦截规则表。"""
+
+    __tablename__ = "hitl_rules"
+    __table_args__ = (Index("idx_hitl_rules_account", "account_id"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    account_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    domain_pattern: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    action_type: Mapped[str] = mapped_column(Text, nullable=False, default="click_keyword")
+    match_pattern: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    timeout_sec: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    updated_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class HitlApproval(Base):
+    """跨进程高危动作实时待审批队列（MCP 进程挂起等待，Web/CLI 人工审批）。"""
+
+    __tablename__ = "hitl_approvals"
+    __table_args__ = (
+        Index("idx_hitl_approvals_status_created", "status", "created_at"),
+        Index("idx_hitl_approvals_account", "account_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    account_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    account_label: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    rule_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    rule_name: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    tool_name: Mapped[str] = mapped_column(Text, nullable=False)
+    action_type: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    domain: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    args_preview: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="pending")
+    decision_note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_at: Mapped[float] = mapped_column(Float, nullable=False)
+    expires_at: Mapped[float] = mapped_column(Float, nullable=False)
+    decided_at: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)

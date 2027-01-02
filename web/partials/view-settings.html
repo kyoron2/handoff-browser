@@ -215,6 +215,42 @@
       </div>
     </div>
 
+    <div class="panel-card" id="cloudSyncPanelCard">
+      <div class="panel-head">
+        <div>
+          <h3 data-i18n="settings.cloud_summary">同步到云盘文件夹</h3>
+          <p data-i18n="settings.cloud_desc">选一个 OneDrive / 坚果云 / iCloud 的本地文件夹，Handoff 会把加密备份放在那里，多台电脑都能用。</p>
+        </div>
+        <span class="pill-tag" id="syncStatusPill" data-i18n="settings.cloud_unconfigured">未配置</span>
+      </div>
+      <div class="sync-meta-line" id="syncLastAtText" style="margin-bottom:12px" data-i18n="settings.cloud_last_never">上次备份：尚未同步</div>
+      <div class="form-grid" style="grid-template-columns:1fr;max-width:680px">
+        <label class="field">
+          <span class="field-label" data-i18n="settings.cloud_folder">云盘文件夹路径</span>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input class="input mono" id="syncFolderInput" style="flex:1" data-i18n-placeholder="settings.cloud_folder_ph" placeholder="例如：C:\Users\你\OneDrive\Handoff" />
+            <button class="btn" id="pickSyncFolderBtn" type="button" data-i18n="settings.data_dir_pick">选择文件夹</button>
+          </div>
+        </label>
+        <label class="field" style="max-width:420px">
+          <span class="field-label" data-i18n-html="settings.cloud_pass_html">备份密码 <span class="field-hint">（至少 6 位，每台电脑要一致）</span></span>
+          <input class="input" id="syncPassInput" type="password" data-i18n-placeholder="settings.backup_pass_ph" placeholder="输入备份密码" autocomplete="new-password" />
+        </label>
+      </div>
+      <div class="setting-row" style="margin-bottom:12px">
+        <div class="setting-info">
+          <h4 data-i18n="settings.cloud_auto_title">账号有变动时自动更新备份</h4>
+          <p data-i18n="settings.cloud_auto_desc">新增、修改或删除账号后，自动更新文件夹里的加密备份。</p>
+        </div>
+        <button class="switch" id="syncAutoSwitch" type="button" role="switch" aria-checked="false" aria-label="自动更新备份"></button>
+      </div>
+      <div class="router-actions">
+        <button class="btn btn-primary btn-sm" id="saveSyncBtn" type="button" data-i18n="settings.cloud_save">保存</button>
+        <button class="btn btn-sm" id="pushSyncBtn" type="button" data-i18n="settings.cloud_push">立即备份</button>
+        <button class="btn btn-sm" id="pullSyncBtn" type="button" data-i18n="settings.cloud_pull">从文件夹恢复</button>
+      </div>
+    </div>
+
     <div class="panel-card">
       <div class="panel-head">
         <div>

@@ -520,12 +520,14 @@ textarea.input {
   backdrop-filter: blur(3px);
   z-index: 65;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.18s ease;
+  transition: opacity 0.18s ease, visibility 0.18s ease;
 }
 
 .drawer-backdrop.open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
 }
 
@@ -951,11 +953,12 @@ textarea.input {
 .toast-container {
   position: fixed;
   bottom: 22px;
-  right: 24px;
+  right: 74px;
   z-index: 90;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  max-width: calc(100vw - 96px);
   pointer-events: none;
 }
 
@@ -1241,4 +1244,262 @@ textarea.input:focus {
 
 .proxy-test-result.is-error .proxy-test-sub {
   color: var(--rose);
+}
+
+/* ==========================================================================
+   HITL Action Gate — Pending Approvals, Badges & High-Risk Rule Controls
+   ========================================================================== */
+
+.drawer-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.quick-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.hitl-pending-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--rose);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.cockpit-hitl-section {
+  margin-bottom: 14px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+}
+
+.hitl-section-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 10px;
+}
+
+.hitl-alert-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--rose);
+  box-shadow: 0 0 0 3px var(--rose-soft);
+  flex-shrink: 0;
+}
+
+.hitl-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hitl-approval-card {
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.hitl-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hitl-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.hitl-card-acc {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.hitl-countdown {
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--rose);
+}
+
+.hitl-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.hitl-card-domain {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hitl-card-summary {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.hitl-card-args {
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+.hitl-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.hitl-rules-details {
+  margin-bottom: 14px;
+  border-radius: 11px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.hitl-rules-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.hitl-rules-body {
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hitl-rules-details:not([open]) > .hitl-rules-body {
+  display: none;
+}
+
+.hitl-rule-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hitl-rule-form-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.hitl-rule-form-row > .input {
+  flex: 1 1 160px;
+  min-width: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  padding: 7px 10px;
+  font-size: 12.5px;
+}
+
+.hitl-rule-form-row > .hitl-timeout-input {
+  flex: 0 0 74px;
+  max-width: 74px;
+}
+
+.hitl-rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.hitl-rule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.hitl-rule-row.is-disabled {
+  opacity: 0.6;
+}
+
+.hitl-rule-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.hitl-rule-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+.hitl-rule-sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.hitl-rule-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }

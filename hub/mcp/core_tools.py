@@ -45,7 +45,7 @@ CORE_TOOLS_SPEC: list[dict[str, Any]] = [
     {"name": "list_workspace_sets", "description": "List all saved workspace sets (account groups).", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
     {"name": "save_workspace_set", "description": "Create or update a workspace set (omit id to create; accounts accept IDs, labels, or emails).", "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "accounts": {"type": "array", "items": {"type": "string"}}, "color": {"type": "string"}}, "required": ["name"], "additionalProperties": False}},
     {"name": "delete_workspace_set", "description": "Delete a workspace set by set_id.", "inputSchema": {"type": "object", "properties": {"set_id": {"type": "string"}}, "required": ["set_id"], "additionalProperties": False}},
-    {"name": "open_account", "description": "Launch or reuse an isolated browser window with localhost CDP enabled.", "inputSchema": {"type": "object", "properties": {"account": {"type": "string"}, "enable_cdp": {"type": "boolean", "default": True}, "url": {"type": "string"}}, "required": ["account"], "additionalProperties": False}},
+    {"name": "open_account", "description": "Launch or reuse an isolated browser window with localhost CDP enabled.", "inputSchema": {"type": "object", "properties": {"account": {"type": "string"}, "enable_cdp": {"type": "boolean", "default": True}, "restart_for_cdp": {"type": "boolean", "default": False}, "url": {"type": "string"}}, "required": ["account"], "additionalProperties": False}},
     {"name": "stop_account", "description": "Cleanly stop an isolated browser window and its Playwright MCP worker.", "inputSchema": {"type": "object", "properties": {"account": {"type": "string"}}, "required": ["account"], "additionalProperties": False}},
     {"name": "list_tabs", "description": "List open tabs (id, title, url) in a running isolated browser window.", "inputSchema": {"type": "object", "properties": {"account": {"type": "string"}}, "required": ["account"], "additionalProperties": False}},
     {"name": "open_url_in_account", "description": "Open an http(s) URL inside an account's isolated browser window.", "inputSchema": {"type": "object", "properties": {"account": {"type": "string"}, "url": {"type": "string"}}, "required": ["account", "url"], "additionalProperties": False}},
@@ -165,8 +165,14 @@ def _handle_collection_tool(ctx: AppContext, name: str, args: dict[str, Any]) ->
         return {"profiles": ctx.accounts.list_proxy_profiles(include_raw_url=False)}
 
     if name == "save_proxy_profile":
+        prof_id = str(args.get("id") or "").strip()
+        if prof_id:
+            # 防止通过修改代理预设间接绕过已暂停/只读账号的网络护栏。
+            for item in ctx.accounts.list_accounts():
+                if item.get("proxy_profile_id") == prof_id:
+                    ctx.ai_guard.check_tool_allowed(item, name, args)
         payload = {
-            "id": str(args.get("id") or "").strip(),
+            "id": prof_id,
             "name": str(args.get("name") or "").strip(),
             "proxy_url": str(args.get("proxy_url") or "").strip(),
             "note": str(args.get("note") or "").strip(),
@@ -175,6 +181,9 @@ def _handle_collection_tool(ctx: AppContext, name: str, args: dict[str, Any]) ->
 
     if name == "delete_proxy_profile":
         profile_id = str(args.get("profile_id") or "").strip()
+        for item in ctx.accounts.list_accounts():
+            if item.get("proxy_profile_id") == profile_id:
+                ctx.ai_guard.check_tool_allowed(item, name, args)
         if not ctx.accounts.delete_proxy_profile(profile_id):
             raise NotFoundError("代理预设不存在")
         ctx.notify_accounts_changed()
@@ -290,7 +299,12 @@ def dispatch_core_tool(
 
     if name == "open_account":
         assert acc is not None
-        res = ctx.browser.launch(acc["id"], target_url=args.get("url"), enable_cdp=bool(args.get("enable_cdp", True)))
+        res = ctx.browser.launch(
+            acc["id"],
+            target_url=args.get("url"),
+            enable_cdp=bool(args.get("enable_cdp", True)),
+            restart_if_no_cdp=bool(args.get("restart_for_cdp", False)),
+        )
         pbs = ctx.playbooks.list_for_account(acc["id"], account_url=acc["app_url"])
         return {**res, "available_playbooks": [{"name": p["name"], "description": p["description"], "status": p["status"]} for p in pbs]}
 

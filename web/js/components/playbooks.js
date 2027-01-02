@@ -238,7 +238,9 @@ export async function saveGlobalPlaybook(btn = null) {
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      const risks = Array.isArray(res.risk_warnings) ? res.risk_warnings : [];
+      const risks = Array.isArray(res.risk_warnings)
+        ? res.risk_warnings
+        : (res.playbook && Array.isArray(res.playbook.risk_warnings) ? res.playbook.risk_warnings : []);
       if (risks.length) {
         toast(`剧本已保存（注意：检测到 ${risks.length} 项静态风控提示）`, 'info');
       } else {

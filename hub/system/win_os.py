@@ -160,12 +160,12 @@ def is_autostart_enabled() -> bool:
 def set_autostart(enabled: bool) -> dict[str, Any]:
     """配置或取消 Windows 开机静默自启快捷方式。"""
     if os.name != "nt":
-        return {"ok": False, "enabled": False, "error": "仅支持 Windows"}
+        return {"ok": False, "enabled": False, "autostart": False, "error": "仅支持 Windows"}
     lnk = startup_shortcut_path()
     if not enabled:
         if lnk.is_file():
             lnk.unlink(missing_ok=True)
-        return {"ok": True, "enabled": False}
+        return {"ok": True, "enabled": False, "autostart": False}
     lnk.parent.mkdir(parents=True, exist_ok=True)
     if getattr(sys, "frozen", False):
         target = str(resolve_frozen_gui_exe())
@@ -188,7 +188,54 @@ def set_autostart(enabled: bool) -> dict[str, Any]:
         "$s.Save()"
     )
     subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=False, creationflags=_CREATE_NO_WINDOW)
-    return {"ok": True, "enabled": lnk.is_file()}
+    is_on = lnk.is_file()
+    return {"ok": True, "enabled": is_on, "autostart": is_on}
+
+
+def create_account_desktop_shortcut(
+    *,
+    account_id: str,
+    label: str,
+    app_mode: bool = False,
+    data_dir: Path | None = None,
+    desktop_dir: Path | None = None,
+) -> dict[str, Any]:
+    """为单个独立窗口创建 Windows 桌面快捷方式（.lnk）。"""
+    if os.name != "nt":
+        raise RuntimeError("桌面快捷方式仅支持 Windows")
+    import re
+
+    safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", (label or account_id).strip())[:48] or account_id
+    desk = (desktop_dir if desktop_dir is not None else (Path.home() / "Desktop")).resolve()
+    desk.mkdir(parents=True, exist_ok=True)
+    lnk = desk / f"Handoff - {safe_name}.lnk"
+
+    mode_flag = " --app" if app_mode else ""
+    dir_flag = f' --data-dir "{data_dir}"' if data_dir is not None else ""
+    if getattr(sys, "frozen", False):
+        target = str(resolve_frozen_gui_exe())
+        args = f'--launch "{account_id}"{mode_flag}'
+        work_dir = str(Path(target).parent)
+    else:
+        target = _find_pythonw()
+        args = f'-m hub.cli{dir_flag} open "{account_id}" --clean{mode_flag}'
+        work_dir = str(BASE_DIR)
+
+    def _psq(s: str) -> str:
+        return "'" + s.replace("'", "''") + "'"
+
+    ps = (
+        "$ws = New-Object -ComObject WScript.Shell; "
+        f"$s = $ws.CreateShortcut({_psq(str(lnk))}); "
+        f"$s.TargetPath = {_psq(target)}; "
+        f"$s.Arguments = {_psq(args)}; "
+        f"$s.WorkingDirectory = {_psq(work_dir)}; "
+        "$s.Save()"
+    )
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=False, creationflags=_CREATE_NO_WINDOW)
+    if not lnk.is_file():
+        raise RuntimeError("未能创建桌面快捷方式文件")
+    return {"ok": True, "path": str(lnk), "account_id": account_id}
 
 
 def open_folder_in_explorer(folder: Path) -> None:

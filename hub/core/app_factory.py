@@ -75,10 +75,12 @@ def create_app(
 
     @app.exception_handler(HubError)
     async def _hub_error_handler(_request: Request, exc: HubError) -> JSONResponse:
-        return JSONResponse(
-            status_code=exc.status_code,
-            content={"ok": False, "error": exc.message, "code": exc.error_code},
-        )
+        content: dict[str, Any] = {"ok": False, "error": exc.message, "code": exc.error_code}
+        if exc.extra:
+            for k, v in exc.extra.items():
+                if k not in ("ok", "error", "code"):
+                    content[k] = v
+        return JSONResponse(status_code=exc.status_code, content=content)
 
     @app.exception_handler(ValueError)
     async def _value_error_handler(_request: Request, exc: ValueError) -> JSONResponse:
@@ -125,6 +127,7 @@ def create_app(
         return JSONResponse(status_code=404, content={"ok": False, "error": f"API endpoint not found: /api/{rest}"})
 
     @app.get("/", include_in_schema=False)
+    @app.get("/index.html", include_in_schema=False)
     async def _index() -> Response:
         index_file = static_root / "index.html"
         if not index_file.is_file():

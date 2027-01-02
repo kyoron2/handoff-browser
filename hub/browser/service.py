@@ -58,6 +58,9 @@ class BrowserService:
     def get_cdp_info(self, account_id: str, *, force: bool = False) -> dict[str, Any] | None:
         return self.driver.get_cdp_info(self.profiles_dir, account_id, force=force)
 
+    def get_window_state(self, account_id: str, *, force: bool = False) -> dict[str, Any]:
+        return self.driver.get_window_state(self.profiles_dir, account_id, force=force)
+
     def _try_delegate_launch_to_desktop(
         self,
         account_id: str,
@@ -66,6 +69,8 @@ class BrowserService:
         url: str | None = None,
         enable_cdp: bool = False,
         minimize: bool | None = None,
+        restart_if_no_cdp: bool = False,
+        allow_direct_fallback: bool = False,
         port: int = 18420,
     ) -> dict[str, Any] | None:
         """若本机桌面端分享同一 data_dir，委托其托管浏览器进程以规避 Job Object 连坐。"""
@@ -88,7 +93,12 @@ class BrowserService:
                 m = _TOKEN_META_RE.search(html_resp.text)
                 if not m:
                     return None
-                payload: dict[str, Any] = {"mode": mode, "enable_cdp": bool(enable_cdp)}
+                payload: dict[str, Any] = {
+                    "mode": mode,
+                    "enable_cdp": bool(enable_cdp),
+                    "restart_for_cdp": bool(restart_if_no_cdp),
+                    "allow_direct_fallback": bool(allow_direct_fallback),
+                }
                 if url:
                     payload["url"] = url
                 if minimize is not None:
@@ -119,20 +129,29 @@ class BrowserService:
         enable_cdp: bool = False,
         minimize: bool | None = None,
         allow_delegate: bool = True,
+        restart_if_no_cdp: bool = False,
+        allow_direct_fallback: bool = False,
     ) -> dict[str, Any]:
         acc = self.accounts.get_account_internal(account_id)
         if acc is None:
             raise NotFoundError("账号不存在")
         if allow_delegate:
             delegated = self._try_delegate_launch_to_desktop(
-                acc["id"], mode=mode, url=target_url, enable_cdp=enable_cdp, minimize=minimize
+                acc["id"],
+                mode=mode,
+                url=target_url,
+                enable_cdp=enable_cdp,
+                minimize=minimize,
+                restart_if_no_cdp=restart_if_no_cdp,
+                allow_direct_fallback=allow_direct_fallback,
             )
             if delegated is not None:
                 return delegated
         effective_proxy = self.accounts.resolve_proxy_for_account(acc["id"])
         raw_setting = (acc.get("_raw_proxy_url") or "").strip()
-        if raw_setting.lower() == "direct":
+        if raw_setting.lower() == "direct" or effective_proxy.strip().lower() == "direct":
             effective_proxy = ""
+            raw_setting = "direct"
         res = self.driver.launch_window(
             profiles_dir=self.profiles_dir,
             account=acc,
@@ -142,6 +161,8 @@ class BrowserService:
             target_url=target_url,
             enable_cdp=enable_cdp,
             minimize=minimize,
+            restart_if_no_cdp=restart_if_no_cdp,
+            allow_direct_fallback=allow_direct_fallback,
         )
         self.accounts.touch_launched(acc["id"], mode="cdp" if enable_cdp else mode)
         return res
@@ -176,20 +197,50 @@ class BrowserService:
         enable_cdp: bool = False,
     ) -> dict[str, Any]:
         results = []
+        launched_ids: list[str] = []
+        reused_ids: list[str] = []
+        failed_ids: list[str] = []
         for aid in list(dict.fromkeys(account_ids)):
             try:
                 res = self.launch(aid, mode=mode, enable_cdp=enable_cdp)
-                results.append({"account_id": aid, "ok": True, "reused": bool(res.get("reused")), "already_running": bool(res.get("reused"))})
+                is_reused = bool(res.get("reused"))
+                if is_reused:
+                    reused_ids.append(aid)
+                else:
+                    launched_ids.append(aid)
+                results.append({"account_id": aid, "ok": True, "reused": is_reused, "already_running": is_reused})
             except Exception as exc:
+                failed_ids.append(aid)
                 results.append({"account_id": aid, "ok": False, "error": redact_proxy_url(str(exc))})
-        return {"ok": True, "results": results, "launched": sum(1 for r in results if r["ok"])}
+        return {
+            "ok": True,
+            "results": results,
+            "launched": sum(1 for r in results if r["ok"]),
+            "launched_ids": launched_ids,
+            "reused_ids": reused_ids,
+            "already_running_ids": reused_ids,
+            "failed_ids": failed_ids,
+        }
 
     def stop_multiple(self, account_ids: list[str]) -> dict[str, Any]:
         results = []
+        stopped_ids: list[str] = []
+        already_stopped_ids: list[str] = []
         for aid in list(dict.fromkeys(account_ids)):
             res = self.stop(aid)
-            results.append({"account_id": aid, "ok": True, "stopped": bool(res.get("stopped"))})
-        return {"ok": True, "results": results, "stopped": sum(1 for r in results if r.get("stopped"))}
+            is_stopped = bool(res.get("stopped"))
+            if is_stopped:
+                stopped_ids.append(aid)
+            else:
+                already_stopped_ids.append(aid)
+            results.append({"account_id": aid, "ok": True, "stopped": is_stopped})
+        return {
+            "ok": True,
+            "results": results,
+            "stopped": len(stopped_ids),
+            "stopped_ids": stopped_ids,
+            "already_stopped_ids": already_stopped_ids,
+        }
 
     def batch_clear_cache(self, account_ids: list[str]) -> dict[str, Any]:
         results = []
@@ -201,7 +252,12 @@ class BrowserService:
                 results.append(res)
             except Exception as exc:
                 results.append({"ok": False, "account_id": aid, "error": str(exc)})
-        return {"ok": True, "freed_mb": round(total_mb, 2), "results": results}
+        cleaned = sum(1 for r in results if r.get("ok"))
+        return {"ok": True, "cleaned": cleaned, "freed_mb": round(total_mb, 2), "results": results}
+
+    def check_health(self, account_id: str, *, timeout: float = 4.0) -> dict[str, Any]:
+        res = self.driver.check_login_health(self.profiles_dir, account_id, timeout=timeout)
+        return {"account_id": account_id, "url": str(res.get("matched_url") or ""), **res}
 
     def batch_check_health(self, account_ids: list[str], *, max_workers: int = 3, timeout: float = 4.0) -> list[dict[str, Any]]:
         clean = list(dict.fromkeys(str(i).strip() for i in account_ids if str(i).strip()))
