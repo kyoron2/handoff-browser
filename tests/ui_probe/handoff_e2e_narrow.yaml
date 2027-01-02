@@ -1,0 +1,59 @@
+name: handoff-v2-narrow-e2e
+baseUrl: http://127.0.0.1:18311
+viewport:
+  width: 430
+  height: 900
+  isMobile: true
+timeoutMs: 10000
+settleMs: 350
+fullPage: false
+continueOnError: true
+
+checks:
+  horizontalOverflow: true
+  fixedBarOcclusion: true
+  overflowClipping: true
+  elementOverlap: true
+  ignoreSelectors: []
+
+steps:
+  - id: narrow-home
+    name: 窄屏账号主页（响应式布局与 Bento 条）
+    action: goto
+    url: /
+    waitUntil: networkidle
+    shot: true
+    check: true
+
+  - id: narrow-scroll-cards
+    name: 窄屏下滚查看账号卡片与操作区
+    action: scroll
+    y: 360
+    shot: true
+    check: true
+
+  - id: narrow-open-cockpit
+    name: 窄屏打开 AI 驾驶舱与 HITL 审批面板
+    action: click
+    selector: "#openCockpitBtn"
+    shot: true
+    check: true
+
+  - id: narrow-close-cockpit
+    name: 关闭窄屏 AI 驾驶舱
+    action: click
+    selector: "#cockpitCloseBtn"
+
+  - id: narrow-settings-backup
+    name: 窄屏切换到设置页并查看备份与云同步
+    action: click
+    selector: ".nav-item[data-view='settings']"
+    shot: true
+    check: true
+
+  - id: narrow-settings-backup-tab
+    name: 窄屏切换到「备份与同步」页签
+    action: click
+    selector: "[data-settings-tab='backup']"
+    shot: true
+    check: true

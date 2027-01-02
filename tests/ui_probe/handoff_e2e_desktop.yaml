@@ -1,0 +1,208 @@
+name: handoff-v2-desktop-e2e
+baseUrl: http://127.0.0.1:18311
+viewport:
+  width: 1280
+  height: 820
+timeoutMs: 10000
+settleMs: 350
+fullPage: false
+continueOnError: true
+
+checks:
+  horizontalOverflow: true
+  fixedBarOcclusion: true
+  overflowClipping: true
+  elementOverlap: true
+  ignoreSelectors: []
+
+steps:
+  - id: home-accounts
+    name: 账号工作台（Bento 概览 + 2FA 实时验证码 + 标签与 HITL 角标）
+    action: goto
+    url: /
+    waitUntil: networkidle
+    shot: true
+    check: true
+
+  - id: assert-accounts-rendered
+    name: 校验账号卡片、2FA 验证码与待审批角标已渲染
+    action: assert
+    assertions:
+      - selector: "#accountsContainer .account-card"
+        minCount: 2
+      - selector: "#accountsContainer .cred-value.is-totp"
+        visible: true
+      - selector: "#cockpitPendingBadge"
+        visible: true
+        textContains: "1"
+
+  - id: open-account-drawer
+    name: 打开账号编辑抽屉并核验凭证与窗口代理页签
+    action: click
+    selector: "#accountsContainer .account-card [data-action='open-edit']"
+    shot: true
+    check: true
+
+  - id: switch-drawer-window-tab
+    name: 切换到抽屉「窗口与代理」页签
+    action: click
+    selector: "[data-drawer-tab='window']"
+    shot: true
+    check: true
+
+  - id: close-account-drawer
+    name: 关闭账号编辑抽屉
+    action: click
+    selector: "#drawerCloseBtn"
+
+  - id: open-cockpit-hitl
+    name: 打开 AI 驾驶舱（核验 HITL 待审批卡片、活跃租约与拦截计数）
+    action: click
+    selector: "#openCockpitBtn"
+    shot: true
+    check: true
+
+  - id: assert-cockpit-hitl-state
+    name: 断言待审批卡片、活跃租约与已拦截统计均正常展示
+    action: assert
+    assertions:
+      - selector: "#cockpitHitlSection .hitl-approval-card"
+        minCount: 1
+      - selector: "#cockpitStatPending"
+        textContains: "1"
+      - selector: "#cockpitStatLeases"
+        textContains: "1"
+      - selector: "#cockpitStatBlocked"
+        textNotContains: "0"
+      - selector: "#cockpitLeaseSection .cockpit-lease-item"
+        minCount: 1
+
+  - id: expand-hitl-rules
+    name: 展开 HITL 高危拦截规则配置并新增规则
+    action: click
+    selector: "#cockpitHitlRulesDetails summary"
+
+  - id: fill-hitl-rule-name
+    name: 填写新 HITL 规则名称
+    action: fill
+    selector: "#hitlRuleNameInput"
+    value: "UI 实测高危脚本拦截"
+
+  - id: select-hitl-rule-type
+    name: 选择 evaluate 高危类型
+    action: select
+    selector: "#hitlRuleTypeSelect"
+    value: "evaluate"
+
+  - id: fill-hitl-rule-domain
+    name: 填写规则限定域名
+    action: fill
+    selector: "#hitlRuleDomainInput"
+    value: "github.com"
+
+  - id: submit-hitl-rule
+    name: 点击添加 HITL 规则并截图验收
+    action: click
+    selector: "#hitlRuleAddBtn"
+    shot: true
+    check: true
+
+  - id: assert-hitl-rule-added
+    name: 断言新建规则已出现在规则列表
+    action: assert
+    selector: "#cockpitHitlRulesList"
+    textContains: "UI 实测高危脚本拦截"
+
+  - id: decide-hitl-readonly
+    name: 对待审批高危动作点击「拒并切只读」并核验实时消退与审计落盘
+    action: click
+    selector: "[data-hitl-decide][data-decision='readonly']"
+    shot: true
+    check: true
+
+  - id: assert-hitl-decided
+    name: 断言待审批清零且审计流已记录「拒并切只读」
+    action: assert
+    assertions:
+      - selector: "#cockpitStatPending"
+        textContains: "0"
+      - selector: "#cockpitEventList"
+        textContains: "拒并切只读"
+
+  - id: close-cockpit
+    name: 关闭 AI 驾驶舱抽屉
+    action: click
+    selector: "#cockpitCloseBtn"
+
+  - id: verify-readonly-badge-on-card
+    name: 校验对应账号卡片已实时显示「只读」护栏徽章
+    action: assert
+    selector: "#accountsContainer"
+    textContains: "只读"
+
+  - id: open-playbooks
+    name: 打开全局操作剧本抽屉
+    action: click
+    selector: "#openPlaybooksBtn"
+    shot: true
+    check: true
+
+  - id: close-playbooks
+    name: 关闭操作剧本抽屉
+    action: click
+    selector: "#playbooksCloseBtn"
+
+  - id: nav-agent
+    name: 切换到「Agent 接入」视图并校验工具清单与配置代码
+    action: click
+    selector: ".nav-item[data-view='agent']"
+    shot: true
+    check: true
+
+  - id: nav-settings-general
+    name: 切换到「设置 · 常规与 Doctor 体检」并验证数据目录非 [object Object]
+    action: click
+    selector: ".nav-item[data-view='settings']"
+    shot: true
+    check: true
+
+  - id: assert-settings-doctor
+    name: 断言 Doctor 诊断卡与常规设置正常渲染
+    action: assert
+    assertions:
+      - selector: "#doctorResultGrid"
+        textContains: "独立窗口"
+      - selector: "#setDataDirInput"
+        visible: true
+
+  - id: settings-network-tab
+    name: 切换到「设置 · 网络与代理预设」
+    action: click
+    selector: "[data-settings-tab='network']"
+    shot: true
+    check: true
+
+  - id: settings-backup-sync-tab
+    name: 切换到「设置 · 备份与云盘同步」并验收云同步表单
+    action: click
+    selector: "[data-settings-tab='backup']"
+    shot: true
+    check: true
+
+  - id: assert-cloud-sync-visible
+    name: 断言云盘同步卡片已恢复并可交互
+    action: assert
+    assertions:
+      - selector: "#cloudSyncPanelCard"
+        visible: true
+      - selector: "#syncFolderInput"
+        visible: true
+      - selector: "#saveSyncBtn"
+        visible: true
+
+  - id: nav-router
+    name: 切换到「链接选号」视图
+    action: click
+    selector: ".nav-item[data-view='router']"
+    shot: true
+    check: true
