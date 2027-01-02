@@ -11,6 +11,8 @@ import unicodedata
 from datetime import datetime
 from typing import Any, Sequence, TextIO
 
+from hub.core.errors import ValidationError
+
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 _CODES: dict[str, str] = {
@@ -268,22 +270,32 @@ def read_secret_input(
 ) -> str:
     """通过环境变量、标准输入或无回显 getpass 安全读取口令/密码。"""
     if env_var and from_stdin:
-        raise ValueError("不能同时使用环境变量与标准输入提供口令")
+        raise ValidationError("不能同时使用环境变量与标准输入提供口令")
     if env_var:
         val = os.environ.get(env_var, "")
         if not val:
-            raise ValueError(f"环境变量 {env_var} 未设置或为空")
+            raise ValidationError(f"环境变量 {env_var} 未设置或为空")
         return val
     if from_stdin:
         val = sys.stdin.readline().rstrip("\r\n")
         if not val:
-            raise ValueError("从标准输入读取的口令为空")
+            raise ValidationError("从标准输入读取的口令为空")
         return val
-    first = getpass.getpass(prompt)
+    try:
+        first = getpass.getpass(prompt)
+    except EOFError as exc:
+        raise ValidationError(
+            "无法从非交互式终端读取口令，请改用 --passphrase-env / --passphrase-stdin / --password-stdin"
+        ) from exc
     if not first:
-        raise ValueError("输入内容不能为空")
+        raise ValidationError("输入内容不能为空")
     if confirm_repeat:
-        second = getpass.getpass(confirm_prompt)
+        try:
+            second = getpass.getpass(confirm_prompt)
+        except EOFError as exc:
+            raise ValidationError(
+                "无法从非交互式终端读取口令，请改用 --passphrase-env / --passphrase-stdin / --password-stdin"
+            ) from exc
         if first != second:
-            raise ValueError("两次输入的内容不一致")
+            raise ValidationError("两次输入的内容不一致")
     return first

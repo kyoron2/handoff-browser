@@ -508,7 +508,7 @@
       'agent.mcp_desc': '配置一次后，Claude Code、Cursor 等工具就能打开你保存的任意账号，替你操作网页。',
       'agent.mcp_loading': '正在生成本机配置...',
       'agent.step1_title': '选择你用的工具',
-      'agent.step2_title': '一键接入 MCP 与 Skill',
+      'agent.step2_title': '一键接入 MCP',
       'agent.step3_title': '回到工具里试一句',
       'agent.step3_desc': '看到独立窗口自动打开，就说明接好了。',
       'agent.try_copy': '复制这句话',

@@ -136,7 +136,10 @@ def cmd_proxy_probe(ctx: Any, args: argparse.Namespace, *, json_output: bool) ->
             }
         else:
             tcp_res = probe_proxy_tcp(validated, timeout=timeout)
-            res = {"ok": bool(tcp_res.get("reachable")), **tcp_res}
+            ok = bool(tcp_res.get("reachable"))
+            res = {"ok": ok, **tcp_res}
+            if not ok:
+                res.setdefault("code", "PROXY_UNREACHABLE")
     else:
         res = test_proxy_connectivity(validated or "direct", timeout=timeout)
 
@@ -165,7 +168,7 @@ def cmd_proxy_probe(ctx: Any, args: argparse.Namespace, *, json_output: bool) ->
         return 0
 
     err_msg = redact_proxy_url(res.get("error") or "探测失败")
-    print(red(f"代理探测失败：{proxy_display} — {err_msg}"))
+    print(red(f"代理探测失败：{proxy_display} — {err_msg}", stream=sys.stderr), file=sys.stderr)
     return 1
 
 
@@ -255,16 +258,28 @@ def cmd_set_rm(ctx: Any, args: argparse.Namespace, *, json_output: bool) -> int:
 def cmd_set_open(ctx: Any, args: argparse.Namespace, *, json_output: bool) -> int:
     ws = _resolve_workspace_set(ctx, args.target)
     res = ctx.browser.launch_multiple(ws["account_ids"], enable_cdp=not bool(args.no_cdp))
+    all_failed = bool(ws["account_ids"]) and int(res.get("launched") or 0) == 0
     payload = {"set_id": ws["id"], "name": ws["name"], **res}
+    if all_failed:
+        payload["ok"] = False
     if json_output:
         emit_json(payload)
-        return 0
+        return 1 if all_failed else 0
 
-    print(green(f"情景组「{ws['name']}」启动完成：成功 {res['launched']}/{len(ws['account_ids'])}"))
+    if all_failed:
+        print(
+            red(f"情景组「{ws['name']}」启动失败：成功 0/{len(ws['account_ids'])}", stream=sys.stderr),
+            file=sys.stderr,
+        )
+    else:
+        print(green(f"情景组「{ws['name']}」启动完成：成功 {res['launched']}/{len(ws['account_ids'])}"))
     for item in res.get("results") or []:
         if not item.get("ok"):
-            print(red(f"  [失败] {item['account_id']}: {redact_proxy_url(item.get('error', ''))}"))
-    return 0
+            print(
+                red(f"  [失败] {item['account_id']}: {redact_proxy_url(item.get('error', ''))}", stream=sys.stderr),
+                file=sys.stderr,
+            )
+    return 1 if all_failed else 0
 
 
 def cmd_set_stop(ctx: Any, args: argparse.Namespace, *, json_output: bool) -> int:

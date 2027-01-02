@@ -516,6 +516,9 @@ def cmd_complete_login(ctx: Any, args: argparse.Namespace, *, json_output: bool)
 def cmd_open(ctx: Any, args: argparse.Namespace, *, json_output: bool) -> int:
     acc = ctx.accounts.resolve_account(args.account)
     enable_cdp = not bool(args.no_cdp or args.clean)
+    restart_for_cdp = bool(getattr(args, "restart_for_cdp", False))
+    if not enable_cdp and restart_for_cdp:
+        raise ValidationError("--restart-for-cdp 不能与 --no-cdp / --clean 同时使用")
     res = ctx.browser.launch(
         acc["id"],
         mode="app" if args.app else "normal",
@@ -523,6 +526,7 @@ def cmd_open(ctx: Any, args: argparse.Namespace, *, json_output: bool) -> int:
         enable_cdp=enable_cdp,
         minimize=bool(args.minimized),
         allow_delegate=not bool(args.no_delegate),
+        restart_if_no_cdp=restart_for_cdp,
     )
     if json_output:
         emit_json(res)
@@ -594,8 +598,14 @@ def cmd_tabs(ctx: Any, args: argparse.Namespace, *, json_output: bool) -> int:
 def cmd_cdp(ctx: Any, args: argparse.Namespace, *, json_output: bool) -> int:
     acc = ctx.accounts.resolve_account(args.account)
     info = ctx.browser.get_cdp_info(acc["id"], force=True)
-    if (not info or not info.get("ready")) and args.launch:
-        launched = ctx.browser.launch(acc["id"], enable_cdp=True, minimize=False)
+    restart_for_cdp = bool(getattr(args, "restart_for_cdp", False))
+    if (not info or not info.get("ready")) and (args.launch or restart_for_cdp):
+        launched = ctx.browser.launch(
+            acc["id"],
+            enable_cdp=True,
+            minimize=False,
+            restart_if_no_cdp=restart_for_cdp,
+        )
         info = {
             "ready": bool(launched.get("cdp_http")),
             "cdp_port": launched.get("cdp_port"),
@@ -605,7 +615,9 @@ def cmd_cdp(ctx: Any, args: argparse.Namespace, *, json_output: bool) -> int:
         }
 
     if not info or not info.get("ready"):
-        raise NotFoundError(f"账号「{acc['label']}」未开启就绪的 CDP 端口（可加 --launch 自动启动）")
+        raise NotFoundError(
+            f"账号「{acc['label']}」未开启就绪的 CDP 端口（可加 --launch 自动启动，或加 --restart-for-cdp 重启无 CDP 窗口）"
+        )
 
     payload = {"ok": True, "account_id": acc["id"], "label": acc["label"], **info}
     if json_output:
@@ -692,9 +704,16 @@ def cmd_clear_cache(ctx: Any, args: argparse.Namespace, *, json_output: bool) ->
                 ids.append(acc["id"])
 
     res = ctx.browser.batch_clear_cache(ids)
+    results = res.get("results") or []
+    cleaned = int(res["cleaned"]) if "cleaned" in res else sum(1 for r in results if r.get("ok"))
+    all_failed = (not bool(args.all_idle)) and len(ids) > 0 and cleaned == 0
+    payload = dict(res)
+    if all_failed:
+        payload["ok"] = False
+
     if json_output:
-        emit_json(res)
-        return 0
+        emit_json(payload)
+        return 1 if all_failed else 0
 
     if not ids:
         print("没有可清理的空闲独立窗口。")
@@ -706,7 +725,7 @@ def cmd_clear_cache(ctx: Any, args: argparse.Namespace, *, json_output: bool) ->
             f"{float(r.get('freed_mb') or 0.0):.2f} MB",
             f"{float(r.get('size_mb') or 0.0):.1f} MB" if r.get("ok") else str(r.get("error") or ""),
         ]
-        for r in res.get("results") or []
+        for r in results
     ]
     print(
         render_table(
@@ -715,6 +734,12 @@ def cmd_clear_cache(ctx: Any, args: argparse.Namespace, *, json_output: bool) ->
             alignments=["left", "left", "right", "left"],
         )
     )
+    if all_failed:
+        print(
+            red("清理失败：指定窗口均未能清理缓存（运行中的窗口需先停止）。", stream=sys.stderr),
+            file=sys.stderr,
+        )
+        return 1
     print(green(f"累计释放缓存：{res['freed_mb']:.2f} MB"))
     return 0
 

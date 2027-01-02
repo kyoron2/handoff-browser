@@ -216,7 +216,7 @@ def cmd_install_mcp(
             if r.get("ok"):
                 print(green(f"[OK] {r['client']}: {r['message']}"))
             else:
-                print(red(f"[FAIL] {r['client']}: {r.get('error', '')}"))
+                print(red(f"[FAIL] {r['client']}: {r.get('error', '')}", stream=sys.stderr), file=sys.stderr)
         return 0 if overall_ok else 1
 
     # 4) 单客户端安装模式。
@@ -342,14 +342,17 @@ def cmd_data_dir_reset(ctx: Any, args: argparse.Namespace, *, json_output: bool)
 
 def cmd_data_dir_import_legacy(ctx: Any, args: argparse.Namespace, *, json_output: bool) -> int:
     res = ctx.system.import_legacy_dir(args.source_dir)
+    migrated_playbooks = ctx.playbooks.migrate_legacy_markdown()
+    payload = {**res, "migrated_playbooks": migrated_playbooks}
     if json_output:
-        emit_json(res)
+        emit_json(payload)
         return 0
 
+    pb_suffix = f", playbooks={migrated_playbooks}" if migrated_playbooks else ""
     print(
         green(
             f"旧版数据导入完成：vault.db={res.get('copied_db', False)}, "
-            f"profiles={res.get('copied_profiles', 0)}"
+            f"profiles={res.get('copied_profiles', 0)}{pb_suffix}"
         )
     )
     return 0
@@ -501,31 +504,53 @@ def cmd_web(
     import uvicorn
 
     from hub.core.app_factory import create_app
-    from hub.core.config import resolve_web_dir
+    from hub.core.config import BASE_DIR, resolve_data_dir, resolve_web_dir
     from hub.core.context import AppContext
 
     host = (args.host or "127.0.0.1").strip()
+    is_loopback = host.lower() in ("127.0.0.1", "localhost", "::1")
+    if not is_loopback and not bool(getattr(args, "unsafe_allow_remote", False)):
+        raise ValidationError(
+            f"出于安全红线，默认禁止在非本机地址 '{host}' 监听（避免暴露管理 Token）。"
+            "若确认处于隔离内网，请显式传入 --unsafe-allow-remote。"
+        )
     requested_port = int(args.port)
     if not (1 <= requested_port <= 65535):
         raise ValidationError(f"无效端口号：{requested_port}")
+
+    expected_data_dir = (
+        data_dir.resolve() if data_dir is not None else resolve_data_dir(BASE_DIR).resolve()
+    )
 
     active_port = requested_port
     if _port_in_use(host, active_port):
         health = _probe_handoff_health(host, active_port)
         if health is not None:
-            if args.strict_port:
-                raise ConflictError(f"端口 {active_port} 已被另一个 Handoff 实例占用（--strict-port）")
-            url = f"http://{_probe_host_for_connect(host)}:{active_port}/"
-            if not args.no_open:
-                webbrowser.open(url)
-            if json_output:
-                emit_json({"ok": True, "reused": True, "url": url, "port": active_port, "health": health})
+            same_data = False
+            raw_daemon_dir = str(health.get("data_dir") or "").strip()
+            if raw_daemon_dir:
+                try:
+                    same_data = os.path.normcase(str(Path(raw_daemon_dir).resolve())) == os.path.normcase(str(expected_data_dir))
+                except OSError:
+                    same_data = False
+            if same_data:
+                if args.strict_port:
+                    raise ConflictError(f"端口 {active_port} 已被另一个 Handoff 实例占用（--strict-port）")
+                url = f"http://{_probe_host_for_connect(host)}:{active_port}/"
+                if not args.no_open:
+                    webbrowser.open(url)
+                if json_output:
+                    emit_json({"ok": True, "reused": True, "url": url, "port": active_port, "health": health})
+                    return 0
+                print(cyan(f"检测到已有同数据目录 Handoff 服务正在运行，直接复用：{url}"))
                 return 0
-            print(cyan(f"检测到已有 Handoff 服务正在运行，直接复用：{url}"))
-            return 0
-        if args.strict_port:
-            raise ConflictError(f"端口 {active_port} 已被其他程序占用（--strict-port）")
-        active_port = _find_free_port(host, active_port)
+            if args.strict_port:
+                raise ConflictError(f"端口 {active_port} 已被使用不同数据目录的 Handoff 实例占用（--strict-port）")
+            active_port = _find_free_port(host, active_port)
+        else:
+            if args.strict_port:
+                raise ConflictError(f"端口 {active_port} 已被其他程序占用（--strict-port）")
+            active_port = _find_free_port(host, active_port)
 
     url = f"http://{_probe_host_for_connect(host)}:{active_port}/"
     env_overrides: dict[str, str | None] = {
@@ -583,8 +608,28 @@ def cmd_desktop(
     json_output: bool,
     data_dir: Path | None = None,
 ) -> int:
-    del json_output
     import inspect
+
+    if json_output:
+        from hub.desktop.main import _missing_desktop_deps
+
+        missing = _missing_desktop_deps(
+            need_webview=not bool(args.browser),
+            need_tray=not bool(args.no_tray),
+        )
+        if missing:
+            emit_json(
+                {
+                    "ok": False,
+                    "code": "missing_dependency",
+                    "missing": missing,
+                    "error": (
+                        f"缺少桌面 GUI 可选依赖（{', '.join(missing)}）。"
+                        '请安装 pip install "handoff-browser[desktop]"，或改用 handoff web。'
+                    ),
+                }
+            )
+            return 1
 
     desktop_argv: list[str] = ["--port", str(int(args.port))]
     if args.browser:

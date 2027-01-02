@@ -76,6 +76,10 @@ import {
   pauseAllAiGuards,
   resumeAllAiGuards,
   forceReleaseCockpitLease,
+  decideHitlApproval,
+  createHitlRule,
+  toggleHitlRule,
+  deleteHitlRule,
 } from './components/cockpit.js';
 import {
   openPlaybooksDrawer,
@@ -132,6 +136,10 @@ import {
   toggleAutostart,
   exportVault,
   importVault,
+  pickSyncFolder,
+  saveSyncConfig,
+  pushCloudSync,
+  pullCloudSync,
   detectLocalProxyToForm,
   pickDataDir,
   applyDataDir,
@@ -324,6 +332,8 @@ function initLanguage() {
 function switchView(name) {
   store.activeView = name;
   closeQuickPanel();
+  const scrollContainer = document.querySelector('.content-scroll');
+  if (scrollContainer) scrollContainer.scrollTop = 0;
   document.querySelectorAll('.nav-item[data-view]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === name);
   });
@@ -744,6 +754,28 @@ function bindEvents() {
       }
     });
   }
+  const cockpitHitlSection = $('cockpitHitlSection');
+  if (cockpitHitlSection) {
+    cockpitHitlSection.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-hitl-decide]');
+      if (btn) {
+        return decideHitlApproval(btn.dataset.hitlDecide, btn.dataset.decision, btn);
+      }
+    });
+  }
+  const hitlRuleAddBtn = $('hitlRuleAddBtn');
+  if (hitlRuleAddBtn) {
+    hitlRuleAddBtn.addEventListener('click', (e) => createHitlRule(e.currentTarget));
+  }
+  const cockpitHitlRulesList = $('cockpitHitlRulesList');
+  if (cockpitHitlRulesList) {
+    cockpitHitlRulesList.addEventListener('click', (e) => {
+      const toggleBtn = e.target.closest('[data-hitl-rule-toggle]');
+      if (toggleBtn) return toggleHitlRule(toggleBtn.dataset.hitlRuleToggle, toggleBtn);
+      const delBtn = e.target.closest('[data-hitl-rule-delete]');
+      if (delBtn) return deleteHitlRule(delBtn.dataset.hitlRuleDelete, delBtn.dataset.ruleName || '');
+    });
+  }
 
   // Search & filter bar (+ Workspace Bundles actions)
   $('accountSearchInput').addEventListener('input', (e) => {
@@ -848,6 +880,7 @@ function bindEvents() {
 
     if (action === 'official-login') return openOfficialLoginModal();
     if (action === 'manual-add') return openAccountDrawer(null);
+    if (action === 'resume-global-ai') return resumeAllAiGuards(btn);
     if (action === 'goto-restore') {
       switchView('settings');
       const tabBtn = document.querySelector('[data-settings-tab="backup"]');
@@ -1079,6 +1112,12 @@ function bindEvents() {
   $('cdpRetryBtn').addEventListener('click', () => {
     if (store.cdpAccountId) openCdpModal(store.cdpAccountId);
   });
+  const cdpRestartForCdpBtn = $('cdpRestartForCdpBtn');
+  if (cdpRestartForCdpBtn) {
+    cdpRestartForCdpBtn.addEventListener('click', () => {
+      if (store.cdpAccountId) openCdpModal(store.cdpAccountId, { restartForCdp: true });
+    });
+  }
   $('cdpRefreshBtn').addEventListener('click', () => {
     if (store.cdpAccountId) openCdpModal(store.cdpAccountId);
   });
@@ -1159,6 +1198,23 @@ function bindEvents() {
     $('importFile').click();
   });
   $('importFile').addEventListener('change', importVault);
+  const pickSyncFolderBtn = $('pickSyncFolderBtn');
+  if (pickSyncFolderBtn) pickSyncFolderBtn.addEventListener('click', (e) => pickSyncFolder(e.currentTarget));
+  const saveSyncBtn = $('saveSyncBtn');
+  if (saveSyncBtn) saveSyncBtn.addEventListener('click', (e) => saveSyncConfig(e.currentTarget));
+  const pushSyncBtn = $('pushSyncBtn');
+  if (pushSyncBtn) pushSyncBtn.addEventListener('click', (e) => pushCloudSync(e.currentTarget));
+  const pullSyncBtn = $('pullSyncBtn');
+  if (pullSyncBtn) pullSyncBtn.addEventListener('click', (e) => pullCloudSync(e.currentTarget));
+  const syncAutoSwitch = $('syncAutoSwitch');
+  if (syncAutoSwitch) {
+    syncAutoSwitch.addEventListener('click', () => {
+      store.syncAutoLocal = !store.syncAutoLocal;
+      store.syncAutoDirty = true;
+      syncAutoSwitch.classList.toggle('on', store.syncAutoLocal);
+      syncAutoSwitch.setAttribute('aria-checked', String(store.syncAutoLocal));
+    });
+  }
   const detectProxyBtn = $('detectProxyBtn');
   if (detectProxyBtn) {
     detectProxyBtn.addEventListener('click', (e) => detectLocalProxyToForm(e.currentTarget));

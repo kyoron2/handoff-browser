@@ -156,9 +156,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
             <span>操作剧本</span>
           </button>
-          <button class="btn btn-ghost" id="openCockpitBtn" type="button" title="查看独立窗口 AI 操作审计流与护栏状态">
+          <button class="btn btn-ghost" id="openCockpitBtn" type="button" title="查看独立窗口 AI 操作审计流、护栏与实时审批">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
             <span>AI 驾驶舱</span>
+            <span class="hitl-pending-badge" id="cockpitPendingBadge" style="display:none">0</span>
           </button>
           <button class="btn btn-ghost" id="manualAddBtn" type="button" data-i18n="topbar.manual_add">手动录入</button>
           <button class="btn btn-primary" id="topbarOfficialLoginBtn" type="button">

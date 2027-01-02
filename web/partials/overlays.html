@@ -360,7 +360,10 @@
 
       <div id="cdpErrorBox" style="display:none">
         <div class="cdp-banner error" id="cdpErrorText">启动失败</div>
-        <button class="btn btn-primary btn-sm" id="cdpRetryBtn" type="button" data-i18n="cdp.retry">重试启动 CDP</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button class="btn btn-primary btn-sm" id="cdpRetryBtn" type="button" data-i18n="cdp.retry">重试启动 CDP</button>
+          <button class="btn btn-indigo btn-sm" id="cdpRestartForCdpBtn" type="button" style="display:none">优雅重启并开启 CDP</button>
+        </div>
       </div>
 
       <div id="cdpReadyBox" style="display:none">
@@ -436,6 +439,10 @@
 
     <div class="cockpit-stats-strip" id="cockpitStatsStrip">
       <div class="cockpit-stat-cell">
+        <span class="cockpit-stat-label">待审批</span>
+        <strong class="cockpit-stat-val is-warn" id="cockpitStatPending">0</strong>
+      </div>
+      <div class="cockpit-stat-cell">
         <span class="cockpit-stat-label">活跃租约</span>
         <strong class="cockpit-stat-val" id="cockpitStatLeases">0</strong>
       </div>
@@ -459,12 +466,17 @@
           <option value="navigate">导航</option>
           <option value="click">点击</option>
           <option value="type">输入</option>
+          <option value="upload">文件上传</option>
+          <option value="evaluate">JS 执行</option>
           <option value="snapshot">截图快照</option>
         </select>
         <select class="input cockpit-filter-mini" id="cockpitStatusFilter" aria-label="按状态筛选">
           <option value="">全部状态</option>
           <option value="ok">已放行</option>
           <option value="blocked">已拦截</option>
+          <option value="hitl_approved">人工放行</option>
+          <option value="hitl_rejected">人工拒绝</option>
+          <option value="hitl_readonly">切只读</option>
           <option value="error">报错</option>
         </select>
         <input class="input cockpit-filter-search" id="cockpitQueryInput" type="text" placeholder="搜索工具或详情关键词..." autocomplete="off" />
@@ -493,6 +505,42 @@
     </div>
 
     <div class="drawer-body cockpit-body">
+      <!-- Real-time HITL Action Gate Pending Cards -->
+      <div id="cockpitHitlSection" class="cockpit-hitl-section" style="display:none"></div>
+
+      <!-- HITL High-Risk Interception Rule Configuration -->
+      <details class="hitl-rules-details" id="cockpitHitlRulesDetails">
+        <summary class="hitl-rules-summary">
+          <span>高危动作实时人工审批规则（HITL Action Gate）</span>
+          <span class="pill-tag" id="hitlRulesCountBadge">0 条</span>
+        </summary>
+        <div class="hitl-rules-body">
+          <div class="hitl-rule-form">
+            <div class="hitl-rule-form-row">
+              <input class="input" id="hitlRuleNameInput" type="text" placeholder="规则名称（如：支付/删除按钮审批）" />
+              <select class="input" id="hitlRuleAccountSelect" aria-label="适用窗口">
+                <option value="">全部独立窗口</option>
+              </select>
+            </div>
+            <div class="hitl-rule-form-row">
+              <select class="input" id="hitlRuleTypeSelect" aria-label="高危动作类型">
+                <option value="click_keyword">点击/表单命中关键词</option>
+                <option value="file_upload">文件上传 (browser_file_upload)</option>
+                <option value="evaluate">页面脚本执行 (browser_evaluate)</option>
+                <option value="tool">自定义工具名匹配</option>
+              </select>
+              <input class="input" id="hitlRuleDomainInput" type="text" placeholder="限定域名（可选，如 stripe.com,github.com）" />
+            </div>
+            <div class="hitl-rule-form-row">
+              <input class="input" id="hitlRulePatternInput" type="text" placeholder="关键词或工具名（逗号分隔，如：支付,删除,Confirm）" />
+              <input class="input hitl-timeout-input" id="hitlRuleTimeoutInput" type="number" min="5" max="600" value="60" title="审批等待超时（秒）" />
+              <button class="btn btn-primary btn-sm" id="hitlRuleAddBtn" type="button">添加规则</button>
+            </div>
+          </div>
+          <div id="cockpitHitlRulesList" class="hitl-rules-list"></div>
+        </div>
+      </details>
+
       <div id="cockpitLeaseSection" class="cockpit-lease-section" style="display:none"></div>
       <div id="cockpitEventList" class="cockpit-event-list"></div>
     </div>

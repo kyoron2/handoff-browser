@@ -2,7 +2,7 @@
    Settings View — Proxy, Cloud Sync, Autostart & Backup
    ========================================================================== */
 
-import { api } from '../core/api.js';
+import { api, downloadWithAuth } from '../core/api.js';
 import {
   store,
   clearDirty,
@@ -190,7 +190,7 @@ export function syncAutostartSwitches() {
 export async function toggleAutostart() {
   try {
     const res = await api('/api/autostart', { method: 'POST', body: JSON.stringify({ enabled: !store.state.autostart }) });
-    store.state.autostart = Boolean(res.autostart);
+    store.state.autostart = Boolean(res.autostart ?? res.enabled);
     syncAutostartSwitches();
     $('autostartMiniText').textContent = store.state.autostart ? t('sidebar.autostart_on') : t('sidebar.autostart_off');
     toast(store.state.autostart ? t('toast.autostart_on') : t('toast.autostart_off'), 'success');
@@ -358,8 +358,16 @@ export async function checkForAppUpdate(btn) {
         linkEl.href = info.release_url;
         linkEl.style.display = '';
       }
+      if (info.ok === false) {
+        const errMsg = info.error || info.message || '检查更新失败';
+        if (statusEl) statusEl.textContent = errMsg;
+        if (applyBtn) applyBtn.style.display = 'none';
+        toast(errMsg, 'error');
+        return;
+      }
       if (info.has_update) {
-        const sizeMb = info.asset_size ? ` (${(info.asset_size / (1024 * 1024)).toFixed(1)} MB)` : '';
+        const sizeBytes = Number(info.asset_size || (info.asset && info.asset.size) || 0);
+        const sizeMb = sizeBytes ? ` (${(sizeBytes / (1024 * 1024)).toFixed(1)} MB)` : '';
         if (statusEl) {
           statusEl.textContent = t('settings.update_available', {
             latest: info.latest_version,
@@ -367,8 +375,9 @@ export async function checkForAppUpdate(btn) {
             size: sizeMb,
           });
         }
+        const dlUrl = info.asset_url || (info.asset && info.asset.browser_download_url) || '';
         if (applyBtn) {
-          applyBtn.style.display = info.asset_url ? '' : 'none';
+          applyBtn.style.display = dlUrl ? '' : 'none';
         }
         toast(t('toast.update_found', { latest: info.latest_version }), 'success');
       } else {
@@ -418,8 +427,10 @@ export async function applyAppUpdate(btn) {
           if (statusEl && st.message) statusEl.textContent = st.message;
           if (st.state === 'error') {
             _stopUpdatePoll();
-            toast(st.message || t('settings.update_failed'), 'error');
-          } else if (st.state === 'applying') {
+            const errMsg = st.error || st.message || t('settings.update_failed');
+            if (statusEl) statusEl.textContent = errMsg;
+            toast(errMsg, 'error');
+          } else if (st.state === 'ready' || st.state === 'applying') {
             _stopUpdatePoll();
             toast(st.message || t('settings.update_restarting'), 'success');
           }
@@ -561,17 +572,16 @@ export async function deleteProxyProfile(id, name) {
   }
 }
 
-export function exportRedactedInventory(format) {
+export async function exportRedactedInventory(format) {
   const fmt = format === 'json' ? 'json' : 'markdown';
   const ext = fmt === 'json' ? 'json' : 'md';
   const url = `/api/accounts/export-inventory?format=${fmt}`;
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `handoff-inventory.${ext}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  toast(`正在导出脱敏资产清单 (${ext.toUpperCase()})`, 'info');
+  try {
+    await downloadWithAuth(url, `handoff-inventory.${ext}`);
+    toast(`已导出脱敏资产清单 (${ext.toUpperCase()})`, 'success');
+  } catch (e) {
+    toast(`导出脱敏清单失败：${e.message}`, 'error');
+  }
 }
 
 export async function importRedactedInventoryFile(file) {
@@ -599,27 +609,33 @@ export async function importRedactedInventoryFile(file) {
 
 let latestDoctorData = null;
 
+function isBrowserAvailable(info) {
+  if (typeof info === 'boolean') return info;
+  if (typeof info === 'string') return info.trim().length > 0;
+  return Boolean(info && (info.available || info.found || info.path));
+}
+
 function formatDoctorPlainSummary(d) {
   if (!d) return '';
   const browsers = d.browsers || {};
   const bList = ['edge', 'chrome', 'brave']
-    .map((k) => {
-      const info = browsers[k];
-      const ok = typeof info === 'boolean' ? info : Boolean(info && (info.available || info.found || info.path));
-      return `${k}: ${ok ? 'ready' : 'not found'}`;
-    })
+    .map((k) => `${k}: ${isBrowserAvailable(browsers[k]) ? 'ready' : 'not found'}`)
     .join(', ');
-  const mcp = d.mcp || d.mcp_runtime || {};
-  const mcpState = mcp.ready || mcp.playwright_ready || mcp.mode === 'ready' ? 'ready' : (mcp.mode || 'needs check');
-  const counts = d.counts || {};
-  const accCount = counts.accounts ?? d.accounts_count ?? (store.state.accounts || []).length;
-  const ppCount = counts.proxy_profiles ?? d.proxy_profiles_count ?? (store.proxyProfiles || []).length;
-  const wsCount = counts.workspace_sets ?? d.workspace_sets_count ?? (store.workspaceSets || []).length;
+  const mcp = d.playwright_mcp || d.mcp || d.mcp_runtime || {};
+  const mcpReady = Boolean(mcp.available || mcp.ready || mcp.playwright_ready || mcp.mode === 'ready');
+  const mcpState = mcpReady ? 'ready' : (mcp.mode || 'needs check');
+  const counts = d.inventory || d.counts || {};
+  const accCount = counts.accounts_count ?? counts.accounts ?? d.accounts_count ?? (store.state.accounts || []).length;
+  const ppCount = counts.proxy_profiles_count ?? counts.proxy_profiles ?? d.proxy_profiles_count ?? (store.proxyProfiles || []).length;
+  const wsCount = counts.workspace_sets_count ?? counts.workspace_sets ?? d.workspace_sets_count ?? (store.workspaceSets || []).length;
+  const pyInfo = d.python || {};
+  const osStr = d.os || d.platform || pyInfo.platform || 'unknown';
+  const pyVer = d.python_version || pyInfo.version || 'unknown';
 
   return [
     'Handoff Environment Diagnostics (Redacted)',
     `- Version: ${d.version || d.app_version || 'unknown'}`,
-    `- OS / Python: ${d.os || d.platform || 'unknown'} / ${d.python_version || 'unknown'}`,
+    `- OS / Python: ${osStr} / ${pyVer}`,
     `- Browsers: ${bList}`,
     `- Playwright MCP: ${mcpState}${mcp.node_version ? ` (Node ${mcp.node_version})` : ''}`,
     `- Assets: ${accCount} isolated windows, ${ppCount} proxy profiles, ${wsCount} workspace sets`,
@@ -641,22 +657,21 @@ export function renderDoctorCard(data) {
     { key: 'brave', label: 'Brave' },
   ]
     .map(({ key, label }) => {
-      const info = browsers[key];
-      const ok = typeof info === 'boolean' ? info : Boolean(info && (info.available || info.found || info.path));
+      const ok = isBrowserAvailable(browsers[key]);
       return `<span class="doctor-pill"><span class="status-dot ${ok ? 'online' : ''}"></span>${esc(label)}</span>`;
     })
     .join('');
 
-  const mcp = data.mcp || data.mcp_runtime || {};
-  const mcpReady = Boolean(mcp.ready || mcp.playwright_ready || mcp.mode === 'ready');
+  const mcp = data.playwright_mcp || data.mcp || data.mcp_runtime || {};
+  const mcpReady = Boolean(mcp.available || mcp.ready || mcp.playwright_ready || mcp.mode === 'ready');
   const mcpLabel = mcpReady
     ? `已就绪${mcp.node_version ? ` (${mcp.node_version})` : ''}`
     : (mcp.message || mcp.mode || '需预热或检查 Node.js');
 
-  const counts = data.counts || {};
-  const accCount = counts.accounts ?? data.accounts_count ?? (store.state.accounts || []).length;
-  const ppCount = counts.proxy_profiles ?? data.proxy_profiles_count ?? (store.proxyProfiles || []).length;
-  const wsCount = counts.workspace_sets ?? data.workspace_sets_count ?? (store.workspaceSets || []).length;
+  const counts = data.inventory || data.counts || {};
+  const accCount = counts.accounts_count ?? counts.accounts ?? data.accounts_count ?? (store.state.accounts || []).length;
+  const ppCount = counts.proxy_profiles_count ?? counts.proxy_profiles ?? data.proxy_profiles_count ?? (store.proxyProfiles || []).length;
+  const wsCount = counts.workspace_sets_count ?? counts.workspace_sets ?? data.workspace_sets_count ?? (store.workspaceSets || []).length;
 
   grid.innerHTML = `
     <div class="doctor-tile">
