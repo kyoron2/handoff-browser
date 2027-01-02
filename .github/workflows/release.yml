@@ -29,8 +29,16 @@ jobs:
           pip install pyinstaller
 
       - name: Check frontend syntax
+        shell: pwsh
         run: |
           node --check web/app.js
+          if ($LASTEXITCODE -ne 0) { throw "Syntax error in web/app.js" }
+          node --check web/i18n.js
+          if ($LASTEXITCODE -ne 0) { throw "Syntax error in web/i18n.js" }
+          Get-ChildItem web/js -Filter *.js -Recurse | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Syntax error in $($_.FullName)" }
+          }
 
       - name: Run unit tests
         shell: pwsh

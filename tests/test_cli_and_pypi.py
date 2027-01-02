@@ -1151,6 +1151,9 @@ class PackagingMetadataAndIsolationTests(unittest.TestCase):
         self.assertIn("Handoff.exe", rel_yml)
         self.assertIn("handoff-mcp.exe", rel_yml)
         for needle in (
+            "web/app.js",
+            "web/i18n.js",
+            "web/js",
             "build-cli:",
             "windows-x64",
             "macos-arm64",
@@ -1222,6 +1225,66 @@ class PackagingMetadataAndIsolationTests(unittest.TestCase):
         self.assertEqual(default_archive_name("windows-x64"), "handoff-cli-windows-x64.zip")
         self.assertEqual(default_archive_name("macos-arm64"), "handoff-cli-macos-arm64.tar.gz")
         self.assertEqual(default_archive_name("linux-x64"), "handoff-cli-linux-x64.tar.gz")
+
+    def test_install_scripts_syntax_and_contracts(self) -> None:
+        import shutil
+
+        ps1_path = REPO_ROOT / "scripts" / "install.ps1"
+        sh_path = REPO_ROOT / "scripts" / "install.sh"
+        self.assertTrue(ps1_path.is_file(), "scripts/install.ps1 must exist")
+        self.assertTrue(sh_path.is_file(), "scripts/install.sh must exist")
+
+        ps1_text = ps1_path.read_text(encoding="utf-8")
+        for needle in (
+            "SHA256SUMS.txt",
+            "handoff-cli-windows-x64.zip",
+            "-LocalArchive",
+            "-Version",
+            "-Uninstall",
+            "-PurgeData",
+            r"Programs\HandoffCLI",
+            "WM_SETTINGCHANGE",
+            "Environment",
+            "DoNotExpandEnvironmentNames",
+            "Get-FileHash",
+        ):
+            self.assertIn(needle, ps1_text)
+        # 避免 iex 执行时因 exit 关闭用户当前终端
+        self.assertNotRegex(ps1_text, r"(?m)^\s*exit\s+\d+")
+
+        sh_bytes = sh_path.read_bytes()
+        self.assertNotIn(b"\r\n", sh_bytes, "scripts/install.sh must use LF line endings")
+        sh_text = sh_bytes.decode("utf-8")
+        for needle in (
+            "SHA256SUMS.txt",
+            "--local-archive",
+            "--version",
+            "--uninstall",
+            "--purge-data",
+            ".local/share/handoff-cli",
+            ".local/bin",
+            "macos-arm64",
+            "macos-x64",
+            "linux-x64",
+        ):
+            self.assertIn(needle, sh_text)
+
+        # Windows / 有 PowerShell 时校验 install.ps1 AST 语法零错误
+        ps_exe = shutil.which("pwsh") or shutil.which("powershell")
+        if ps_exe:
+            ast_cmd = (
+                "$errs = $null; "
+                f"[void][System.Management.Automation.Language.Parser]::ParseFile('{ps1_path}', [ref]$null, [ref]$errs); "
+                "if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.ToString() }; exit 1 }"
+            )
+            res = subprocess.run([ps_exe, "-NoProfile", "-Command", ast_cmd], capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, f"install.ps1 AST parse failed: {res.stderr}\n{res.stdout}")
+
+        # 有 POSIX sh 时校验 install.sh 语法
+        sh_exe = shutil.which("sh")
+        if sh_exe:
+            res_sh = subprocess.run([sh_exe, "-n", str(sh_path)], capture_output=True, text=True, check=False)
+            self.assertEqual(res_sh.returncode, 0, f"install.sh syntax check failed: {res_sh.stderr}")
 
 
 if __name__ == "__main__":

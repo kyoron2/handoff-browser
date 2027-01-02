@@ -62,9 +62,10 @@ def resolve_mcp_launch_spec(
     if command_override and command_override.strip():
         return command_override.strip(), [str(a) for a in (args_override or [])]
     is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
-    exe_path = Path(executable if executable is not None else sys.executable).resolve()
+    exe_raw = Path(os.path.abspath(executable if executable is not None else sys.executable))
+    exe_path = exe_raw.resolve()
+    sibling_names = ("handoff-mcp.exe", "handoff-mcp") if os.name == "nt" else ("handoff-mcp",)
     if is_frozen:
-        sibling_names = ("handoff-mcp.exe", "handoff-mcp") if os.name == "nt" else ("handoff-mcp",)
         for name in sibling_names:
             mcp_sibling = exe_path.parent / name
             if mcp_sibling.is_file():
@@ -73,6 +74,16 @@ def resolve_mcp_launch_spec(
         if stem == "handoff-mcp":
             return str(exe_path), []
         return str(exe_path), ["mcp"]
+    # 非打包环境（uv tool / pipx / pip 等）优先检查同级 console script（不跟随 python 软链），
+    # 避免把冗长的 python -m hub.mcp 路径暴露给用户或写进 AI 提示词。
+    search_dirs = [exe_raw.parent]
+    if exe_path.parent != exe_raw.parent:
+        search_dirs.append(exe_path.parent)
+    for base_dir in search_dirs:
+        for name in sibling_names:
+            mcp_sibling = base_dir / name
+            if mcp_sibling.is_file():
+                return str(mcp_sibling.resolve()), []
     return str(exe_path), ["-m", "hub.mcp"]
 
 

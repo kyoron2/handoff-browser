@@ -12,10 +12,9 @@
 2. **Chrome 136+ 默认目录禁止远程调试**，直接挂载日常浏览器会暴露银行、邮箱与密码管理器会话。
 3. **多账号缺少统一受控的 AI 入口**，各家 Agent 需要一个集中管理、带护栏与审计的 MCP 服务。
 
-**Handoff 提供清晰的多形态分发，且全部共享同一份本地 `vault.db` 与 `profiles/`：**
-- **Windows 桌面端安装包**：`Handoff.exe`（图形界面）+ `handoff-mcp.exe`（统一 MCP 服务端）。
-- **免环境独立 CLI 二进制包（GitHub Releases）**：自带 Python 运行时、`--onedir` 秒开（含 `handoff` + 内置 `web/` 控制台 + `handoff mcp`），支持 Windows x64 / macOS (arm64 & x64) / Linux x64，无需安装 Python 或 `uv`。
-- **PyPI 独立 CLI 包（`handoff-browser`）**：零桌面 GUI 依赖，适合已有 Python / `uv` / `pipx` 环境的开发者。
+**Handoff 以跨平台 CLI 为主力产品，并提供可选 Windows 原生桌面壳层；全部形态共享同一份本地数据目录（Windows 默认 `%LOCALAPPDATA%\Handoff\data`，含 `vault.db` 与 `profiles/`）：**
+- **首选 · Handoff CLI（跨平台 · 零 GUI 依赖 · 含内置 `handoff web`）**：一行命令安装到用户级全局 `PATH`，覆盖账号管理、纯净登录接力、AI 护栏与统一 MCP 接入（提供免 Python 独立二进制包与 PyPI `handoff-browser` 双轨安装）。
+- **可选 · Windows 桌面版（原生壳层）**：`Handoff.exe` + `handoff-mcp.exe`，在 CLI 同源数据之上额外提供独立 `pywebview` 窗口、系统托盘常驻/开机自启、Windows 默认浏览器 OAuth 路由选号浮窗。
 
 ---
 
@@ -32,27 +31,31 @@
 
 ## 快速开始
 
-### 方式 A：Windows 桌面端安装包（开箱即用）
+### 首选：Handoff CLI（跨平台 · 含内置 `handoff web`）
 
-前往 [GitHub Releases](https://github.com/kyoron2/handoff-browser/releases) 下载：
-- **`Handoff-Setup-x64.exe`**：Windows 用户级安装包（内置 `Handoff.exe` 与 `handoff-mcp.exe`）。
-- **`Handoff-windows-x64.zip`**：解压即用的便携版压缩包。
+安装后即可在**任意目录**直接执行全局 `handoff`，零桌面 GUI 依赖，默认数据目录自动落在系统标准用户目录（Windows `%LOCALAPPDATA%\Handoff\data`、macOS `~/Library/Application Support/Handoff/data`、Linux `~/.local/share/handoff/data`）。
 
-打开 **Handoff** → **Agent 接入**：Antigravity 可点击一键接入自动写入 `handoff-mcp` 配置；其他 AI 客户端直接复制「发给 AI 的配置说明」发给 AI 即可。
+#### 方式 1：一行网络安装（免 Python，自动校验 SHA256 并写入用户 PATH）
 
-### 方式 B：免环境独立 CLI 二进制包（GitHub Releases · 开箱即用，无需 Python）
+- **Windows（PowerShell）**：
+  ```powershell
+  irm https://raw.githubusercontent.com/kyoron2/handoff-browser/main/scripts/install.ps1 | iex
+  ```
+  - 安装到 `%LOCALAPPDATA%\Programs\HandoffCLI`（与桌面版隔离，免管理员权限），安装完当前窗口立即可用 `handoff`。
+  - 卸载：`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/kyoron2/handoff-browser/main/scripts/install.ps1))) -Uninstall`（默认保留本地数据，加 `-PurgeData` 一并清空）。
+  - 指定版本或离线包：支持 `-Version vX.Y.Z`、`-LocalArchive <zip路径>`。
 
-前往 [GitHub Releases](https://github.com/kyoron2/handoff-browser/releases) 下载对应平台的独立 CLI 压缩包（与桌面端共享数据目录，且可配合 winget / Scoop / Homebrew 托管 PATH）：
-- **Windows x64**：`handoff-cli-windows-x64.zip`（解压后将目录加入 PATH，直接运行 `handoff`）
-- **macOS (Apple Silicon / Intel)**：`handoff-cli-macos-arm64.tar.gz` / `handoff-cli-macos-x64.tar.gz`
-- **Linux x64**：`handoff-cli-linux-x64.tar.gz`
-- 统一校验文件：`SHA256SUMS.txt`
+- **macOS（Apple Silicon / Intel）与 Linux（x64）**：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/kyoron2/handoff-browser/main/scripts/install.sh | sh
+  ```
+  - 安装到 `~/.local/share/handoff-cli` 并软链 `~/.local/bin/handoff`（支持 `--version vX.Y.Z`、`--local-archive <tar.gz路径>`、`--uninstall`、`--purge-data`）。
 
-> 独立二进制已内置完整 Python 运行时与前端 `web/` 资源：直接支持 `handoff ls`、`handoff web` 与 `handoff mcp`（运行 `handoff install-mcp` 时会自动将 AI 客户端配置指向 `<绝对路径>/handoff mcp`）。
+> 也可直接从 [GitHub Releases](https://github.com/kyoron2/handoff-browser/releases) 手动下载对应压缩包（`handoff-cli-windows-x64.zip`、`handoff-cli-macos-arm64.tar.gz`、`handoff-cli-macos-x64.tar.gz`、`handoff-cli-linux-x64.tar.gz`）与统一校验文件 `SHA256SUMS.txt`。
 
-### 方式 C：PyPI 独立 CLI（已有 Python / `uv` / `pipx` 环境）
+#### 方式 2：PyPI 安装（已有 `uv` / `pipx` / Python 环境）
 
-默认安装零桌面 GUI 依赖（不安装 `pywebview` / `pystray` / `Pillow`），所有命令均支持 `--json` 与 `--data-dir <path>`：
+默认零桌面 GUI 依赖（不安装 `pywebview` / `pystray` / `Pillow`），所有命令均支持 `--json` 与 `--data-dir <path>`：
 
 ```bash
 # 推荐：使用 uv 或 pipx 全局安装独立 CLI
@@ -65,8 +68,6 @@ pip install handoff-browser
 # 免安装临时体验（uvx）
 uvx --from handoff-browser handoff doctor
 ```
-
-> 如需通过 Python 环境直接拉起原生桌面窗口壳层，可按需安装可选依赖：`pip install "handoff-browser[desktop]"`，或直接使用零 GUI 依赖的浏览器控制台 `handoff web`。
 
 #### CLI 常用命令速览
 
@@ -87,7 +88,7 @@ handoff guard set "Work GitHub" --readonly on --domains "github.com,*.github.com
 handoff guard pause
 handoff guard resume
 
-# 5. MCP 接入（仅 Antigravity 一键写入；其他 AI 输出完整说明发给 AI 自动配置）
+# 5. MCP 接入（Antigravity 一键写入；其他 AI 输出完整说明发给 AI 自动配置）
 handoff install-mcp
 handoff install-mcp antigravity
 handoff install-mcp --prompt
@@ -97,7 +98,24 @@ handoff install-mcp --prompt --uvx
 handoff web
 ```
 
-### 源码运行（开发调试）
+---
+
+### 可选：Windows 桌面版（原生壳层）
+
+偏好双击安装图形界面的 Windows 用户，可前往 [GitHub Releases](https://github.com/kyoron2/handoff-browser/releases) 下载：
+- **`Handoff-Setup-x64.exe`**：Windows 用户级安装包（仅含 `Handoff.exe` 与 `handoff-mcp.exe`，保持精简，不改写 `PATH`）。
+- **`Handoff-windows-x64.zip`**：解压即用的便携版压缩包。
+
+相对 CLI（`handoff web`），桌面版额外提供 **3 项 Windows 原生壳层能力**：
+1. 独立 `pywebview` 原生桌面窗口；
+2. 系统托盘常驻与开机自启；
+3. Windows 默认浏览器 OAuth 路由选号浮窗。
+
+桌面版与 CLI **完全解耦、共享同一份 `%LOCALAPPDATA%\Handoff\data`**（`vault.db` + `profiles/`）；桌面版运行时，CLI 会自动通过本机 IPC 委托桌面端拉起窗口。打开 **Handoff** → **Agent 接入** 即可为 Antigravity 一键写入 `handoff-mcp` 配置，或复制「发给 AI 的配置说明」接入其他 AI。
+
+---
+
+### 开发者源码调试
 
 ```bash
 git clone https://github.com/kyoron2/handoff-browser.git

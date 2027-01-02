@@ -390,6 +390,43 @@ class InstallerAndPackagingTests(unittest.TestCase):
         self.assertEqual(args_src, ["-m", "hub.mcp"])
         self.assertTrue(cmd_src)
 
+    def test_resolve_mcp_launch_spec_prefers_sibling_script_in_non_frozen_env(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1) Windows uv tool / pip 环境：Scripts/python.exe 同级存在 handoff-mcp.exe
+            if os.name == "nt":
+                win_bin = root / "uv_tool" / "Scripts"
+                win_bin.mkdir(parents=True)
+                win_py = win_bin / "python.exe"
+                win_mcp = win_bin / "handoff-mcp.exe"
+                win_py.write_bytes(b"py")
+                win_mcp.write_bytes(b"mcp")
+                cmd_w, args_w = resolve_mcp_launch_spec(frozen=False, executable=str(win_py))
+                self.assertEqual(Path(cmd_w).resolve(), win_mcp.resolve())
+                self.assertEqual(args_w, [])
+
+            # 2) 无扩展名 console script（macOS / Linux uv tool / pipx 布局）：bin/python 同级存在 handoff-mcp
+            posix_bin = root / "pipx_env" / "bin"
+            posix_bin.mkdir(parents=True)
+            posix_py = posix_bin / "python"
+            posix_mcp = posix_bin / "handoff-mcp"
+            posix_py.write_bytes(b"py")
+            posix_mcp.write_bytes(b"mcp")
+            cmd_p, args_p = resolve_mcp_launch_spec(frozen=False, executable=str(posix_py))
+            self.assertEqual(Path(cmd_p).resolve(), posix_mcp.resolve())
+            self.assertEqual(args_p, [])
+
+            # 3) 纯源码运行环境（同级无 handoff-mcp 脚本）-> 回退至 python -m hub.mcp
+            src_bin = root / "raw_py"
+            src_bin.mkdir(parents=True)
+            src_py = src_bin / "python"
+            src_py.write_bytes(b"py")
+            cmd_s, args_s = resolve_mcp_launch_spec(frozen=False, executable=str(src_py))
+            self.assertEqual(Path(cmd_s).resolve(), src_py.resolve())
+            self.assertEqual(args_s, ["-m", "hub.mcp"])
+
     def test_install_mcp_config_without_skill(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
